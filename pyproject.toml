@@ -23,7 +23,7 @@ dev = ["pytest", "pytest-cov", "ruff==0.17.6", "basedpyright==1.40.2", "pre-comm
 # pyyaml：只在构建模拟器主数据时用（vendor/gakumas-player/scripts/fetch_master.py）；pyobjc：macOS 上的 Apple Vision OCR、截图 / 点击、窗口查询
 play = [
     "rapidocr_onnxruntime~=1.4",
-    "onnxruntime~=1.14.0",
+    "onnxruntime>=1.14,<1.25",
     "numpy<2.0",
     "ddddocr==1.6.1",
     "faiss-cpu>=1.14.3",
