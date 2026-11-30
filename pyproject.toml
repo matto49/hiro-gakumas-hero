@@ -24,7 +24,7 @@ dev = ["pytest", "pytest-cov", "ruff==0.17.6", "basedpyright==1.40.2", "pre-comm
 play = [
     "rapidocr_onnxruntime~=1.4",
     "onnxruntime~=1.14.0",
-    "numpy<2.0",
+    "numpy<3.0",
     "ddddocr==1.6.1",
     "faiss-cpu>=1.14.3",
     "pillow",
