@@ -8,6 +8,7 @@ job frame 把一张画面压成 ≤720 宽的 JPEG（≤150 KB）写到 HIRO_HOM
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from hiro.cli.home import hiro_home
@@ -16,7 +17,10 @@ from hiro.cli.registry import Arg, CliError, Risk, command
 FRAME_MAX_W = 720
 FRAME_MAX_BYTES = 150_000
 IMAGE_EXT = (".jpg", ".jpeg", ".png")
-EVENT_TEXT_MAX = 400  # 每条事件只留这么多字，长日志行截断
+EVENT_TEXT_MAX = 400
+JOB_ID = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+)  # 任务编号只认这些字符：Windows 上 "C:x" 会变成盘符路径跳出 jobs（终审 M8）  # 每条事件只留这么多字，长日志行截断
 
 
 def _jobs_dir() -> Path:
@@ -25,7 +29,7 @@ def _jobs_dir() -> Path:
 
 def _job_dir(jid: str) -> Path:
     d = _jobs_dir() / jid
-    if not jid or "/" in jid or "\\" in jid or ".." in jid or not (d / "job.json").is_file():
+    if not JOB_ID.match(jid or "") or not (d / "job.json").is_file():
         raise CliError("no_job", f"没有任务 {jid}", "用 job list 看最近的任务编号")
     return d
 
@@ -67,9 +71,13 @@ def _list(a: dict) -> dict:
 
 
 def _tail_events(d: Path, n: int) -> list[dict]:
+    """最后 n 条事件（不含实时画面事件），文字过一遍密钥打码（终审 I5：日志行里可能有 Key）。"""
+    from hiro.cli import redact
+
     p = d / "events.jsonl"
     if not p.is_file():
         return []
+    secrets = redact.known_secrets(hiro_home())
     out = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -83,6 +91,8 @@ def _tail_events(d: Path, n: int) -> list[dict]:
             for k in ("seq", "t", "type", "text", "page", "action", "source", "warnings")
             if e.get(k) not in (None, [], "")
         }
+        if isinstance(keep.get("text"), str):
+            keep["text"] = redact.text(keep["text"], secrets)
         if isinstance(keep.get("text"), str) and len(keep["text"]) > EVENT_TEXT_MAX:
             keep["text"] = keep["text"][:EVENT_TEXT_MAX] + "…"
         out.append(keep)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
+	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
 
@@ -313,6 +314,8 @@ func (a *Assistant) Save(s Settings, key string) error {
 		s.HasKey = err == nil && k != ""
 	}
 	s.HasKeys = nil
+	// 换了模型设置：「不收图」记录可能是误判或已过时，清掉让下次重新试一次附图（终审 I3）
+	_ = os.Remove(filepath.Join(a.Home, "agent", "no-image-models.json"))
 	b, _ := json.MarshalIndent(s, "", "  ")
 	if err := os.MkdirAll(a.Home, 0o755); err != nil {
 		return err
@@ -365,7 +368,7 @@ func (a *Assistant) Ask(ctx context.Context, history []Turn, text string) (Reply
 }
 
 // ErrAssistantOff：玩家在设置里关掉了「通用助手」（设计 2026-12-04「两种模式」）。
-var ErrAssistantOff = errors.New("通用助手已关闭：要用 AI 对话，请前往「设置 → AI 模型」打开「通用助手」")
+var ErrAssistantOff error = &plugin.UserError{Message: "通用助手已关闭", Hint: "要用 AI 对话，请前往「设置 → AI 模型」打开「通用助手」。", Actions: []string{plugin.ActionSettings}}
 
 // AskWith 同 Ask，另带这一轮的上下文 extra 和工具进度回调 onTool（原生界面用）。
 func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
@@ -512,8 +515,7 @@ func (c CLIAgent) argv(prompt, lastFile string) []string {
 		"--permission-mode", "default", "--setting-sources", "project", "--output-format", "json"}
 	argv = append(argv, "--allowedTools")
 	argv = append(argv, cliAllowed...)
-	// 只许读 job frame 写出的画面和 agent 说明（Claude 的绝对路径规则以 // 开头）
-	argv = append(argv, "Read(/"+filepath.Join(c.Home, "work", "agent-frames")+"/**)", "Read(/"+filepath.Join(c.Home, "agent")+"/**)")
+	// 画面文件和 agent 说明都在 HIRO_HOME 下，Claude 的工作目录就是它，读文件本来就放行，不另加 Read 规则（终审 M3：Windows 上路径写法也不对）
 	argv = append(argv, "--disallowedTools")
 	return append(argv, cliDenied...)
 }

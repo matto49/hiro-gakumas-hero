@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -130,5 +131,33 @@ func TestNoImageKeyIncludesEndpoint(t *testing.T) {
 	}
 	if strings.Contains(OpenAICompat{BaseURL: "https://x", Model: "m", Key: "sk-secret"}.modelKey(), "sk-secret") {
 		t.Fatal("记录键里不能有 Key")
+	}
+}
+
+// 终审 I3：OpenRouter 等不收图时可能回 404；没提到图的 404 不算。存一次模型设置就清掉「不收图」记录（误判能恢复）
+func TestRejectsImagesStatusCodes(t *testing.T) {
+	mk := func(s string) error { return modelError("模型服务返回异常", "", errors.New(s)) }
+	if !rejectsImages(mk("HTTP 404：No endpoints found that support image input")) {
+		t.Error("404 + image 应算不收图")
+	}
+	if rejectsImages(mk("HTTP 404：model not found")) {
+		t.Error("没提到图的 404 不算")
+	}
+	if rejectsImages(mk("HTTP 500：image server busy")) {
+		t.Error("5xx 不算")
+	}
+}
+
+func TestSavingModelSettingsClearsNoImageMemory(t *testing.T) {
+	home := t.TempDir()
+	p := filepath.Join(home, "agent", "no-image-models.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte(`["|deepseek:deepseek-chat"]`), 0o644)
+	a := &Assistant{Home: home, Keys: memKeys{}, Hiro: &Hiro{}}
+	if err := a.Save(Settings{Provider: "deepseek"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("存模型设置后应清掉不收图记录")
 	}
 }

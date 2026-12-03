@@ -790,7 +790,8 @@ func rejectsImages(err error) bool {
 		text += " " + ue.Err.Error()
 	}
 	text = strings.ToLower(text)
-	if !strings.Contains(text, "http 400") && !strings.Contains(text, "http 422") && !strings.Contains(text, "http 415") {
+	if !strings.Contains(text, "http 400") && !strings.Contains(text, "http 422") && !strings.Contains(text, "http 415") &&
+		!strings.Contains(text, "http 404") { // OpenRouter 等不收图时可能回 404（终审 I3）；仍要求报错里提到图
 		return false
 	}
 	for _, k := range []string{"image", "vision", "multimodal", "multi-modal", "content type", "unknown variant"} {

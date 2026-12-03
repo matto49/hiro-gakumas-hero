@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
 type memKeys map[string]string
@@ -138,7 +141,8 @@ func TestAssistantOffSkipsModel(t *testing.T) {
 	a := &Assistant{Home: t.TempDir(), Keys: memKeys{}, Hiro: &Hiro{}}
 	_ = a.Save(Settings{Provider: "deepseek", AssistantOff: true}, "sk-abc")
 	_, err := a.Ask(context.Background(), nil, "hi")
-	if err == nil || !strings.Contains(err.Error(), "通用助手已关闭") || !strings.Contains(err.Error(), "设置 → AI 模型") {
+	var ue *plugin.UserError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "通用助手已关闭") || !strings.Contains(ue.Hint, "设置 → AI 模型") {
 		t.Fatalf("关掉通用助手后应直接说明：%v", err)
 	}
 	_ = a.Save(Settings{Provider: "claude", AssistantOff: true}, "")
@@ -153,7 +157,6 @@ func TestCLIAgentGetsAgentDocsAndNewTools(t *testing.T) {
 	c := CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home}
 	argv := strings.Join(c.argv("hi", ""), "\n")
 	for _, s := range []string{"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)",
-		"Read(/" + filepath.Join(home, "work", "agent-frames") + "/**)", "Read(/" + filepath.Join(home, "agent") + "/**)",
 		"应用内 agent 指引", "- diagnose-job：", filepath.Join(home, "agent", "skills")} {
 		if !strings.Contains(argv, s) {
 			t.Errorf("claude 参数里没有 %q", s)
@@ -162,5 +165,13 @@ func TestCLIAgentGetsAgentDocsAndNewTools(t *testing.T) {
 	cx := strings.Join(CLIAgent{Kind: "codex", Bin: "/bin/codex", Home: home}.argv("hi", "/tmp/x"), "\n")
 	if !strings.Contains(cx, "应用内 agent 指引") || !strings.Contains(cx, "job frame") {
 		t.Errorf("codex 提示里没有 agent 指引或看图说明")
+	}
+}
+
+// 终审 M1：ErrAssistantOff 带「前往设置」按钮
+func TestErrAssistantOffOffersSettings(t *testing.T) {
+	var ue *plugin.UserError
+	if !errors.As(ErrAssistantOff, &ue) || len(ue.Actions) == 0 || ue.Actions[len(ue.Actions)-1] != plugin.ActionSettings {
+		t.Fatalf("ErrAssistantOff 应是带「前往设置」的 UserError：%#v", ErrAssistantOff)
 	}
 }

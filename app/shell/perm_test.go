@@ -398,3 +398,20 @@ func TestComposerAssistantToggle(t *testing.T) {
 		t.Fatalf("点了应关掉并显示「关」：%v %q", saved, tt.Texts())
 	}
 }
+
+// 终审 M1：关掉通用助手后，界面按「没有模型」处理：发消息不调 AI，直接说通用助手关着、去哪打开
+func TestSendWithAssistantOff(t *testing.T) {
+	called := 0
+	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		called++
+		return Reply{Text: "x"}, nil
+	}
+	a, _ := newTestApp(newMem(), &fakeCall{}, ask, viewReg())
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return false }
+	a.Send("打一把初")
+	last := a.Current().Messages[len(a.Current().Messages)-1]
+	if called != 0 || !strings.Contains(last.Text, "通用助手已关闭") {
+		t.Fatalf("关了通用助手：不调 AI、直接说明：called=%d %q", called, last.Text)
+	}
+}

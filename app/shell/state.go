@@ -299,11 +299,17 @@ func confirmNote(cards []plugin.Card) string {
 }
 
 func (a *App) hasModel() bool {
-	if a.d.Ask == nil {
+	if a.d.Ask == nil || !a.assistantOn() { // 关了「通用助手」：界面按没有模型处理（终审 M1）
 		return false
 	}
 	return a.d.HasModel == nil || a.d.HasModel()
 }
+
+// AssistantOffText 是关掉「通用助手」时的回答（设计 2026-12-04）。
+const AssistantOffText = "通用助手已关闭，暂不能自由对话。可使用上方快捷按钮、/ 命令，或前往「设置 → AI 模型」打开「通用助手」。"
+
+// assistantOn：设置里「通用助手」开着（没接这项设置时当开着）。
+func (a *App) assistantOn() bool { return a.d.AssistantOn == nil || a.d.AssistantOn() }
 
 // NoModelText 是没配模型时的回答。
 const NoModelText = "尚未配置 AI 模型，暂无法自由对话。可使用上方快捷按钮、/ 命令，或前往「设置 → AI 模型」配置。"
@@ -318,7 +324,11 @@ func (a *App) Send(text string) {
 	hist := history(t)
 	a.add("user", text, nil)
 	if !a.hasModel() {
-		a.add("agent", NoModelText, nil)
+		msg := NoModelText
+		if !a.assistantOn() {
+			msg = AssistantOffText
+		}
+		a.add("agent", msg, nil)
 		a.save(t)
 		return
 	}

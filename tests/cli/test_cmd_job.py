@@ -94,3 +94,11 @@ def test_job_frame_none(run_cli, hiro_home):
     _job(hiro_home, "J4")
     code, env = run_cli("job", "frame", "J4")
     assert code != 0 and "没有" in env["error"]["message"]
+
+
+def test_job_id_whitelist(run_cli, hiro_home):
+    # 终审 M8：Windows 上 "C:x" 这种盘符相对路径会跳出 jobs 目录；任务编号只认字母数字和 - _
+    _job(hiro_home, "J5")
+    for bad in ("C:x", "..", "J5/..", "a b"):
+        code, env = run_cli("job", "show", bad)
+        assert code != 0 and env["ok"] is False
