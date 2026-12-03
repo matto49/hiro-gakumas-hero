@@ -111,7 +111,7 @@ func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 		text := fallback
 		if r.OK && json.Unmarshal(r.Data, &d) == nil && len(d.Matches) > 0 {
 			m := d.Matches[0]
-			text = "可能的原因：" + strings.TrimSuffix(m.Why, "。") + "。\n怎么修：" + strings.TrimSuffix(m.Fix, "。") + "。"
+			text = "可能的原因：" + strings.TrimSuffix(m.Why, "。") + "。\n\n怎么修：" + strings.TrimSuffix(m.Fix, "。") + "。"
 		}
 		if text == "" {
 			return func() {}
