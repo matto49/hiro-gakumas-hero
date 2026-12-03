@@ -93,6 +93,8 @@ def _tail_events(d: Path, n: int) -> list[dict]:
         }
         if isinstance(keep.get("text"), str):
             keep["text"] = redact.text(keep["text"], secrets)
+        if isinstance(keep.get("warnings"), list):  # 警告里可能回显带 Key 的原始参数（CodeRabbit #373 第二轮）
+            keep["warnings"] = [redact.text(w, secrets) if isinstance(w, str) else w for w in keep["warnings"]]
         if isinstance(keep.get("text"), str) and len(keep["text"]) > EVENT_TEXT_MAX:
             keep["text"] = keep["text"][:EVENT_TEXT_MAX] + "…"
         out.append(keep)

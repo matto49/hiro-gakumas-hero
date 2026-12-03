@@ -161,3 +161,27 @@ func TestSavingModelSettingsClearsNoImageMemory(t *testing.T) {
 		t.Fatal("存模型设置后应清掉不收图记录")
 	}
 }
+
+// CodeRabbit #373 第二轮：模型名里带 vision 的「找不到模型」404 不算不收图；记录文件不存地址里的账号密码、权限 0600
+func TestRejectsImagesIgnoresModelNameOn404(t *testing.T) {
+	if rejectsImages(modelError("模型服务返回异常", "", errors.New("HTTP 404：model vision-v1 not found"))) {
+		t.Fatal("模型名里的 vision 不该让 404 算成不收图")
+	}
+}
+
+func TestNoImageMemoryHidesCredentialsAndIsPrivate(t *testing.T) {
+	home := t.TempDir()
+	a := &Agent{Home: home, Provider: OpenAICompat{BaseURL: "https://user:pw-secret@proxy.example/v1", Provider: "custom", Model: "m"}}
+	a.markNoImage()
+	p := filepath.Join(home, "agent", "no-image-models.json")
+	b, err := os.ReadFile(p)
+	if err != nil || strings.Contains(string(b), "pw-secret") || strings.Contains(string(b), "user:") || !strings.Contains(string(b), "proxy.example/v1") {
+		t.Fatalf("记录里不能有账号密码：%s %v", b, err)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Fatalf("记录文件权限应是 0600：%v", st.Mode().Perm())
+	}
+	if !a.noImage() {
+		t.Fatal("去掉账号密码后仍要认得出同一个地址")
+	}
+}

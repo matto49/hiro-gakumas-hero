@@ -36,3 +36,16 @@ def test_job_show_events_are_redacted(run_cli, hiro_home):
     )
     _, env = run_cli("job", "show", "J1")
     assert "sk-live-abcdef123456" not in json.dumps(env)
+
+
+def test_job_show_warnings_are_redacted(run_cli, hiro_home):
+    d = hiro_home / "jobs" / "J2"
+    d.mkdir(parents=True)
+    (d / "job.json").write_text(json.dumps({"id": "J2", "state": "failed"}), encoding="utf-8")
+    (d / "events.jsonl").write_text(
+        json.dumps({"seq": 1, "type": "step", "text": "x", "warnings": ["参数写错：options.x=sk-live-abcdef123456"]})
+        + "\n",
+        encoding="utf-8",
+    )
+    _, env = run_cli("job", "show", "J2")
+    assert "sk-live-abcdef123456" not in json.dumps(env)

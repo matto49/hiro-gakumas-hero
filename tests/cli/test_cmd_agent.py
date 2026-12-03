@@ -80,3 +80,16 @@ def test_settings_show_masks_nested_and_url_credentials(run_cli, hiro_home):
         assert s not in raw
     d = env["data"]["settings"]
     assert d["has_key"] is True and d["base_url"].startswith("https://") and "proxy.example.com" in d["base_url"]
+
+
+def test_url_credentials_with_at_in_password(run_cli, hiro_home):
+    # CodeRabbit #373 第二轮：密码里带 @ 时也要整段去掉；没有账号密码的地址（查询串里有 @）不动
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    (hiro_home / "settings.json").write_text(
+        json.dumps({"base_url": "https://u:pass@word@proxy.example/v1", "other": "https://proxy.example?next=a@b"}),
+        encoding="utf-8",
+    )
+    _, env = run_cli("settings", "show")
+    d = env["data"]["settings"]
+    assert "word" not in d["base_url"] and d["base_url"].endswith("proxy.example/v1")
+    assert d["other"] == "https://proxy.example?next=a@b"

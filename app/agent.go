@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -790,8 +791,16 @@ func rejectsImages(err error) bool {
 		text += " " + ue.Err.Error()
 	}
 	text = strings.ToLower(text)
-	if !strings.Contains(text, "http 400") && !strings.Contains(text, "http 422") && !strings.Contains(text, "http 415") &&
-		!strings.Contains(text, "http 404") { // OpenRouter 等不收图时可能回 404（终审 I3）；仍要求报错里提到图
+	if strings.Contains(text, "http 404") {
+		// OpenRouter 等不收图时可能回 404（终审 I3）；404 只认明确说图片输入的，模型名里的 vision 不算（CodeRabbit #373 第二轮）
+		for _, k := range []string{"image input", "support image", "image_url", "images are not supported"} {
+			if strings.Contains(text, k) {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.Contains(text, "http 400") && !strings.Contains(text, "http 422") && !strings.Contains(text, "http 415") {
 		return false
 	}
 	for _, k := range []string{"image", "vision", "multimodal", "multi-modal", "content type", "unknown variant"} {
@@ -804,7 +813,12 @@ func rejectsImages(err error) bool {
 
 type modelKeyer interface{ modelKey() string }
 
-func (o OpenAICompat) modelKey() string { return o.BaseURL + "|" + o.Provider + ":" + o.Model } // 地址也算：自定义服务商换地址要重试（CodeRabbit #373）
+// modelKey：地址也算（自定义服务商换地址要重试，CodeRabbit #373），但去掉地址里的账号密码，记录文件里不留凭据。
+func (o OpenAICompat) modelKey() string {
+	return urlUserinfo.ReplaceAllString(o.BaseURL, "$1") + "|" + o.Provider + ":" + o.Model
+}
+
+var urlUserinfo = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*://)[^/?#\s]*@`)
 
 var noImageMem sync.Map // Home 为空时只在进程里记
 
@@ -859,5 +873,5 @@ func (a *Agent) markNoImage() {
 	list = append(list, key)
 	b, _ := json.MarshalIndent(list, "", "  ")
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	_ = os.WriteFile(p, b, 0o644)
+	_ = os.WriteFile(p, b, 0o600) // 和 settings.json 一样只给本人读
 }

@@ -19,7 +19,9 @@ MASK = "***"
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
-URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+URL_USERINFO = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]*@"
+)  # 只在地址的 authority 里、到最后一个 @（密码里带 @ 也整段去掉）
 
 
 def _mask(v, sensitive: bool = False):
