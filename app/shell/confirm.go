@@ -108,6 +108,13 @@ func (a *App) resolve(m *Message, card plugin.Card, action string) {
 						jobID, _ = c["jobId"].(string)
 					}
 				}
+				if card["analysisFix"] == true && card["auto"] != nil && jobID != "" {
+					// 出错自动分析给的修复、按权限档自动开始的：记下来，它再出错时那一轮的卡等玩家点
+					if a.autoFixJobs == nil {
+						a.autoFixJobs = map[string]bool{}
+					}
+					a.autoFixJobs[jobID] = true
+				}
 				a.afterBatchResolved(card, action, jobID)
 			}
 			a.save(t)
