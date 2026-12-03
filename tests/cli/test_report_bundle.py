@@ -98,3 +98,31 @@ def test_bundle_uses_known_keys_and_keeps_json_lines(run_cli, hiro_home):
     assert all(json.loads(x) for x in lines if x.strip())
     joined = "\n".join(lines)
     assert "9f3c2a77b1.XYZabc123" not in joined and "tokens: 1234" in joined
+
+
+def test_issue_text_and_link_redacted(run_cli, hiro_home):
+    # CodeRabbit #378：出错原因可能带着日志里的密钥；issue 标题 / 正文、群消息和预填链接也要打码（链接一打开就发给 GitHub）
+    _job(hiro_home)
+    p = hiro_home / "jobs" / "J9" / "job.json"
+    j = json.loads(p.read_text(encoding="utf-8"))
+    j["reason"] = "模型调用失败：Authorization: Bearer tok-in-reason-42 被拒"
+    j["summary"] = "N.I.A · key=sk-in-summary-4242424242"
+    p.write_text(json.dumps(j, ensure_ascii=False), encoding="utf-8")
+    code, env = run_cli("report", "bundle", "J9")
+    assert code == 0
+    d = env["data"]
+    shown = d["issue_title"] + d["issue_body"] + d["group_message"] + urllib.parse.unquote_plus(d["issue_url"])
+    for secret in ("tok-in-reason-42", "sk-in-summary-4242424242"):
+        assert secret not in shown
+    assert "模型调用失败" in d["issue_body"]
+
+
+def test_bundle_rewrite_leaves_no_temp_file(run_cli, hiro_home):
+    # CodeRabbit #378：重新生成时先写临时文件再换上，中途断了也不会留下半截 zip
+    _job(hiro_home)
+    run_cli("report", "bundle", "J9")
+    code, env = run_cli("report", "bundle", "J9")
+    assert code == 0
+    files = sorted(p.name for p in (hiro_home / "reports").iterdir())
+    assert files == ["issue-J9.zip"]
+    assert zipfile.is_zipfile(env["data"]["zip"])

@@ -114,9 +114,12 @@ def _bundle(a: dict) -> dict:
         z.writestr("about.json", _redact(json.dumps(about, ensure_ascii=False, indent=1)))
         for f in frames:
             z.write(f, f"frames/{f.name}")
-    out.write_bytes(buf.getvalue())
+    tmp = out.with_name(out.name + ".tmp")  # 先写临时文件再换上：中途断了不留半截 zip（CodeRabbit #378）
+    tmp.write_bytes(buf.getvalue())
+    tmp.replace(out)
 
-    title, body = _issue(job, doc, version, plat, len(frames))
+    # 标题 / 正文 / 群消息也打码：出错原因可能带着日志里的密钥，预填链接一打开就发给 GitHub（CodeRabbit #378）
+    title, body = (_redact(x) for x in _issue(job, doc, version, plat, len(frames)))
     url = ISSUE_NEW + "?" + urllib.parse.urlencode({"title": title, "body": body})
     group = f"【初星助手报错】{title}\n{body}\n（材料包：任务 {d.name}）"
     return {
