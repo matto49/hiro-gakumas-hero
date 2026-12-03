@@ -38,7 +38,10 @@ func (a *App) afterFailure(owner *Thread, id, name, why string) {
 
 // analysisThread 新建「出错分析 · 任务名」对话（不切过去），提示条上给「看 AI 分析」。
 func (a *App) analysisThread(name string) *Thread {
-	t := &Thread{ID: uid("t", a.d.Now()), Title: "出错分析 · " + name, Messages: []*Message{}, UpdatedAt: a.d.Now().UnixMilli()}
+	now := a.d.Now()
+	// 占位：玩家这时点「看 AI 分析」进来，对话不能是空的（空对话会画成普通欢迎页）；结果回来时由 clearPending 换掉
+	hold := &Message{ID: uid("m", now), Role: "agent", Text: "正在分析任务「" + name + "」出错的原因…", Cards: []plugin.Card{}, At: now.UnixMilli(), Pending: true}
+	t := &Thread{ID: uid("t", now), Title: "出错分析 · " + name, Messages: []*Message{hold}, UpdatedAt: now.UnixMilli()}
 	a.threads = append([]*Thread{t}, a.threads...)
 	a.toasts = append(a.toasts, ui.Toast{Title: "AI 正在分析「" + name + "」出错的原因", Timeout: 20 * time.Second,
 		Action: "看 AI 分析", OnAction: func() { a.Select(t.ID); a.SetMode(ModeChat) }})
@@ -79,9 +82,11 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 					why = err.Error()
 				}
 				// 对照表也没命中时，这条说明就是对话里唯一的内容：不能留空对话（终审 I4）
+				// 占位留到兜底建议查完（异步）再换，postAdviceOr 里清
 				a.postAdviceOr(th, id, "AI 分析没成功（"+strings.TrimSuffix(why, "。")+"）。可以在这里直接问，或去「运行状态」看出错时的画面。")
 				return
 			}
+			a.clearPending(th)
 			cards := tidyCards(reply.Cards)
 			for _, c := range cards {
 				if c["type"] == "confirm" {
@@ -116,10 +121,13 @@ func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 			m := d.Matches[0]
 			text = "可能的原因：" + strings.TrimSuffix(m.Why, "。") + "。\n\n怎么修：" + strings.TrimSuffix(m.Fix, "。") + "。"
 		}
-		if text == "" {
-			return func() {}
-		}
 		return func() {
+			if th != nil && th != a.pages {
+				a.clearPending(th) // 不管有没有建议，占位都要撤掉，不能永远停在「分析中」
+			}
+			if text == "" {
+				return
+			}
 			if th == nil || th == a.pages { // 外部发起或页面模式开的任务：没有真对话，用提示条
 				a.toastFor(text, nil)
 				return
@@ -131,6 +139,17 @@ func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 			a.save(th)
 		}
 	})
+}
+
+// clearPending 撤掉对话里的占位消息（「正在分析…」），结果马上就贴进来。
+func (a *App) clearPending(th *Thread) {
+	kept := th.Messages[:0]
+	for _, m := range th.Messages {
+		if !m.Pending {
+			kept = append(kept, m)
+		}
+	}
+	th.Messages = kept
 }
 
 // hasThread：th 还在对话列表里（没被玩家删掉）。

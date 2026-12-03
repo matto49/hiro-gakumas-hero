@@ -257,3 +257,89 @@ func TestAnalysisDroppedWhenThreadDeleted(t *testing.T) {
 		}
 	}
 }
+
+// CodeRabbit #375：「看 AI 分析」打开新建的分析对话时分析还在跑，对话不能是空的（会画成普通欢迎页）：
+// 先放一条「正在分析」占位，模型回复 / 兜底建议回来后换成最终内容；不占全局 busy
+func TestAnalysisThreadShowsPlaceholderWhileRunning(t *testing.T) {
+	type seen struct {
+		welcome bool
+		busy    bool
+		text    string
+		hist    int
+	}
+	cases := []struct {
+		name   string
+		reply  string
+		err    error
+		advice bool
+		want   string
+	}{
+		{"reply", "分析结果", nil, true, "分析结果"},
+		{"ai error falls back to advice", "", errors.New("模型服务返回异常"), true, "重装运行环境"},
+		{"ai error no advice", "", errors.New("模型账户余额不足"), false, "AI 分析没成功"},
+		{"empty reply", "", nil, true, "重装运行环境"},
+	}
+	for _, tc := range cases {
+		call := liveCall("running")
+		call.resp["job advise j7"] = advise()
+		if !tc.advice {
+			call.resp["job advise j7"] = ok(`{"job":"j7","matches":[]}`)
+		}
+		var a *App
+		var mid seen
+		ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+			for _, ts := range a.toasts {
+				if ts.Action == "看 AI 分析" {
+					ts.OnAction() // 玩家这时点了「看 AI 分析」
+				}
+			}
+			mid = seen{a.welcomeMode(), a.Busy(), texts(a.Current()), len(history)}
+			return Reply{Text: tc.reply}, tc.err
+		}
+		var run *SyncRunner
+		a, run = newTestApp(newMem(), call, ask, nil)
+		a.d.HasModel = func() bool { return true }
+		a.d.AssistantOn = func() bool { return true }
+		failJob(a, call, run)
+		if mid.welcome || mid.busy || !strings.Contains(mid.text, "正在分析") || !strings.Contains(mid.text, "初 · 月村手毬") {
+			t.Fatalf("%s：分析没完成时对话里要有「正在分析」占位、不是欢迎页、不占 busy：%+v", tc.name, mid)
+		}
+		th := a.Current()
+		if th == nil || !strings.HasPrefix(th.Title, "出错分析") {
+			t.Fatalf("%s：应停在分析对话：%+v", tc.name, th)
+		}
+		if s := texts(th); strings.Contains(s, "正在分析") || !strings.Contains(s, tc.want) || len(th.Messages) != 1 {
+			t.Fatalf("%s：完成后占位要被最终内容换掉（%q）：%q", tc.name, tc.want, s)
+		}
+	}
+}
+
+// 占位只是界面状态：不进模型历史、不存盘（玩家在分析期间往这个对话发消息触发存盘时，重开程序后不能永远停在「分析中」）
+func TestAnalysisPlaceholderNotInHistoryOrSaved(t *testing.T) {
+	call := liveCall("running")
+	call.resp["job advise j7"] = advise()
+	mem := newMem()
+	var a *App
+	var th *Thread
+	var saved string
+	ask := func(ctx context.Context, _ []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		th = a.threads[0]
+		a.addTo(th, "user", "顺便问一句", nil) // 玩家在分析期间往这个对话发了消息
+		a.save(th)
+		saved = string(mem.files[th.ID])
+		for _, h := range history(th) {
+			if strings.Contains(h.Content, "正在分析") {
+				saved += "HISTORY"
+			}
+		}
+		return Reply{Text: "分析结果"}, nil
+	}
+	var run *SyncRunner
+	a, run = newTestApp(mem, call, ask, nil)
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return true }
+	failJob(a, call, run)
+	if strings.Contains(saved, "正在分析") || strings.Contains(saved, "HISTORY") {
+		t.Fatalf("占位不该进历史或存盘：%q", saved)
+	}
+}
