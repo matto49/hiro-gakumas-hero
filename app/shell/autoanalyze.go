@@ -95,7 +95,7 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 	})
 }
 
-// postAdvice 查常见失败对照表（hiro job advise），命中了就贴一条「可能的原因 / 怎么修」（th 为 nil 时出在提示条上）。
+// postAdvice 查常见失败对照表（hiro job advise），命中了就贴一条「可能的原因 / 怎么修」（th 为 nil 或页面记录时出在提示条上）。
 func (a *App) postAdvice(th *Thread, id string) { a.postAdviceOr(th, id, "") }
 
 // postAdviceOr 同 postAdvice；对照表没命中、或查不了时贴 fallback（空则什么都不贴）。
@@ -120,7 +120,7 @@ func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 			return func() {}
 		}
 		return func() {
-			if th == nil { // 外部发起的任务：没有对话，用提示条
+			if th == nil || th == a.pages { // 外部发起或页面模式开的任务：没有真对话，用提示条
 				a.toastFor(text, nil)
 				return
 			}

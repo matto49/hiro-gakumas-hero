@@ -218,8 +218,13 @@ def _advise(a: dict) -> dict:
 
     d = _job_dir(a["id"])
     j = _read_job(d)
-    parts = [j.get("reason") or ""]
-    for e in _tail_events(d, 30):
-        parts.append(str(e.get("text") or ""))
-        parts.extend(str(w) for w in e.get("warnings") or [])
-    return {"job": d.name, "reason": j.get("reason") or "", "matches": agent_fixes.match("\n".join(parts))}
+    reason = j.get("reason") or ""
+    # 先只看任务自己的出错原因：命中了就只给这些，免得旧 warning 命中表里排在前面的条目抢了第一条
+    matches = agent_fixes.match(reason)
+    if not matches:
+        parts = [reason]
+        for e in _tail_events(d, 30):
+            parts.append(str(e.get("text") or ""))
+            parts.extend(str(w) for w in e.get("warnings") or [])
+        matches = agent_fixes.match("\n".join(parts))
+    return {"job": d.name, "reason": reason, "matches": matches}

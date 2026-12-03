@@ -135,6 +135,34 @@ func TestFailedJobFixedAdviceWhenAssistantOffOrAIErrors(t *testing.T) {
 	}
 }
 
+// 页面模式开的任务（run 卡在页面记录里，owner == a.pages）出错：没模型 / 关了通用助手时固定建议出在提示条上，
+// 不能被 postAdviceOr 当成真对话写进不显示的页面记录里（审查 #375）
+func TestFailedPageJobFixedAdviceOnToast(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		model, onAst bool
+	}{{"no model", false, true}, {"assistant off", true, false}} {
+		a, call, run, log := autoApp(t, "", nil, tc.model, tc.onAst)
+		a.pages.Messages = append(a.pages.Messages, &Message{ID: "m1", Role: "agent", Cards: []plugin.Card{{"type": "run", "jobId": "j7"}}})
+		failJob(a, call, run)
+		if len(log.texts) != 0 {
+			t.Fatalf("%s：不该问 AI：%q", tc.name, log.texts)
+		}
+		found := false
+		for _, ts := range a.toasts {
+			if strings.Contains(ts.Title, "原图没装全") && strings.Contains(ts.Title, "重装运行环境") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s：页面模式的任务出错，提示条上要有固定建议：%+v", tc.name, a.toasts)
+		}
+		if strings.Contains(texts(a.pages), "原图没装全") {
+			t.Fatalf("%s：固定建议不该写进页面记录：%q", tc.name, texts(a.pages))
+		}
+	}
+}
+
 // 终审 C1：自动分析给的修复确认卡一律等玩家点——哪怕权限档是「全自动」——不能变成没人看着的「失败 → 修复 → 再失败」循环
 func TestAutoAnalysisCardsNeverAutoStart(t *testing.T) {
 	call := liveCall("running")

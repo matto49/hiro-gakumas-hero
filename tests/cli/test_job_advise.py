@@ -73,6 +73,19 @@ def test_job_advise_uses_reason_and_events(run_cli, hiro_home):
     assert m and m[0]["id"] == "game_images" and "重装运行环境" in m[0]["fix"]
 
 
+def test_job_advise_reason_beats_older_event_warnings(run_cli, hiro_home):
+    # 出错原因命中 not_home；事件里有个旧 warning 命中表里排在前面的 game_images：不能抢走第一条
+    _job(
+        hiro_home,
+        "J2",
+        "游戏不在首页，也没能自己退回首页：请先回到首页再试",
+        [("step", "停下等重新识别", ["SELECT_DRINK 候选没有 drink_id"])],
+    )
+    code, env = run_cli("job", "advise", "J2")
+    assert code == 0
+    assert [m["id"] for m in env["data"]["matches"]] == ["not_home"]
+
+
 def test_job_fixes_lists_table(run_cli):
     code, env = run_cli("job", "fixes")
     assert code == 0 and len(env["data"]["fixes"]) == len(agent_fixes.FIXES)
