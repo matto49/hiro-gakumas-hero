@@ -380,3 +380,21 @@ func TestFirstScanDefaultKeepsOldThreeKinds(t *testing.T) {
 		}
 	}
 }
+
+// 设计 2026-12-04「两种模式」：输入框左下角档位旁边有「通用助手」快速开关，点一下就切换并存起来
+func TestComposerAssistantToggle(t *testing.T) {
+	a, _ := newTestApp(newMem(), &fakeCall{}, nil, viewReg())
+	on := true
+	saved := []bool{}
+	a.d.AssistantOn = func() bool { return on }
+	a.d.SetAssistant = func(v bool) error { on = v; saved = append(saved, v); return nil }
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if err := tt.Click("通用助手：开"); err != nil {
+		t.Fatalf("输入框旁没有通用助手开关：%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(saved) != 1 || saved[0] || !tt.HasText("通用助手：关") {
+		t.Fatalf("点了应关掉并显示「关」：%v %q", saved, tt.Texts())
+	}
+}

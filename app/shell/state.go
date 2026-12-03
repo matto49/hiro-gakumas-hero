@@ -53,6 +53,9 @@ type Deps struct {
 	MemorySlices func() bool
 	// SetPermission 存新的档位（存成 all 时也记下「确认过」）；nil 时输入框里只显示、不能换。
 	SetPermission func(level string) error
+	// AssistantOn / SetAssistant：设置里「通用助手」开没开、改开关（设计 2026-12-04「两种模式」）；输入框旁的快速开关用，nil 时不画。
+	AssistantOn  func() bool
+	SetAssistant func(on bool) error
 	// AllowAllConfirmed 是第一次切到「允许所有行为」时的二次确认做过没有（只弹一次）。
 	AllowAllConfirmed func() bool
 	// AfterRun 是确认卡上「做完后」那一行（「跑完关游戏」开着时写会关游戏、之后要手动开，#123 review）；nil 或 "" 不写。

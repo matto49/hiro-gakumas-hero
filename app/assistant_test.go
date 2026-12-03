@@ -132,3 +132,17 @@ func TestThreadsStoreRejectsBadIDs(t *testing.T) {
 		t.Fatal("not deleted")
 	}
 }
+
+// 设计 2026-12-04「两种模式」：关掉通用助手时对话不调模型（不查工具、不连网），直接说清楚去哪打开
+func TestAssistantOffSkipsModel(t *testing.T) {
+	a := &Assistant{Home: t.TempDir(), Keys: memKeys{}, Hiro: &Hiro{}}
+	_ = a.Save(Settings{Provider: "deepseek", AssistantOff: true}, "sk-abc")
+	_, err := a.Ask(context.Background(), nil, "hi")
+	if err == nil || !strings.Contains(err.Error(), "通用助手已关闭") || !strings.Contains(err.Error(), "设置 → AI 模型") {
+		t.Fatalf("关掉通用助手后应直接说明：%v", err)
+	}
+	_ = a.Save(Settings{Provider: "claude", AssistantOff: true}, "")
+	if _, err := a.Ask(context.Background(), nil, "hi"); err == nil || !strings.Contains(err.Error(), "通用助手已关闭") {
+		t.Fatalf("命令行类也一样：%v", err)
+	}
+}
