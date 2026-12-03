@@ -20,8 +20,6 @@ import (
 // 每个任务只做一次：notify 本来就只在任务从「活着」变成出错时调一次（a.notified 记着）；重开程序后结束的任务不会再变成出错。
 // 在对话里开的任务，分析贴回原对话；页面按钮、命令行开的没有所属对话，新建「出错分析 · 任务名」对话，提示条上给「看 AI 分析」。
 
-func (a *App) assistantOn() bool { return a.d.AssistantOn == nil || a.d.AssistantOn() }
-
 // afterFailure 在出错消息之后调；owner 是任务所属的对话（nil 或页面记录 = 没有）。
 func (a *App) afterFailure(owner *Thread, id, name, why string) {
 	if !a.hasModel() || !a.assistantOn() {

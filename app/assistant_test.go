@@ -175,3 +175,16 @@ func TestErrAssistantOffOffersSettings(t *testing.T) {
 		t.Fatalf("ErrAssistantOff 应是带「前往设置」的 UserError：%#v", ErrAssistantOff)
 	}
 }
+
+// 设计 2026-12-04「看截图」：设置里关了「出错分析附截图」，交给模型的 agent 不附图
+func TestAssistantPassesImagesOff(t *testing.T) {
+	a := &Assistant{Home: t.TempDir(), Keys: memKeys{}, Hiro: &Hiro{}}
+	_ = a.Save(Settings{Provider: "deepseek", ErrorShotsToModelOff: true}, "sk-abc")
+	if !a.imagesOff() {
+		t.Fatal("关了附截图，agent 应不附图")
+	}
+	_ = a.Save(Settings{Provider: "deepseek"}, "")
+	if a.imagesOff() {
+		t.Fatal("缺省附截图")
+	}
+}

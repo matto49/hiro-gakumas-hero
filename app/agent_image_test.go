@@ -159,6 +159,8 @@ func TestSavingModelSettingsClearsNoImageMemory(t *testing.T) {
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatal("存模型设置后应清掉不收图记录")
+	}
+}
 
 // 设计 2026-12-04「出错时自动分析」：一轮里工具最多调 12 次；到了上限不再给工具，让模型按已查到的回答
 func TestAgentCapsToolCallsPerRound(t *testing.T) {

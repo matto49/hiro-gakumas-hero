@@ -97,6 +97,8 @@ type Settings struct {
 	// AssistantOff 关掉「通用助手」（对话不调模型，任务出错也不自动分析）。缺省都开：没写就是开，玩家关了才记 true。
 	ProduceAIOff bool `json:"produce_ai_off,omitempty"`
 	AssistantOff bool `json:"assistant_off,omitempty"`
+	// ErrorShotsToModelOff：关掉「出错分析附截图」（缺省附：出错画面作为图片交给模型，设计 2026-12-04「看截图」）。
+	ErrorShotsToModelOff bool `json:"error_shots_to_model_off,omitempty"`
 	// CloseGameAfter：任务做完（完成或出错）后自动关游戏（侧栏底部的开关，11-25 用户：要一个所有任务通用、随手开关的）
 	CloseGameAfter bool `json:"close_game_after,omitempty"`
 	// CloseSelfAfter：任务做完后连初星助手自己也关掉（侧栏底部，11-26 用户：这个用得很多）
@@ -367,6 +369,9 @@ func (a *Assistant) Ask(ctx context.Context, history []Turn, text string) (Reply
 	return a.AskWith(ctx, history, text, "", nil)
 }
 
+// imagesOff：设置里关了「出错分析附截图」。
+func (a *Assistant) imagesOff() bool { return a.Settings().ErrorShotsToModelOff }
+
 // ErrAssistantOff：玩家在设置里关掉了「通用助手」（设计 2026-12-04「两种模式」）。
 var ErrAssistantOff error = &plugin.UserError{Message: "通用助手已关闭", Hint: "要用 AI 对话，请前往「设置 → AI 模型」打开「通用助手」。", Actions: []string{plugin.ActionSettings}}
 
@@ -396,7 +401,7 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 	if a.ExtTools != nil {
 		ext = a.ExtTools()
 	}
-	return (&Agent{Hiro: a.Hiro, Tools: tools, Provider: p, Extra: extra, OnTool: onTool, Ext: ext, Home: a.Home}).Ask(ctx, history, text)
+	return (&Agent{Hiro: a.Hiro, Tools: tools, Provider: p, Extra: extra, OnTool: onTool, Ext: ext, Home: a.Home, ImagesOff: a.imagesOff()}).Ask(ctx, history, text)
 }
 
 // ---------------------------------------------------------------------------- 命令行 agent
