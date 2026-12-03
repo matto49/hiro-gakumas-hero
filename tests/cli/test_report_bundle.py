@@ -78,3 +78,23 @@ def test_bundle_issue_text_and_url(run_cli, hiro_home):
 def test_bundle_unknown_job(run_cli):
     code, env = run_cli("report", "bundle", "nope")
     assert code != 0 and env["ok"] is False
+
+
+def test_bundle_uses_known_keys_and_keeps_json_lines(run_cli, hiro_home):
+    # 终审 I5：没有 sk- 前缀的 Key 也要按值打掉；打码后 events.jsonl 每行仍是合法 JSON
+    _job(hiro_home)
+    (hiro_home / "model-keys.json").write_text(json.dumps({"glm-api-key": "9f3c2a77b1.XYZabc123"}), encoding="utf-8")
+    ev = hiro_home / "jobs" / "J9" / "events.jsonl"
+    with open(ev, "a", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {"seq": 9, "type": "log", "text": "glm key 9f3c2a77b1.XYZabc123 失效；tokens: 1234"}, ensure_ascii=False
+            )
+            + "\n"
+        )
+    _, env = run_cli("report", "bundle", "J9")
+    with zipfile.ZipFile(env["data"]["zip"]) as z:
+        lines = z.read("events.jsonl").decode("utf-8").splitlines()
+    assert all(json.loads(x) for x in lines if x.strip())
+    joined = "\n".join(lines)
+    assert "9f3c2a77b1.XYZabc123" not in joined and "tokens: 1234" in joined

@@ -2,7 +2,7 @@
 
 程序不上传任何东西：zip 写在 HIRO_HOME/reports/，玩家自己去 GitHub 提交（预填标题和正文的新建 issue 链接，zip 拖进去）或发群里。
 zip 里：job.json、events.jsonl、最后几张画面、doctor 结果（doctor.json）、版本 / 平台 / 打码后的设置摘要（about.json）。
-密钥一律打码：日志行里的 sk-… / Bearer … / key=…，JSON 里键名像密钥的值。settings.json 原文不放。
+密钥一律打码（hiro.cli.redact：本机存的 Key 按值替换 + 安全正则，日志行仍是合法 JSON），JSON 里键名像密钥的值也打码。settings.json 原文不放。
 截图里有玩家昵称和 ID，不自动打码，结果里的 privacy_note 提醒玩家。
 """
 
@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import json
 import platform
-import re
 import time
 import urllib.parse
 import zipfile
@@ -23,18 +22,6 @@ ISSUE_NEW = "https://github.com/matto49/hiro-gakumas-hero/issues/new"
 FRAMES_MAX = 10
 EVENTS_MAX = 400
 PRIVACY_NOTE = "截图里可能有你的游戏昵称和 ID，介意的话提交前自己打码；密钥和账号密码已经去掉。"
-
-_SECRET_TEXT = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{6,}"), "sk-***"),
-    (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
-    (re.compile(r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*[=:]\s*)\S+"), r"\1***"),
-]
-
-
-def _redact(text: str) -> str:
-    for pat, rep in _SECRET_TEXT:
-        text = pat.sub(rep, text)
-    return text
 
 
 def _version() -> str:
@@ -87,6 +74,7 @@ def _issue(job: dict, doc: dict, version: str, plat: str, frames: int) -> tuple[
     args=(Arg("id", "任务编号"),),
 )
 def _bundle(a: dict) -> dict:
+    from hiro.cli import redact
     from hiro.cli.cmd_agent import _mask, _read_json
     from hiro.cli.cmd_job import _images, _job_dir, _read_job
 
@@ -96,6 +84,11 @@ def _bundle(a: dict) -> dict:
     doc = _doctor()
     version = _version()
     plat = f"{platform.system()} {platform.release()} {platform.machine()}"
+    secrets = redact.known_secrets(home)
+
+    def _redact(t: str) -> str:
+        return redact.text(t, secrets)
+
     settings = _read_json(home / "settings.json")
     about = {
         "app_version": version,
@@ -116,7 +109,7 @@ def _bundle(a: dict) -> dict:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("job.json", _redact(json.dumps(_mask(job), ensure_ascii=False, indent=1)))
-        z.writestr("events.jsonl", _redact("\n".join(events) + "\n"))
+        z.writestr("events.jsonl", "\n".join(_redact(x) for x in events) + "\n")
         z.writestr("doctor.json", _redact(json.dumps(doc, ensure_ascii=False, indent=1)))
         z.writestr("about.json", _redact(json.dumps(about, ensure_ascii=False, indent=1)))
         for f in frames:
