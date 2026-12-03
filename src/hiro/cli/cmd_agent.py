@@ -19,13 +19,20 @@ MASK = "***"
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
-def _mask(v):
+URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+
+
+def _mask(v, sensitive: bool = False):
+    """键名像密钥的（及其下面整个列表 / 字典里的）非布尔值打码；字符串里地址带的账号密码（https://user:pw@host）去掉。
+    布尔值保留：has_key 这类开关要看得到（CodeRabbit #373）。"""
     if isinstance(v, dict):
-        return {
-            k: (MASK if SECRET_KEY.search(k) and not isinstance(v[k], (dict, list, bool)) else _mask(v[k])) for k in v
-        }
+        return {k: _mask(x, sensitive or bool(SECRET_KEY.search(str(k)))) for k, x in v.items()}
     if isinstance(v, list):
-        return [_mask(x) for x in v]
+        return [_mask(x, sensitive) for x in v]
+    if sensitive and not isinstance(v, bool):
+        return MASK
+    if isinstance(v, str):
+        return URL_USERINFO.sub(r"\1***@", v)
     return v
 
 

@@ -803,7 +803,7 @@ func rejectsImages(err error) bool {
 
 type modelKeyer interface{ modelKey() string }
 
-func (o OpenAICompat) modelKey() string { return o.Provider + ":" + o.Model }
+func (o OpenAICompat) modelKey() string { return o.BaseURL + "|" + o.Provider + ":" + o.Model } // 地址也算：自定义服务商换地址要重试（CodeRabbit #373）
 
 var noImageMem sync.Map // Home 为空时只在进程里记
 

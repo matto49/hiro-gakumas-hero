@@ -323,10 +323,11 @@ IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 
 
 def _game_data_root() -> Path:
+    """和任务里识别读的是同一个目录：环境变量优先，没设时同任务启动时补的缺省（hiro.cli.paths.runtime_env，CodeRabbit #373）。"""
+    from hiro.cli.paths import REPO
+
     raw = os.environ.get("HIRO_KAA_GAME_DATA")
-    if raw:
-        return Path(raw)
-    return Path(__file__).resolve().parents[3] / "resources" / "game_data"
+    return Path(raw) if raw else REPO / "resources" / "game_data"
 
 
 def _game_images() -> dict:

@@ -365,7 +365,7 @@ func (a *Assistant) Ask(ctx context.Context, history []Turn, text string) (Reply
 }
 
 // ErrAssistantOff：玩家在设置里关掉了「通用助手」（设计 2026-12-04「两种模式」）。
-var ErrAssistantOff = errors.New("通用助手已关闭：要用 AI 对话和出错分析，请前往「设置 → AI 模型」打开「通用助手」")
+var ErrAssistantOff = errors.New("通用助手已关闭：要用 AI 对话，请前往「设置 → AI 模型」打开「通用助手」")
 
 // AskWith 同 Ask，另带这一轮的上下文 extra 和工具进度回调 onTool（原生界面用）。
 func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {

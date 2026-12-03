@@ -842,8 +842,8 @@ func (s *S) aiModeSection(c *ui.Context) {
 	kit.Note(c, "育成里拿不准时问模型；关掉则只按规则和算法打。")
 	ui.Row(c).Key("ai-assistant").Children(func() {
 		ui.Checkbox(c, &assistant, assistantLabel)
-	}).Tooltip("AI 助手对话；任务出错时自动查看原因、给出修复步骤。关掉后对话不调模型，出错也不自动分析。")
-	kit.Note(c, "AI 助手对话，任务出错时自动分析原因并给出修复步骤。")
+	}).Tooltip("AI 助手对话：能查任务、画面、运行环境和设置，帮你找出错原因。关掉后对话不调模型。")
+	kit.Note(c, "AI 助手对话，能帮你查任务出错的原因。")
 	if produce == st.ProduceAIOff || assistant == st.AssistantOff {
 		st.ProduceAIOff, st.AssistantOff = !produce, !assistant
 		_ = s.d.Save(st, "")

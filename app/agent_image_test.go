@@ -120,3 +120,15 @@ func TestAgentImagesOff(t *testing.T) {
 		}
 	}
 }
+
+// CodeRabbit #373：「不收图」按接口地址分开记：自定义服务商换了地址（模型名不变）要重新试一次附图
+func TestNoImageKeyIncludesEndpoint(t *testing.T) {
+	a := OpenAICompat{BaseURL: "https://a.example.com/v1", Provider: "custom", Model: "m"}
+	b := OpenAICompat{BaseURL: "https://b.example.com/v1", Provider: "custom", Model: "m"}
+	if a.modelKey() == b.modelKey() {
+		t.Fatalf("不同地址的记录键不该一样：%q", a.modelKey())
+	}
+	if strings.Contains(OpenAICompat{BaseURL: "https://x", Model: "m", Key: "sk-secret"}.modelKey(), "sk-secret") {
+		t.Fatal("记录键里不能有 Key")
+	}
+}

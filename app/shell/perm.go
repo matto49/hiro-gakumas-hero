@@ -87,7 +87,7 @@ func (a *App) assistantToggle(c *ui.Context) {
 	if !on {
 		label = "通用助手：关"
 	}
-	if ui.Button(c, label).Key("assistant-toggle").Tooltip("关掉后对话不调模型，任务出错也不自动分析；设置 → AI 模型里是同一个开关").
+	if ui.Button(c, label).Key("assistant-toggle").Tooltip("关掉后对话不调模型；设置 → AI 模型里是同一个开关").
 		FontSize(kit.FNote).TextColor(kit.Ink2).Padding(kit.S1, kit.S3).Radius(kit.R8).Background(ui.Transparent).Clicked() {
 		if err := a.d.SetAssistant(!on); err != nil {
 			a.permErr = "通用助手开关保存失败：" + err.Error() + "，请重试"

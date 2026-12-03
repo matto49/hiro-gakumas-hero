@@ -58,3 +58,25 @@ def test_skill_read_unknown_or_escape(run_cli, hiro_home):
     for name in ("nope", "../a", "a/../../x"):
         code, env = run_cli("skill", "read", name)
         assert code != 0 and env["ok"] is False
+
+
+# CodeRabbit #373：敏感键下的列表 / 字典也要打码；地址里带的账号密码也不能露
+def test_settings_show_masks_nested_and_url_credentials(run_cli, hiro_home):
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    (hiro_home / "settings.json").write_text(
+        json.dumps(
+            {
+                "api_keys": ["sk-live-1"],
+                "keys": {"deepseek": "sk-live-2"},
+                "has_key": True,
+                "base_url": "https://user:pw-secret@proxy.example.com/v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, env = run_cli("settings", "show")
+    raw = json.dumps(env, ensure_ascii=False)
+    for s in ("sk-live-1", "sk-live-2", "pw-secret"):
+        assert s not in raw
+    d = env["data"]["settings"]
+    assert d["has_key"] is True and d["base_url"].startswith("https://") and "proxy.example.com" in d["base_url"]
