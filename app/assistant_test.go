@@ -157,7 +157,7 @@ func TestCLIAgentGetsAgentDocsAndNewTools(t *testing.T) {
 	home := t.TempDir()
 	c := CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home}
 	argv := strings.Join(c.argv("hi", ""), "\n")
-	for _, s := range []string{"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)",
+	for _, s := range []string{"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)", "Bash(hiro report bundle:*)",
 		"应用内 agent 指引", "- diagnose-job：", filepath.Join(home, "agent", "skills")} {
 		if !strings.Contains(argv, s) {
 			t.Errorf("claude 参数里没有 %q", s)

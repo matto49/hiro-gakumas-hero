@@ -435,7 +435,7 @@ var (
 	cliAllowed = []string{"Bash(hiro info:*)", "Bash(hiro catalog:*)", "Bash(hiro run status:*)", "Bash(hiro run events:*)",
 		"Bash(hiro pending list:*)", "Bash(hiro tools:*)", "Bash(hiro doctor)", "Bash(hiro usage:*)",
 		// 设计 2026-12-04「查询工具」：任务详情 / 画面、自检、设置（密钥打码）、skill
-		"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)"}
+		"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)", "Bash(hiro report bundle:*)"}
 	cliDenied = []string{"Bash(hiro confirm:*)", "Bash(hiro cancel:*)", "Bash(hiro secret:*)", "Bash(hiro run start:*)",
 		"Bash(hiro run stop:*)", "Bash(hiro run pause:*)", "Bash(hiro run resume:*)", "Bash(hiro run takeover:*)", "Bash(pbpaste:*)"}
 )
