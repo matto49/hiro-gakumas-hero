@@ -429,3 +429,21 @@ func TestAutoAnalysisMarksDiagnosisOnly(t *testing.T) {
 		t.Fatalf("自动分析带标记、玩家消息不带：%v", marks)
 	}
 }
+
+// CodeRabbit #383：合并确认卡里排队开始的后几项也要记成「自动开始的修复」，它们再出错时同样等玩家点
+func TestQueuedAutoFixJobsAreRecorded(t *testing.T) {
+	call := &fakeCall{resp: map[string]hiroapi.Result{
+		"run start write-formation": {OK: true, Data: []byte(`{"pending":{"id":"p9","command":"run start","summary":"写编成","access":"read"}}`), Pending: &hiroapi.Pending{ID: "p9", Command: "run start", Summary: "写编成", Access: "read"}},
+		"confirm p9":                ok(`{"job":{"id":"j9","kind":"write-formation"}}`),
+	}}
+	a, run := newTestApp(newMem(), call, nil, nil)
+	a.d.Permission = func() string { return PermAll }
+	th := a.NewThread()
+	card := plugin.Card{"type": "confirm", "status": "confirmed", "analysisFix": true, "auto": PermAll}
+	m := a.addTo(th, "agent", "修复", []plugin.Card{card})
+	a.startQueued(th, m, card, pend("p2", "write-formation", "写编成").Map())
+	run.Drain()
+	if !call.called("confirm p9") || !a.autoFixJobs["j9"] {
+		t.Fatalf("排队开始的修复任务应记下来：%v %v", call.calls, a.autoFixJobs)
+	}
+}
