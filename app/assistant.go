@@ -373,7 +373,7 @@ func (a *Assistant) Ask(ctx context.Context, history []Turn, text string) (Reply
 func (a *Assistant) imagesOff() bool { return a.Settings().ErrorShotsToModelOff }
 
 // ErrAssistantOff：玩家在设置里关掉了「通用助手」（设计 2026-12-04「两种模式」）。
-var ErrAssistantOff error = &plugin.UserError{Message: "通用助手已关闭", Hint: "要用 AI 对话，请前往「设置 → AI 模型」打开「通用助手」。", Actions: []string{plugin.ActionSettings}}
+var ErrAssistantOff error = &plugin.UserError{Message: "通用助手已关闭", Hint: "要用 AI 对话和出错分析，请前往「设置 → AI 模型」打开「通用助手」。", Actions: []string{plugin.ActionSettings}}
 
 // AskWith 同 Ask，另带这一轮的上下文 extra 和工具进度回调 onTool（原生界面用）。
 func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
@@ -387,7 +387,7 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 		if err != nil {
 			return Reply{}, fmt.Errorf("未找到 %s 命令：请先安装并登录，或前往「设置 → AI 模型」切换服务商", s.Provider)
 		}
-		return CLIAgent{Kind: s.Provider, Bin: bin, Hiro: a.Hiro, Home: a.Home, Extra: extra}.Ask(ctx, history, text)
+		return CLIAgent{Kind: s.Provider, Bin: bin, Hiro: a.Hiro, Home: a.Home, Extra: extra, ImagesOff: s.ErrorShotsToModelOff}.Ask(ctx, history, text)
 	}
 	p, err := a.provider()
 	if err != nil {
@@ -414,6 +414,8 @@ type CLIAgent struct {
 	Bin   string
 	Hiro  *Hiro
 	Home  string
+	// ImagesOff：设置里关了「出错分析附截图」，提示里让它别去打开画面文件（终审 I2）
+	ImagesOff bool
 }
 
 const cliRules = `
@@ -506,7 +508,14 @@ func (c CLIAgent) system() string {
 	skills := filepath.Join(c.Home, "agent", "skills")
 	return SystemPrompt + "\n\n" + agentdocs.Prompt() + cliRules + "\n\n命令行里的对应：job_list / job_show / job_frame = hiro job list / show / frame，" +
 		"doctor = hiro doctor，settings_show = hiro settings show，skill_list / skill_read = hiro skill list / read；" +
-		"skill 全文也可以直接读 " + skills + "/<名字>/SKILL.md。hiro job frame 返回的 path 是一张图片，直接打开看出错时的游戏画面。"
+		"skill 全文也可以直接读 " + skills + "/<名字>/SKILL.md。" + c.frameRule()
+}
+
+func (c CLIAgent) frameRule() string {
+	if c.ImagesOff {
+		return "玩家在设置里关了「出错分析附截图」：不要打开 hiro job frame 写出的画面文件，只看 job show 里的事件和判页结果。"
+	}
+	return "hiro job frame 返回的 path 是一张图片，直接打开看出错时的游戏画面。"
 }
 
 // argv 是命令行 agent 的参数：Claude 只给只读命令白名单、不读用户自己的设置；Codex 用只读沙箱（不能写文件、不能联网）。

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
+	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
 // 设计 2026-12-04「出错时自动分析」：任务出错、通用助手开着、配了模型 → 自动问一轮 AI（每个任务只一次）；
@@ -131,5 +132,61 @@ func TestFailedJobFixedAdviceWhenAssistantOffOrAIErrors(t *testing.T) {
 	failJob(b, call2, run2)
 	if len(log2.texts) != 1 || !strings.Contains(texts(th2), "重装运行环境") {
 		t.Fatalf("AI 出错时退回固定建议：%q %q", log2.texts, texts(th2))
+	}
+}
+
+// 终审 C1：自动分析给的修复确认卡一律等玩家点——哪怕权限档是「全自动」——不能变成没人看着的「失败 → 修复 → 再失败」循环
+func TestAutoAnalysisCardsNeverAutoStart(t *testing.T) {
+	call := liveCall("running")
+	pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
+	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		return Reply{Text: "原图没装全，先重扫：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
+	}
+	a, run := newTestApp(newMem(), call, ask, nil)
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return true }
+	a.d.Permission = func() string { return PermAll }
+	th := a.NewThread()
+	ownJob(a, "j7")
+	failJob(a, call, run)
+	for _, c := range call.calls {
+		if len(c) > 0 && c[0] == "confirm" {
+			t.Fatalf("自动分析的卡被自动确认了：%v", call.calls)
+		}
+	}
+	waiting := false
+	for _, m := range th.Messages {
+		for _, c := range m.Cards {
+			if c["type"] == "confirm" && c["status"] == "waiting" {
+				waiting = true
+			}
+		}
+	}
+	if !waiting {
+		t.Fatalf("修复卡应停在等确认：%+v", th.Messages)
+	}
+}
+
+// 终审 I4：AI 调用失败、对照表也没命中时，分析对话不能是空的：写明 AI 没分析成功的原因和下一步
+func TestAnalysisThreadNotEmptyWhenAIFailsAndNoAdvice(t *testing.T) {
+	a, call, run, _ := autoApp(t, "", errors.New("模型账户余额不足"), true, true)
+	call.resp["job advise j7"] = ok(`{"job":"j7","matches":[]}`)
+	failJob(a, call, run)
+	var th *Thread
+	for _, x := range a.Threads() {
+		if strings.HasPrefix(x.Title, "出错分析") {
+			th = x
+		}
+	}
+	if th == nil || !strings.Contains(texts(th), "AI 分析没成功") || !strings.Contains(texts(th), "余额不足") {
+		t.Fatalf("分析对话应写明 AI 没分析成功及原因：%v", a.Threads())
+	}
+}
+
+// 终审 M2：设计要求缺省把出错画面交给模型——分析提示里让 AI 先看 job_frame
+func TestAnalysisPromptLooksAtFrameFirst(t *testing.T) {
+	p := analysisPrompt("j7", "初", "饮料候选都没认出")
+	if !strings.Contains(p, "先用 job_frame") {
+		t.Fatalf("提示里应先看出错画面：%q", p)
 	}
 }

@@ -50,8 +50,8 @@ func analysisPrompt(id, name, why string) string {
 		why = "（没有写原因）"
 	}
 	return fmt.Sprintf("任务 %s（%s）刚刚出错停下了，出错原因：%s\n"+
-		"请先用 job_advise 查常见原因，必要时再用 job_show、job_frame、doctor 查清楚；"+
-		"用玩家听得懂的话说明原因，并给出修复步骤（能直接修的就发起，界面会给确认卡）。", id, name, why)
+		"请先用 job_frame 看出错时的游戏画面，再用 job_advise 查常见原因，必要时用 job_show、doctor 查清楚；"+
+		"用玩家听得懂的话说明原因，并给出修复步骤（要动游戏的修复会出确认卡，等玩家点了才做）。", id, name, why)
 }
 
 // analyze 在后台问一轮 AI，回复贴进 th；AI 出错时退回固定建议。
@@ -71,10 +71,21 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 		})
 		return func() {
 			if err != nil || strings.TrimSpace(reply.Text) == "" && len(reply.Cards) == 0 {
-				a.postAdvice(th, id)
+				why := "模型没有回答"
+				if err != nil {
+					why = err.Error()
+				}
+				// 对照表也没命中时，这条说明就是对话里唯一的内容：不能留空对话（终审 I4）
+				a.postAdviceOr(th, id, "AI 分析没成功（"+strings.TrimSuffix(why, "。")+"）。可以在这里直接问，或去「运行状态」看出错时的画面。")
 				return
 			}
-			m := a.addTo(th, "agent", reply.Text, tidyCards(reply.Cards))
+			cards := tidyCards(reply.Cards)
+			for _, c := range cards {
+				if c["type"] == "confirm" {
+					c["manual"] = true // 玩家没在场时发起的修复：不按权限档自动开始，等玩家点（终审 C1）
+				}
+			}
+			m := a.addTo(th, "agent", reply.Text, cards)
 			m.Tools = tools
 			a.save(th)
 		}
@@ -82,7 +93,10 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 }
 
 // postAdvice 查常见失败对照表（hiro job advise），命中了就贴一条「可能的原因 / 怎么修」（th 为 nil 时出在提示条上）。
-func (a *App) postAdvice(th *Thread, id string) {
+func (a *App) postAdvice(th *Thread, id string) { a.postAdviceOr(th, id, "") }
+
+// postAdviceOr 同 postAdvice；对照表没命中、或查不了时贴 fallback（空则什么都不贴）。
+func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 	call := a.d.Call
 	a.d.Run.Go(func() func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
@@ -94,11 +108,14 @@ func (a *App) postAdvice(th *Thread, id string) {
 				Fix string `json:"fix"`
 			} `json:"matches"`
 		}
-		if !r.OK || json.Unmarshal(r.Data, &d) != nil || len(d.Matches) == 0 {
+		text := fallback
+		if r.OK && json.Unmarshal(r.Data, &d) == nil && len(d.Matches) > 0 {
+			m := d.Matches[0]
+			text = "可能的原因：" + strings.TrimSuffix(m.Why, "。") + "。\n怎么修：" + strings.TrimSuffix(m.Fix, "。") + "。"
+		}
+		if text == "" {
 			return func() {}
 		}
-		m := d.Matches[0]
-		text := "可能的原因：" + strings.TrimSuffix(m.Why, "。") + "。\n怎么修：" + strings.TrimSuffix(m.Fix, "。") + "。"
 		return func() {
 			if th == nil { // 外部发起的任务：没有对话，用提示条
 				a.toastFor(text, nil)

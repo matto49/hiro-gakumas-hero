@@ -188,3 +188,13 @@ func TestAssistantPassesImagesOff(t *testing.T) {
 		t.Fatal("缺省附截图")
 	}
 }
+
+// 终审 I2：关了「出错分析附截图」，命令行类模型也别去打开画面文件
+func TestCLIAgentImagesOff(t *testing.T) {
+	home := t.TempDir()
+	on := strings.Join(CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home}.argv("hi", ""), "\n")
+	off := strings.Join(CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home, ImagesOff: true}.argv("hi", ""), "\n")
+	if !strings.Contains(on, "直接打开看出错时的游戏画面") || strings.Contains(off, "直接打开看出错时的游戏画面") || !strings.Contains(off, "不要打开") {
+		t.Fatalf("关了附截图时提示里应改成不要打开画面文件")
+	}
+}
