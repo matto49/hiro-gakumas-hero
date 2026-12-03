@@ -21,6 +21,7 @@ _MODULES: tuple[str, ...] = (
     "hiro.cli.secrets",
     "hiro.cli.cmd_doctor",
     "hiro.cli.cmd_job",
+    "hiro.cli.cmd_agent",
     "hiro.cli.cmd_plan",
     "hiro.cli.cmd_usage",
     "hiro.cli.cmd_storage",
