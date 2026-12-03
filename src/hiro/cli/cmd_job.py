@@ -147,8 +147,16 @@ def _pick_frame(d: Path, which: str) -> Path | None:
     args=(Arg("id", "任务编号"), Arg("--which", "哪一张：last（缺省）或 job show 里列出的文件名", default="last")),
 )
 def _frame(a: dict) -> dict:
+    from hiro.cli.cmd_agent import _read_json
+
     import cv2
 
+    settings = _read_json(hiro_home() / "settings.json")
+    if isinstance(settings, dict) and settings.get("error_shots_to_model_off"):
+        # 设置里关了「出错分析附截图」：画面一律不交给模型，命令行模型（Claude / Codex）也拿不到（CodeRabbit #375）
+        raise CliError(
+            "frames_off", "设置里关了「出错分析附截图」，不能把游戏画面给模型看", "用 job show 看事件和判页结果"
+        )
     d = _job_dir(a["id"])
     src = _pick_frame(d, a.get("which") or "last")
     if src is None:

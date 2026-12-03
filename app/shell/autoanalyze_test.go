@@ -190,3 +190,42 @@ func TestAnalysisPromptLooksAtFrameFirst(t *testing.T) {
 		t.Fatalf("提示里应先看出错画面：%q", p)
 	}
 }
+
+// CodeRabbit #375：分析还在跑时玩家删了那个对话，回来的分析 / 固定建议不能把它存回去（重开程序后又冒出来）
+func TestAnalysisDroppedWhenThreadDeleted(t *testing.T) {
+	for _, model := range []bool{true, false} {
+		call := liveCall("running")
+		call.resp["job advise j7"] = advise()
+		mem := newMem()
+		var a *App
+		ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+			for _, x := range a.Threads() {
+				a.DeleteThread(x.ID)
+			}
+			return Reply{Text: "分析结果"}, nil
+		}
+		var run *SyncRunner
+		a, run = newTestApp(mem, call, ask, nil)
+		a.d.HasModel = func() bool { return model }
+		a.d.AssistantOn = func() bool { return true }
+		th := a.NewThread()
+		ownJob(a, "j7")
+		if !model {
+			// 固定建议那条路：查表在后台，查的时候玩家删了对话
+			call.hook = func(args []string) {
+				if len(args) > 1 && args[0] == "job" && args[1] == "advise" {
+					a.DeleteThread(th.ID)
+				}
+			}
+		}
+		failJob(a, call, run)
+		for _, x := range a.Threads() {
+			if x.ID == th.ID {
+				t.Fatalf("model=%v：删掉的对话又回来了", model)
+			}
+		}
+		if _, ok := mem.files[th.ID]; ok {
+			t.Fatalf("model=%v：删掉的对话又被存回去了", model)
+		}
+	}
+}

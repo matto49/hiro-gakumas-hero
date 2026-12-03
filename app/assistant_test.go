@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -196,5 +197,38 @@ func TestCLIAgentImagesOff(t *testing.T) {
 	off := strings.Join(CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home, ImagesOff: true}.argv("hi", ""), "\n")
 	if !strings.Contains(on, "直接打开看出错时的游戏画面") || strings.Contains(off, "直接打开看出错时的游戏画面") || !strings.Contains(off, "不要打开") {
 		t.Fatalf("关了附截图时提示里应改成不要打开画面文件")
+	}
+}
+
+// CodeRabbit #375：出错自动分析和玩家自己的对话可能同时问 Codex，每一轮要有自己的回答文件，不能读到别的轮的回答
+func TestCodexEachTurnOwnOutputFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 sh 脚本冒充 codex")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "paths.log")
+	bin := filepath.Join(dir, "codex")
+	script := `#!/bin/sh
+prev=""; out=""; last=""
+for a in "$@"; do [ "$prev" = "--output-last-message" ] && out="$a"; prev="$a"; last="$a"; done
+echo "$out" >> ` + log + `
+case "$last" in *ALPHA*) echo "回答ALPHA" > "$out";; *) echo "回答BETA" > "$out";; esac
+`
+	_ = os.WriteFile(bin, []byte(script), 0o755)
+	c := CLIAgent{Kind: "codex", Bin: bin, Hiro: &Hiro{Command: []string{"true"}}, Home: dir, Extra: "上下文"}
+	a, err1 := c.Ask(context.Background(), nil, "ALPHA")
+	b, err2 := c.Ask(context.Background(), nil, "BETA")
+	if err1 != nil || err2 != nil || a.Text != "回答ALPHA" || b.Text != "回答BETA" {
+		t.Fatalf("回答对不上：%q %q %v %v", a.Text, b.Text, err1, err2)
+	}
+	raw, _ := os.ReadFile(log)
+	paths := strings.Fields(string(raw))
+	if len(paths) != 2 || paths[0] == paths[1] {
+		t.Fatalf("两轮应各用一个回答文件：%q", paths)
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("用完的回答文件应删掉：%s", p)
+		}
 	}
 }

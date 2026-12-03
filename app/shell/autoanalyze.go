@@ -50,7 +50,7 @@ func analysisPrompt(id, name, why string) string {
 		why = "（没有写原因）"
 	}
 	return fmt.Sprintf("任务 %s（%s）刚刚出错停下了，出错原因：%s\n"+
-		"请先用 job_frame 看出错时的游戏画面，再用 job_advise 查常见原因，必要时用 job_show、doctor 查清楚；"+
+		"请先用 job_frame 看出错时的游戏画面（玩家关了「出错分析附截图」时它会拒绝，就改看 job_show），再用 job_advise 查常见原因，必要时用 job_show、doctor 查清楚；"+
 		"用玩家听得懂的话说明原因，并给出修复步骤（要动游戏的修复会出确认卡，等玩家点了才做）。", id, name, why)
 }
 
@@ -70,6 +70,9 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 			tools = append(tools, line)
 		})
 		return func() {
+			if !a.hasThread(th) {
+				return // 分析期间玩家删了这个对话：不再写回（CodeRabbit #375）
+			}
 			if err != nil || strings.TrimSpace(reply.Text) == "" && len(reply.Cards) == 0 {
 				why := "模型没有回答"
 				if err != nil {
@@ -121,8 +124,21 @@ func (a *App) postAdviceOr(th *Thread, id, fallback string) {
 				a.toastFor(text, nil)
 				return
 			}
+			if !a.hasThread(th) {
+				return
+			}
 			a.addTo(th, "agent", text, nil)
 			a.save(th)
 		}
 	})
+}
+
+// hasThread：th 还在对话列表里（没被玩家删掉）。
+func (a *App) hasThread(th *Thread) bool {
+	for _, t := range a.threads {
+		if t == th {
+			return true
+		}
+	}
+	return false
 }

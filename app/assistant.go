@@ -568,8 +568,14 @@ func (c CLIAgent) Ask(ctx context.Context, history []Turn, text string) (Reply, 
 	prompt := c.fullPrompt(ctx, history, text)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	lastFile := filepath.Join(c.Home, "codex-last.txt")
-	_ = os.Remove(lastFile)
+	// 每一轮用自己的回答文件：出错自动分析和玩家的对话可能同时问 Codex（CodeRabbit #375）
+	f, err := os.CreateTemp(c.Home, "codex-last-*.txt")
+	if err != nil {
+		return Reply{}, err
+	}
+	lastFile := f.Name()
+	_ = f.Close()
+	defer os.Remove(lastFile)
 	argv := c.argv(prompt, lastFile)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = c.Home
@@ -598,7 +604,8 @@ func (c CLIAgent) Ask(ctx context.Context, history []Turn, text string) (Reply, 
 		reply = strings.TrimSpace(res.Result)
 	}
 	if c.Kind == "codex" {
-		if b, err := os.ReadFile(lastFile); err == nil {
+		// 文件是先建好的：codex 没写（出错退出等）时是空的，这时保留标准输出
+		if b, err := os.ReadFile(lastFile); err == nil && strings.TrimSpace(string(b)) != "" {
 			reply = strings.TrimSpace(string(b))
 		}
 	}

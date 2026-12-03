@@ -19,9 +19,10 @@ def test_game_images_missing():
 
 
 def test_no_formation_or_memories():
-    assert (
-        ids("开局没有定用游戏里的哪一套编成：先给方案选好支援卡和回忆的编成号，或开局时指定编成号")[0] == "no_memories"
-    )
+    # CodeRabbit #375：没定编成号和回忆库存不够是两回事，修法不同
+    m = agent_fixes.match("开局没有定用游戏里的哪一套编成：先给方案选好支援卡和回忆的编成号，或开局时指定编成号")
+    assert m[0]["id"] == "no_slots" and "编成号" in m[0]["fix"] and "扫描" not in m[0]["fix"]
+    assert ids("new 开局要编成号")[0] == "no_slots"
     assert (
         ids("开局编成方案没选出回忆（回忆库存里没有能用的回忆）：先在助手里重新扫一遍回忆（扫完整），再开局")[0]
         == "no_memories"
