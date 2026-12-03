@@ -320,7 +320,7 @@ class Picker:
         self.formation_may_have_changed = False  # 扫描中选择页关了（编成可能被改）：调用方收尾时保留现场
         self._selected_img = None  # select_checked 刚截到的稳定帧：紧接着 read_selected 复用，省一次截图
         self._open_bar = None  # 最近一次确认 picker_open 的底栏像素块（y >= PICKER_BAR_TOP）
-        self._open_bar_boxes = None
+        self._open_bar_boxes: list | None = None
 
     def snap(self, img, tag: str) -> None:
         if self.calib_dir is None:
@@ -374,7 +374,7 @@ class Picker:
         """还在回忆选择页（キャンセル / 決定 / 編成詳細 都在）；不在了抛 PickerClosed。返回用过的 OCR 结果。"""
         if boxes is None:
             frame = img if img is not None else self.shoot()
-            if self._bar_matches_open(frame):
+            if self._bar_matches_open(frame) and self._open_bar_boxes is not None:
                 return self._open_bar_boxes
             boxes = self._bar_ocr(frame)
             if picker_open(boxes):
