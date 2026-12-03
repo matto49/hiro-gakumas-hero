@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
@@ -265,7 +266,7 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 			byName[t.ToolName] = t
 		}
 	}
-	sys := SystemPrompt
+	sys := SystemPrompt + "\n\n" + agentdocs.Prompt() // 设计 2026-12-04：AGENTS.md + skill 目录
 	if strings.TrimSpace(a.Extra) != "" {
 		sys += "\n\n" + a.Extra
 	}
