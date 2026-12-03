@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
 
@@ -422,7 +423,9 @@ HIRO_CHOICE: idols <偶像卡编号> <偶像卡编号> …
 // cliAllowed 是命令行 agent 能跑的只读命令（Claude 的权限白名单）；cliDenied 明确拒绝（压过用户自己设置里更宽的规则）。
 var (
 	cliAllowed = []string{"Bash(hiro info:*)", "Bash(hiro catalog:*)", "Bash(hiro run status:*)", "Bash(hiro run events:*)",
-		"Bash(hiro pending list:*)", "Bash(hiro tools:*)", "Bash(hiro doctor)", "Bash(hiro usage:*)"}
+		"Bash(hiro pending list:*)", "Bash(hiro tools:*)", "Bash(hiro doctor)", "Bash(hiro usage:*)",
+		// 设计 2026-12-04「查询工具」：任务详情 / 画面、自检、设置（密钥打码）、skill
+		"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)"}
 	cliDenied = []string{"Bash(hiro confirm:*)", "Bash(hiro cancel:*)", "Bash(hiro secret:*)", "Bash(hiro run start:*)",
 		"Bash(hiro run stop:*)", "Bash(hiro run pause:*)", "Bash(hiro run resume:*)", "Bash(hiro run takeover:*)", "Bash(pbpaste:*)"}
 )
@@ -490,16 +493,27 @@ func (c CLIAgent) shim() (string, error) {
 	return dir, os.WriteFile(filepath.Join(dir, "hiro"), []byte("#!/bin/sh\nexec "+strings.Join(parts, " ")+` "$@"`+"\n"), 0o755)
 }
 
+// system 是命令行 agent 的系统提示：通用说明 + AGENTS.md 和 skill 目录 + 命令行用法 + 文件在哪（设计 2026-12-04）。
+func (c CLIAgent) system() string {
+	skills := filepath.Join(c.Home, "agent", "skills")
+	return SystemPrompt + "\n\n" + agentdocs.Prompt() + cliRules + "\n\n命令行里的对应：job_list / job_show / job_frame = hiro job list / show / frame，" +
+		"doctor = hiro doctor，settings_show = hiro settings show，skill_list / skill_read = hiro skill list / read；" +
+		"skill 全文也可以直接读 " + skills + "/<名字>/SKILL.md。hiro job frame 返回的 path 是一张图片，直接打开看出错时的游戏画面。"
+}
+
 // argv 是命令行 agent 的参数：Claude 只给只读命令白名单、不读用户自己的设置；Codex 用只读沙箱（不能写文件、不能联网）。
 func (c CLIAgent) argv(prompt, lastFile string) []string {
+	sys := c.system()
 	if c.Kind == "codex" {
 		return []string{c.Bin, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", c.Home, "--output-last-message", lastFile,
-			SystemPrompt + cliRules + "\n\n" + prompt}
+			sys + "\n\n" + prompt}
 	}
-	argv := []string{c.Bin, "-p", prompt, "--append-system-prompt", SystemPrompt + cliRules,
+	argv := []string{c.Bin, "-p", prompt, "--append-system-prompt", sys,
 		"--permission-mode", "default", "--setting-sources", "project", "--output-format", "json"}
 	argv = append(argv, "--allowedTools")
 	argv = append(argv, cliAllowed...)
+	// 只许读 job frame 写出的画面和 agent 说明（Claude 的绝对路径规则以 // 开头）
+	argv = append(argv, "Read(/"+filepath.Join(c.Home, "work", "agent-frames")+"/**)", "Read(/"+filepath.Join(c.Home, "agent")+"/**)")
 	argv = append(argv, "--disallowedTools")
 	return append(argv, cliDenied...)
 }

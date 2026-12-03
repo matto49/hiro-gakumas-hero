@@ -146,3 +146,21 @@ func TestAssistantOffSkipsModel(t *testing.T) {
 		t.Fatalf("命令行类也一样：%v", err)
 	}
 }
+
+// 设计 2026-12-04「两类模型怎么接」：命令行类模型也能用新的只读命令、读 skill、看 job frame 写出的图片文件
+func TestCLIAgentGetsAgentDocsAndNewTools(t *testing.T) {
+	home := t.TempDir()
+	c := CLIAgent{Kind: "claude", Bin: "/bin/claude", Home: home}
+	argv := strings.Join(c.argv("hi", ""), "\n")
+	for _, s := range []string{"Bash(hiro job:*)", "Bash(hiro doctor:*)", "Bash(hiro settings show)", "Bash(hiro skill:*)",
+		"Read(/" + filepath.Join(home, "work", "agent-frames") + "/**)", "Read(/" + filepath.Join(home, "agent") + "/**)",
+		"应用内 agent 指引", "- diagnose-job：", filepath.Join(home, "agent", "skills")} {
+		if !strings.Contains(argv, s) {
+			t.Errorf("claude 参数里没有 %q", s)
+		}
+	}
+	cx := strings.Join(CLIAgent{Kind: "codex", Bin: "/bin/codex", Home: home}.argv("hi", "/tmp/x"), "\n")
+	if !strings.Contains(cx, "应用内 agent 指引") || !strings.Contains(cx, "job frame") {
+		t.Errorf("codex 提示里没有 agent 指引或看图说明")
+	}
+}
