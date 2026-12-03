@@ -185,3 +185,33 @@ def _read_bytes(p: Path):
     import numpy as np
 
     return np.frombuffer(p.read_bytes(), np.uint8)  # 中文路径在 Windows 上 cv2.imread 读不了
+
+
+@command(
+    "job fixes",
+    Risk.READ,
+    "常见失败对照表全文：每条的白话原因、怎么修、可以先查的工具。",
+)
+def _fixes(a: dict) -> dict:
+    from hiro import agent_fixes
+
+    return {"fixes": [{k: v for k, v in e.items() if k != "patterns"} for e in agent_fixes.FIXES]}
+
+
+@command(
+    "job advise",
+    Risk.READ,
+    "按常见失败对照表给一个任务的修复建议：用它的出错原因和最后的事件去查（matches，命中的在前）。"
+    "任务出错先调它，命中了就照着说；没命中再照 diagnose-job skill 自己查。",
+    args=(Arg("id", "任务编号"),),
+)
+def _advise(a: dict) -> dict:
+    from hiro import agent_fixes
+
+    d = _job_dir(a["id"])
+    j = _read_job(d)
+    parts = [j.get("reason") or ""]
+    for e in _tail_events(d, 30):
+        parts.append(str(e.get("text") or ""))
+        parts.extend(str(w) for w in e.get("warnings") or [])
+    return {"job": d.name, "reason": j.get("reason") or "", "matches": agent_fixes.match("\n".join(parts))}
