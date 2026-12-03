@@ -392,7 +392,7 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 	if a.ExtTools != nil {
 		ext = a.ExtTools()
 	}
-	return (&Agent{Hiro: a.Hiro, Tools: tools, Provider: p, Extra: extra, OnTool: onTool, Ext: ext}).Ask(ctx, history, text)
+	return (&Agent{Hiro: a.Hiro, Tools: tools, Provider: p, Extra: extra, OnTool: onTool, Ext: ext, Home: a.Home}).Ask(ctx, history, text)
 }
 
 // ---------------------------------------------------------------------------- 命令行 agent
