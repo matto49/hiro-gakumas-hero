@@ -7,6 +7,7 @@ job frame 把一张画面压成 ≤720 宽的 JPEG（≤150 KB）写到 HIRO_HOM
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from hiro.cli.registry import Arg, CliError, Risk, command
 
 FRAME_MAX_W = 720
 FRAME_MAX_BYTES = 150_000
+AGENT_FRAMES_KEEP = 20  # work/agent-frames 最多留几张（交给模型的中转副本）
 IMAGE_EXT = (".jpg", ".jpeg", ".png")
 EVENT_TEXT_MAX = 400
 JOB_ID = re.compile(
@@ -167,7 +169,16 @@ def _frame(a: dict) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{d.name}-{src.stem}.jpg"
     out.write_bytes(data)
+    _trim(out_dir, keep=out)
     return {"path": str(out), "width": img.shape[1], "height": img.shape[0], "source": str(src)}
+
+
+def _trim(out_dir: Path, keep: Path) -> None:
+    """agent-frames 只是交给模型的中转：只留最新的 AGENT_FRAMES_KEEP 张（CodeRabbit #373 第三轮）。"""
+    files = sorted((f for f in out_dir.glob("*.jpg") if f != keep), key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in files[AGENT_FRAMES_KEEP - 1 :]:
+        with contextlib.suppress(OSError):
+            f.unlink()
 
 
 def _read_bytes(p: Path):

@@ -102,3 +102,22 @@ def test_job_id_whitelist(run_cli, hiro_home):
     for bad in ("C:x", "..", "J5/..", "a b"):
         code, env = run_cli("job", "show", bad)
         assert code != 0 and env["ok"] is False
+
+
+def test_job_frame_keeps_only_recent_copies(run_cli, hiro_home):
+    # CodeRabbit #373 第三轮：work/agent-frames 只是交给模型的中转，不无限堆积
+    import os
+
+    from hiro.cli import cmd_job
+
+    af = hiro_home / "work" / "agent-frames"
+    af.mkdir(parents=True)
+    for i in range(cmd_job.AGENT_FRAMES_KEEP + 5):
+        p = af / f"OLD-{i:03d}.jpg"
+        p.write_bytes(b"x")
+        os.utime(p, (1000 + i, 1000 + i))
+    _job(hiro_home, "J5", frames=[("00001-a.jpg", 720, 1280)])
+    code, _ = run_cli("job", "frame", "J5")
+    assert code == 0
+    left = sorted(p.name for p in af.iterdir())
+    assert len(left) == cmd_job.AGENT_FRAMES_KEEP and "J5-00001-a.jpg" in left and "OLD-000.jpg" not in left
