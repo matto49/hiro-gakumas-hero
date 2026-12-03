@@ -126,3 +126,21 @@ def test_bundle_rewrite_leaves_no_temp_file(run_cli, hiro_home):
     files = sorted(p.name for p in (hiro_home / "reports").iterdir())
     assert files == ["issue-J9.zip"]
     assert zipfile.is_zipfile(env["data"]["zip"])
+
+
+def test_title_redacts_before_cutting(run_cli, hiro_home):
+    # CodeRabbit #378：标题只取原因前 40 字；先截再打码会把本机 Key 截成一半、半截认不出来，留在标题、群消息和链接里
+    _job(hiro_home)
+    key = "Zq9Lm2Xv7Rt4Np8Ks3Hd"  # 本机存的 Key，不像任何常见格式，只能按值认
+    hiro_home.joinpath("settings.json").write_text(json.dumps({"provider": "custom", "api_key": key}), encoding="utf-8")
+    p = hiro_home / "jobs" / "J9" / "job.json"
+    j = json.loads(p.read_text(encoding="utf-8"))
+    j["reason"] = "模型调用失败，服务端回了一段很长很长长的报错文字，里面带着 Zq9Lm2Xv7Rt4Np8Ks3Hd 这个值"
+    p.write_text(json.dumps(j, ensure_ascii=False), encoding="utf-8")
+    cut = j["reason"][:40]
+    assert key[:6] in cut and key not in cut  # 用例本身：截断正好落在 Key 中间
+    code, env = run_cli("report", "bundle", "J9")
+    assert code == 0
+    d = env["data"]
+    shown = d["issue_title"] + d["group_message"] + urllib.parse.unquote_plus(d["issue_url"])
+    assert key[:6] not in shown

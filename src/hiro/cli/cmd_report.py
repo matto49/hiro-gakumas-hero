@@ -119,7 +119,9 @@ def _bundle(a: dict) -> dict:
     tmp.replace(out)
 
     # 标题 / 正文 / 群消息也打码：出错原因可能带着日志里的密钥，预填链接一打开就发给 GitHub（CodeRabbit #378）
-    title, body = (_redact(x) for x in _issue(job, doc, version, plat, len(frames)))
+    # 先对整段原因 / 摘要打码再截标题：先截会把本机 Key 截成半截、按值认不出来（CodeRabbit #378）
+    shown = {**job, **{k: _redact(str(job[k])) for k in ("reason", "summary", "kind") if job.get(k)}}
+    title, body = (_redact(x) for x in _issue(shown, doc, version, plat, len(frames)))
     url = ISSUE_NEW + "?" + urllib.parse.urlencode({"title": title, "body": body})
     group = f"【初星助手报错】{title}\n{body}\n（材料包：任务 {d.name}）"
     return {
