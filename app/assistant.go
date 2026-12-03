@@ -91,6 +91,10 @@ type Settings struct {
 	// MemorySlicesOff：关掉了「回忆按片扫描」（筛选 + 入手排序、增量补扫、一键全收集、首次进入走一键全收集）。
 	// D10（用户 11-26 18:14 定）缺省开：没写就是开，玩家关了才记 true。原来的 memory_slices（缺省关时勾上才写）不再读，开着照样是开。
 	MemorySlicesOff bool `json:"memory_slices_off,omitempty"`
+	// AI 两种模式（设计 2026-12-04）：ProduceAIOff 关掉「育成兜底」（育成里完全不用模型，开局给 HIRO_LLM=off）；
+	// AssistantOff 关掉「通用助手」（对话不调模型，任务出错也不自动分析）。缺省都开：没写就是开，玩家关了才记 true。
+	ProduceAIOff bool `json:"produce_ai_off,omitempty"`
+	AssistantOff bool `json:"assistant_off,omitempty"`
 	// CloseGameAfter：任务做完（完成或出错）后自动关游戏（侧栏底部的开关，11-25 用户：要一个所有任务通用、随手开关的）
 	CloseGameAfter bool `json:"close_game_after,omitempty"`
 	// CloseSelfAfter：任务做完后连初星助手自己也关掉（侧栏底部，11-26 用户：这个用得很多）
@@ -267,6 +271,9 @@ func (a *Assistant) apiConfig() (url, model, key string, err error) {
 // API 服务商配好了 → OpenAI 兼容接口；Claude / Codex → 本机命令行；不用模型或没配好 → off（只用规则和算法）。
 func (a *Assistant) jobEnv() []string {
 	s := a.Settings()
+	if s.ProduceAIOff { // 关了「育成兜底」：育成里只用规则和算法（设计 2026-12-04）
+		return []string{"HIRO_LLM=off"}
+	}
 	switch s.Provider {
 	case "claude":
 		return []string{"HIRO_LLM=claude:sonnet"}
