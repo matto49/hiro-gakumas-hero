@@ -401,7 +401,31 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 	if a.ExtTools != nil {
 		ext = a.ExtTools()
 	}
+	if plugin.DiagnosisOnly(ctx) { // 没人在场的出错自动分析：只给查询类工具，外部插件的工具也不给（终审 2 M3）
+		tools, ext = diagnosisTools(tools), nil
+	}
 	return (&Agent{Hiro: a.Hiro, Tools: tools, Provider: p, Extra: extra, OnTool: onTool, Ext: ext, Home: a.Home, ImagesOff: a.imagesOff()}).Ask(ctx, history, text)
+}
+
+// diagnosisPrefixes 是出错自动分析能用的查询命令（按命令名前缀）；要动游戏的（act）另外放行，它们只出确认卡、等玩家点。
+var diagnosisPrefixes = []string{"job ", "doctor", "settings show", "skill ", "info ", "plan show", "run status", "run events", "run report", "pending list"}
+
+// diagnosisTools 从全部工具里挑出自动分析能用的：查询命令白名单 + act（确认卡）。
+// 注册成 read、却有副作用的（run stop / pause / resume / takeover、secret copy、plan set-slots、catalog sync 等）都不给。
+func diagnosisTools(all []ToolSpec) []ToolSpec {
+	var out []ToolSpec
+	for _, t := range all {
+		ok := t.Risk == "act"
+		for _, p := range diagnosisPrefixes {
+			if t.Name == strings.TrimSpace(p) || strings.HasPrefix(t.Name, p) {
+				ok = true
+			}
+		}
+		if ok {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------- 命令行 agent

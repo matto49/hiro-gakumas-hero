@@ -232,3 +232,32 @@ case "$last" in *ALPHA*) echo "回答ALPHA" > "$out";; *) echo "回答BETA" > "$
 		}
 	}
 }
+
+// 终审 2 M3（升 Important）：没人在场的出错自动分析只给查询类工具，不能直接停 / 暂停 / 接管任务、往剪贴板放密码、改编成号、下载资料库；
+// 要动游戏的（act）照样出确认卡等玩家点
+func TestDiagnosisToolsOnlyReadAndConfirmable(t *testing.T) {
+	var in []ToolSpec
+	for _, n := range []struct{ name, risk string }{
+		{"job show", "read"}, {"job frame", "read"}, {"job advise", "read"}, {"doctor", "read"}, {"settings show", "read"},
+		{"skill read", "read"}, {"info memories", "read"}, {"plan show", "read"}, {"run status", "read"}, {"run events", "read"},
+		{"run start", "act"},
+		{"run stop", "read"}, {"run pause", "read"}, {"run resume", "read"}, {"run takeover", "read"},
+		{"secret copy", "read"}, {"plan set-slots", "read"}, {"catalog sync", "read"},
+	} {
+		in = append(in, ToolSpec{Name: n.name, Risk: n.risk})
+	}
+	got := map[string]bool{}
+	for _, t := range diagnosisTools(in) {
+		got[t.Name] = true
+	}
+	for _, keep := range []string{"job show", "job frame", "job advise", "doctor", "settings show", "skill read", "info memories", "plan show", "run status", "run events", "run start"} {
+		if !got[keep] {
+			t.Errorf("自动分析应能用 %s", keep)
+		}
+	}
+	for _, drop := range []string{"run stop", "run pause", "run resume", "run takeover", "secret copy", "plan set-slots", "catalog sync"} {
+		if got[drop] {
+			t.Errorf("自动分析不该能直接调 %s", drop)
+		}
+	}
+}
