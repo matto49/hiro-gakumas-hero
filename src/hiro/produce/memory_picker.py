@@ -785,8 +785,9 @@ def scan(
         from hiro.produce.memory_scan_pipeline import MemoryReads
 
         pipeline = MemoryReads(picker)
-        pipeline.batch.start()
+        pipeline.queue.start()
     closed = False
+    cur_cell = None
     try:
         while pages < max_pages:
             picker.snap(img, f"page{pages:03d}")
@@ -803,8 +804,9 @@ def scan(
             for r in range(start, len(rows)):
                 for cell in rows[r]:
                     if pipeline is not None:
+                        cur_cell = [row_base + r, cell["col"]]
                         pipeline.capture(cell, {"page": pages, "slot": (row_base + r) * 3 + cell["col"],
-                                                "cell": [row_base + r, cell["col"]], "thumb": cell["hash"]})  # fmt: skip
+                                                "cell": cur_cell, "thumb": cell["hash"]})  # fmt: skip
                         new += 1
                         inv["new"] = new
                         continue
@@ -909,7 +911,7 @@ def scan(
         picker.formation_may_have_changed = True
         closed = True
         picker.snap(picker.shoot(), f"page{pages:03d}-picker-closed")
-        last_cell = inv["entries"][-1]["cell"] if inv["entries"] else None
+        last_cell = cur_cell if cur_cell is not None else (inv["entries"][-1]["cell"] if inv["entries"] else None)
         inv["aborted"] = (
             f"读格子时回忆选择页关了（最后一条记录 {last_cell}）：{ex}。编成可能被改成了刚选中的那份回忆，请人工核对编成"
         )
@@ -918,10 +920,8 @@ def scan(
         logger.error("回忆扫描：%s", inv["aborted"])
     finally:
         if pipeline is not None:
-            pipeline.batch.close()
+            pipeline.queue.close(cancel_pending=True)
     inv["suspects"] = mark_suspects(inv["entries"])
-    if pipeline is not None and inv["suspects"]:
-        inv["complete"] = False
     save()
     if close and not closed and picker_open(picker.ocr(picker.shoot())):
         picker.cancel()  # 只在还在选择页时点キャンセル（不在了就别在别的画面上乱点）

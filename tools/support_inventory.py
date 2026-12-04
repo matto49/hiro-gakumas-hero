@@ -156,21 +156,16 @@ def list_scan() -> list[dict]:
     return screens
 
 
-def _list_batched(d):
-    from hiro.produce.scan_pipeline import ScanBatch, difference, settled, thumbnail
+def _list_batched(d) -> list[dict]:
+    from hiro.produce.ops import roi_diff
+    from hiro.produce.scan_pipeline import ScanQueue
     from hiro.tool_device import LIST_HOLD_S
     from hiro.vision.support_screens import LIST_BOTTOM, LIST_TOP, support_list_cards, support_list_meta
 
-    region = (42, LIST_TOP, 678, LIST_BOTTOM)
+    grid_roi = (42, LIST_TOP, 636, LIST_BOTTOM - LIST_TOP)
     frames = []
-    complete = True
 
-    def scroll(direction=1):
-        move = LIST_SWIPE if direction == 1 else (*LIST_SWIPE[2:], *LIST_SWIPE[:2])
-        d.swipe(*move, duration=1.0, hold=LIST_HOLD_S)
-        return settled(d.screenshot, time.sleep, region)
-
-    def capture(page):
+    def capture(page: int):
         for _ in range(CONTROL_RETRIES + 1):
             img = d.screenshot()
             meta = support_list_meta(img)
@@ -179,76 +174,47 @@ def _list_batched(d):
             time.sleep(0.4)
         return None, None
 
-    def missed(cards):
-        return sum(not c["partial"] and not c["support_card_id"] for c in cards)
-
     img, meta = capture(1)
-    if img is None:
-        return [], False
+    if img is None or meta is None:
+        print("停下：不在支援卡「選択」列表", flush=True)
+        return []
     pages = meta["pages"]
-    with ScanBatch() as batch:
+    with ScanQueue() as queue:
         for page in range(1, pages + 1):
-            prev = None
+            prev_img = None
             repeats = 0
             entries = []
             for _ in range(LIST_MAX_SCREENS):
-                if img is None or not meta or meta["page"] != page:
-                    complete = False
+                if img is None or meta is None or meta["page"] != page:
                     break
-                thumb = thumbnail(img, region)
-                if prev is not None and difference(prev, thumb) < 1.0:
+                if prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0:
                     repeats += 1
-                    if repeats == 2:
+                    if repeats >= 2:
                         break
                 else:
                     repeats = 0
-                    entries.append((thumb, meta, batch.submit(support_list_cards, img)))
-                    print(f"支援卡：已采集第 {page} 页第 {len(entries)} 屏", flush=True)
-                prev = thumb
-                img = scroll()
-                meta = support_list_meta(img) if img is not None else None
-            else:
-                complete = False
+                    entries.append((meta, queue.submit(support_list_cards, img)))
+                    print(f"支援卡扫描：已采集第 {page} 页第 {len(entries)} 屏", flush=True)
+                prev_img = img
+                d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
+                time.sleep(LIST_SETTLE)
+                img = d.screenshot()
+                meta = support_list_meta(img)
 
-            batch.flush()
-            result = [{**item, "cards": job.result()} for _, item, job in entries]
-            bad = {i for i, screen in enumerate(result) if missed(screen["cards"])}
-            # Walk backward only within this verified page and re-read matching viewports.
-            if complete and img is not None and bad:
-                logger.info("支援卡扫描：第 %d 页有 %d 屏待复核", page, len(bad))
-                reverse = img
-                for _ in range(LIST_MAX_SCREENS):
-                    key = thumbnail(reverse, region)
-                    for i in sorted(bad):
-                        if difference(entries[i][0], key) >= 2.0:
-                            continue
-                        retry = support_list_cards(reverse)
-                        if len(retry) >= len(result[i]["cards"]) and missed(retry) < missed(result[i]["cards"]):
-                            result[i]["cards"] = retry
-                        bad.remove(i)  # a matched screen is read at most once
-                        break
-                    if not bad:
-                        break
-                    reverse = scroll(-1)
-                    if reverse is None or difference(key, thumbnail(reverse, region)) < 1.0:
-                        break
-                    rmeta = support_list_meta(reverse)
-                    if not rmeta or rmeta["page"] != page:
-                        break
-            frames.extend(result)
-            if not complete:
-                break
-            # A recall may have moved the viewport; verify controls on a fresh image.
-            img, meta = capture(page)
-            if not meta:
-                complete = False
-                break
+            frames.extend({**item, "cards": job.result()} for item, job in entries)
+            if meta is None:
+                img, meta = capture(page)
+            if meta is None:
+                if page < pages:
+                    print(f"停下：第 {page} 页扫完了，但读不到翻页按钮「次へ」", flush=True)
+                return frames
             if page < pages:
                 d.tap(*meta["controls"]["next"])
+                time.sleep(2.0)
                 img, meta = capture(page + 1)
             else:
                 d.tap(*meta["controls"]["cancel"])
-    return frames, complete
+    return frames
 
 
 def offline(paths: list[str]) -> list[dict]:
@@ -306,7 +272,6 @@ def main() -> None:
         from hiro.produce.scan_pipeline import enabled
         from hiro.vision.support_screens import read_support_list
 
-        coverage = {}
         try:
             if a.list and a.from_home:
                 from hiro.produce import formation_menu
@@ -318,10 +283,7 @@ def main() -> None:
             if a.list and enabled():
                 from hiro.tool_device import open_tool_device
 
-                screens, complete = _list_batched(open_tool_device())
-                coverage["complete"] = complete and all(
-                    card.get("support_card_id") for s in screens for card in s["cards"] if not card["partial"]
-                )
+                screens = _list_batched(open_tool_device())
             else:
                 screens = (
                     list_scan()
@@ -334,7 +296,7 @@ def main() -> None:
                 from hiro.tool_device import open_tool_device
 
                 nav.back_home(open_tool_device())
-        inv = {"generated": time.time(), "source": "list", **aggregate_list(screens), **coverage}
+        inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
     else:
         formations = offline(a.offline) if a.offline else live(a.formations)
         inv = {

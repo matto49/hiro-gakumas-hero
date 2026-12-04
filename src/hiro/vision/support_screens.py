@@ -317,12 +317,15 @@ def _icon_rows(hsv: np.ndarray, col_x: int) -> list[int]:
     return out
 
 
+def _norm_list_img(img: MatLike) -> MatLike:
+    return cv2.resize(img, (720, 1280), interpolation=cv2.INTER_CUBIC) if img.shape[1] != 720 else img
+
+
 def read_support_list(img: MatLike, boxes=None) -> dict | None:
     """支援卡「選択」列表 → {cards: [{col, row_y, support_card_id, name, type, attr, rarity, level, breaks, attr_icon, new, selected, partial,
     center, score, margin}], page, pages, controls}；不是这一页时 None（租借列表有「PLv」，不算）。
     partial=True：卡片上半被分页栏挡住，不认卡（support_card_id=None），只给等级 / 突破 / 属性圆标。"""
-    if img.shape[1] != 720:
-        img = cv2.resize(img, (720, 1280), interpolation=cv2.INTER_CUBIC)
+    img = _norm_list_img(img)
     meta = support_list_meta(img, boxes)
     if meta is None:
         return None
@@ -330,7 +333,8 @@ def read_support_list(img: MatLike, boxes=None) -> dict | None:
 
 
 def support_list_meta(img: MatLike, boxes=None) -> dict | None:
-    """Page/controls only, so scrolling does not need card matching or stat OCR."""
+    """只读分页和按钮（供异步扫描翻页用，不做卡面识别）。"""
+    img = _norm_list_img(img)
     texts = _texts(img, boxes)
     if not any("決定" in t for t, _ in texts) or any(re.match(r"P[LI]V", t, re.I) for t, _ in texts):
         return None
@@ -341,6 +345,7 @@ def support_list_meta(img: MatLike, boxes=None) -> dict | None:
 
 
 def support_list_cards(img: MatLike) -> list[dict]:
+    img = _norm_list_img(img)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     orange = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 22) & (hsv[:, :, 1] >= 150) & (hsv[:, :, 2] >= 200)
     pink = ((hsv[:, :, 0] >= 165) | (hsv[:, :, 0] <= 5)) & (hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 180)

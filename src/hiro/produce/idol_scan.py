@@ -210,111 +210,61 @@ def scan(shoot, tap, swipe, ocr, sleep=_sleep, *, max_screens: int = MAX_SCREENS
 
 
 def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
-    from hiro.produce.scan_pipeline import ScanBatch, difference, settled, thumbnail
+    from hiro.produce.scan_pipeline import ScanQueue
 
-    header = (0, 0, 720, 190)  # read_header only uses this area
-    grid = (0, GRID_TOP, 720, GRID_BOTTOM)
-    views, seen = [], {}
+    seen: dict[tuple[str, str], dict] = {}
+    futures = []
 
-    def check(img):
-        if not on_list(img):
+    def check(img=None) -> None:
+        if not on_list(shoot() if img is None else img):
             raise ListLost({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                             "complete": False, "idols": list(seen.values())})  # fmt: skip
 
-    def read(img):
-        return read_header(ocr(img))
-
-    def remember(head):
-        if head and card_key(head) not in seen:
-            seen[card_key(head)] = head
-
-    def pick(x, y):
-        img = shoot()
-        check(img)
-        before = thumbnail(img, header)
-        tap(x, y)
-        return settled(shoot, sleep, header, before=before)
+    def collect() -> int:
+        added = 0
+        while futures and futures[0].done():
+            head = futures.pop(0).result()
+            if head and card_key(head) not in seen:
+                seen[card_key(head)] = head
+                added += 1
+        return added
 
     complete = False
-    with ScanBatch() as batch:
-        first = shoot()
-        check(first)
-        initial = batch.submit(read, first[: header[3]])
+    with ScanQueue() as queue:
         for n in range(max_screens):
-            img = shoot()
-            check(img)
-            anchor = thumbnail(img, grid)
-            items = []
             for y in ROW_Y:
                 for x in COL_X:
-                    img = pick(x, y)
-                    if img is not None:
-                        check(img)
-                        items.append((x, y, batch.submit(read, img[: header[3]])))
-            views.append((anchor, items))
-            logger.info("偶像卡：第 %d 屏采集了 %d 个详情", n + 1, len(items))
-            before = shoot()
-            check(before)
-            prev = _grid(before)
-            for _ in range(SWIPE_RETRIES + 1):
-                check(shoot())
+                    check()
+                    tap(x, y)
+                    sleep(0.8)
+                    img = shoot()
+                    check(img)
+                    futures.append(queue.submit(lambda im: read_header(ocr(im)), img))
+                    collect()
+            logger.info("偶像卡：第 %d 屏采集完成（已认出 %d 张）", n + 1, len(seen))
+            check()
+            before = _grid(shoot())
+            for attempt in range(SWIPE_RETRIES + 1):
+                if attempt > 0:
+                    check()
                 swipe(*SWIPE)
                 sleep(1.2)
                 after = shoot()
                 check(after)
-                if _moved(prev, _grid(after)):
+                if _moved(before, _grid(after)):
                     break
             else:
                 complete = True
                 break
 
-    remember(initial.result())
-    bad = {}
-    for n, (_, items) in enumerate(views):
-        for x, y, future in items:
-            head = future.result()
-            if head:
-                remember(head)
-            else:
-                bad.setdefault(n, []).append((x, y))
-
-    if complete and bad:
-        logger.info("偶像卡：仅返看 %d 屏的异常位置", len(bad))
-        recalled = set()
-        for _ in range(max_screens):
-            img = shoot()
-            check(img)
-            anchor = thumbnail(img, grid)
-            # Require a unique visual match. Similar rows must not route a recall to the wrong card.
-            candidates = [n for n, (reference, _) in enumerate(views) if difference(reference, anchor) < 2.0]
-            if len(candidates) == 1 and candidates[0] in bad and candidates[0] not in recalled:
-                n = candidates[0]
-                recalled.add(n)
-                retry = []
-                for x, y in bad.pop(n):
-                    captured = pick(x, y)
-                    result = read(captured[: header[3]]) if captured is not None else None
-                    if result:
-                        remember(result)
-                    else:
-                        retry.append((x, y))
-                if retry:
-                    bad[n] = retry
-            if not bad:
-                break
-            check(shoot())
-            swipe(*SWIPE[2:], *SWIPE[:2])
-            sleep(1.2)
-            img = shoot()
-            check(img)
-            if difference(anchor, thumbnail(img, grid)) < 1.0:
-                break
-
-    check(shoot())
+    for future in futures:
+        head = future.result()
+        if head and card_key(head) not in seen:
+            seen[card_key(head)] = head
+    check()
     tap(*BACK)
     sleep(1.0)
-    return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete and not bad,
-            "idols": list(seen.values())}  # fmt: skip
+    return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete, "idols": list(seen.values())}
 
 
 # 汉字「一」和长音「ー」字形一样，OCR 会互认（11-26「【一つ踏み出した先に】」读成「ーつ」）：卡名两边都统一成长音再比

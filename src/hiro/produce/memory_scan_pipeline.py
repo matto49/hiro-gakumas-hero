@@ -1,85 +1,73 @@
-"""Read-only memory scan: pager and selection stay on the producer's hot path."""
+"""回忆选择页的异步识别：主线程选格、翻详情页，后台线程做详情 OCR，异常格按槽位补读。"""
+
+from __future__ import annotations
 
 import logging
+from concurrent.futures import Future
 
 from hiro.produce import memory_picker as mp
-from hiro.produce.scan_pipeline import ScanBatch, difference, thumbnail
+from hiro.produce.scan_pipeline import ScanQueue
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
-PAGER = (332, 511, 390, mp.DETAIL_OCR_BOTTOM)
 
 
 class MemoryReads:
     def __init__(self, picker):
         self.picker = picker
-        self.batch = ScanBatch()
-        self.pending = {}
-        self.pagers = None
+        self.queue = ScanQueue()
+        self.pending: dict[int, tuple[dict, dict, Future | None]] = {}
+        self._page = 1
 
-    @staticmethod
-    def _page(img, pagers):
-        patch = thumbnail(img, PAGER, (29, 24))
-        one, two = (difference(patch, ref) for ref in pagers)
-        if min(one, two) > 13 or abs(one - two) < 1.25:
-            return None
-        return 1 if one < two else 2
-
-    def _calibrate(self):
-        frames = []
-        for page in (1, 2):
-            img, boxes = self.picker.to_page(page)
-            if mp.detail_page(boxes) != page:
-                return None
-            frames.append(thumbnail(img, PAGER, (29, 24)))
-        return frames if difference(*frames) >= 2.5 else None
-
-    def capture(self, cell, meta):
+    def capture(self, cell: dict, meta: dict) -> None:
         picker = self.picker
         self.pending[meta["slot"]] = (cell, meta, None)
-        pagers = self.pagers
-        if pagers is None:
-            pagers = self.pagers = self._calibrate()
-        if pagers is None:
-            return
         changed, first = picker.select_checked(cell)
         picker.ensure_open(img=first)
-        page = self._page(first, pagers)
-        if page is None or not mp.cell_selected(first, cell):
-            return
-        picker.click(*(mp.PAGE_NEXT if page == 1 else mp.PAGE_PREV))
-        _, second = picker._wait_change(first, mp.DETAIL_ROI)
-        picker.ensure_open(img=second)
-        if self._page(second, pagers) != 3 - page or not mp.cell_selected(second, cell):
-            return
-        a, b = (first, second) if page == 1 else (second, first)
-        self.pending[meta["slot"]] = (cell, {**meta, "refreshed": changed}, self.batch.submit(self._read, a, b))
 
-    def _read(self, a, b):
+        # 详情栏保持上次停在的页码：先按预期方向翻页，未变化时换另一方向重试一次，不依赖像素模板猜页码
+        first_btn, alt_btn = (mp.PAGE_NEXT, mp.PAGE_PREV) if self._page == 1 else (mp.PAGE_PREV, mp.PAGE_NEXT)
+        picker.click(*first_btn)
+        flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
+        if not flipped:
+            picker.click(*alt_btn)
+            flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
+        picker.ensure_open(img=second)
+        if not flipped:
+            return
+        self._page = 3 - self._page
+        self.pending[meta["slot"]] = (
+            cell,
+            {**meta, "refreshed": changed},
+            self.queue.submit(self._read, first, second),
+        )
+
+    def _read(self, first, second) -> dict:
         picker = self.picker
-        one, two = picker._detail_ocr(a), picker._detail_ocr(b)
-        if mp.detail_page(one) != 1 or mp.detail_page(two) != 2:
+        one, two = picker._detail_ocr(first), picker._detail_ocr(second)
+        pages = {mp.detail_page(one): (first, one), mp.detail_page(two): (second, two)}
+        if 1 not in pages or 2 not in pages:
             return {}
+        img1, boxes1 = pages[1]
+        _, boxes2 = pages[2]
         return {
-            "stats": mp.stats_with_fallback(a, one, picker.ocr),
-            **mp.read_card_page(one),
-            "abilities": mp.read_ability_page(two),
+            "stats": mp.stats_with_fallback(img1, boxes1, picker.ocr),
+            **mp.read_card_page(boxes1),
+            "abilities": mp.read_ability_page(boxes2),
         }
 
     @staticmethod
-    def _problem(record):
+    def _problem(record: dict) -> str | None:
         if not record:
             return "detail_capture_incomplete"
         if not (record.get("card") or {}).get("card_id"):
             return "card_unread"
-        if any(v is None for v in record["stats"].values()):
-            return "stats_unread"
-        if not record["abilities"]:
-            return "abilities_unread"
         return None
 
-    def records(self, *, drain=False):
+    def records(self, *, drain: bool = False) -> list[dict]:
         if drain:
-            self.batch.flush()
+            self.queue.close()
         out = []
         for _, meta, job in self.pending.values():
             if not drain and (job is None or not job.done()):
@@ -89,7 +77,7 @@ class MemoryReads:
             out.append({**read, **meta, **({"suspect": problem} if problem else {})})
         return out
 
-    def recall(self, entries):
+    def recall(self, entries: list[dict]) -> None:
         bad = {r["slot"]: i for i, r in enumerate(entries) if r.get("suspect")}
         if not bad:
             return
@@ -100,7 +88,7 @@ class MemoryReads:
                 if slot not in bad:
                     continue
                 first, meta, _ = self.pending[slot]
-                if difference(first["thumb"], cell["thumb"]) > mp.CELL_MATCH_MAX:
+                if float(np.abs(first["thumb"] - cell["thumb"]).mean()) > mp.CELL_MATCH_MAX:
                     continue
                 changed, _ = self.picker.select_checked(cell)
                 read = self.picker.read_selected()

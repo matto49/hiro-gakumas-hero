@@ -87,13 +87,13 @@ def survey(
 def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
     from hiro.produce import formation_menu as fm
     from hiro.produce.formation_writer import FormationWriteError, _settled_step2
-    from hiro.produce.scan_pipeline import ScanBatch, settled
+    from hiro.produce.scan_pipeline import ScanQueue
 
     menu = fm.Menu(dev)
     menu.open()
     menu.ensure_mode(mode)
     rows = []
-    with ScanBatch() as batch:
+    with ScanQueue() as queue:
         for kind in kinds:
             menu.ensure_tab(kind)
 
@@ -103,8 +103,7 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
                     if not page or page["view"] != "formation" or page["number"] != n:
                         return None
                     filled, cards = support_row(page)
-                    # A level-only slot is safe to count but needs an identity recall.
-                    if not filled or sum(card is not None for card in cards) != filled:
+                    if sum(card is not None for card in cards) != filled:
                         return None
                     return filled, cards
                 icons = (read_icons or fm.read_memory_icons)(img)
@@ -116,10 +115,10 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
                 name, future = None, None
                 try:
                     menu.ensure_set(number)
-                    name = fm.header_name(menu.last_texts)
-                    img = settled(dev.shoot, dev.sleep, (15, 255, 705, 930))
+                    name = fm.header_name(getattr(menu, "last_texts", None) or [])
+                    img = dev.shoot()
                     if img is not None:
-                        future = batch.submit(read, img, number)
+                        future = queue.submit(read, img, number)
                 except FormationWriteError as exc:
                     logger.info("编成位：%s %d 首扫待补读：%s", _KIND_NAME[kind], number, exc)
                 rows.append((kind, number, name, future))
@@ -135,7 +134,7 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
                     menu.ensure_tab(kind)
                     recalled_kind = kind
                 menu.ensure_set(number)
-                name = fm.header_name(menu.last_texts)
+                name = fm.header_name(getattr(menu, "last_texts", None) or [])
                 if kind == "support":
                     page = _settled_step2(dev, read_formation, view="formation")
                     result = support_row(page) if page and page["number"] == number else None

@@ -1,112 +1,74 @@
-"""A bounded recognition queue for read-only scans; only the producer can touch the device."""
+"""只读扫描的异步识别队列：主线程负责设备操作与页面校验，后台单线程并发执行识别。"""
 
 from __future__ import annotations
 
-import logging
 import os
-import time
 from concurrent.futures import Future
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 
-import cv2
-import numpy as np
-
-logger = logging.getLogger(__name__)
-BATCH_SIZE = 16
-BATCH_AGE_S = 6.0
-_FLUSH = object()
+QUEUE_SIZE = 8
 
 
 def enabled() -> bool:
     return os.getenv("HIRO_SCAN_PIPELINE") == "1"
 
 
-class ScanBatch:
-    """Start with a full batch, an expired oldest frame, or an explicit drain.
+class ScanQueue:
+    """有界单工作线程队列：提交后立即开始识别，队满自动背压，异常退出时丢弃未开始的任务。"""
 
-    The OCR backends still consume one image per call. Bucketing is scheduling,
-    not multi-image inference. The bounded queue applies backpressure if capture outruns OCR.
-    """
+    def __init__(self, maxsize: int = QUEUE_SIZE):
+        self.work: Queue = Queue(maxsize=maxsize)
+        self._stop = Event()
+        self.thread = Thread(target=self._run, name="read-only-scan-ocr", daemon=True)
+        self._started = False
 
-    def __init__(self, size=BATCH_SIZE, age=BATCH_AGE_S):
-        self.size, self.age = size, age
-        self.work = Queue(maxsize=size)
-        self.thread = Thread(target=self._run, name="read-only-scan-ocr")
-
-    def start(self):
-        self.thread.start()
+    def start(self) -> ScanQueue:
+        if not self._started:
+            self._started = True
+            self.thread.start()
         return self
 
-    def __enter__(self):
+    def __enter__(self) -> ScanQueue:
         return self.start()
 
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        self.work.put(None)
-        self.thread.join()
+    def __exit__(self, exc_type, *_):
+        self.close(cancel_pending=exc_type is not None)
 
     def submit(self, read, *args) -> Future:
-        result = Future()
-        self.work.put((time.monotonic(), read, args, result))
+        result: Future = Future()
+        self.work.put((read, args, result))
         return result
 
-    def _run(self):
-        while (first := self.work.get()) is not None:
-            if first is _FLUSH:
+    def _drain_pending(self) -> None:
+        while True:
+            try:
+                item = self.work.get_nowait()
+            except Empty:
+                return
+            if item is not None:
+                item[2].cancel()
+
+    def close(self, *, cancel_pending: bool = False) -> None:
+        if not self._started:
+            return
+        if cancel_pending:
+            self._stop.set()
+            self._drain_pending()
+        if self.thread.is_alive():
+            self.work.put(None)
+            self.thread.join()
+
+    def _run(self) -> None:
+        while True:
+            item = self.work.get()
+            if item is None:
+                return
+            read, args, result = item
+            if self._stop.is_set():
+                result.cancel()
                 continue
-            deadline = first[0] + self.age
-            group, end = [first], False
-            while len(group) < self.size:
-                try:
-                    item = self.work.get(timeout=max(0, deadline - time.monotonic()))
-                except Empty:
-                    break
-                if item is None:
-                    end = True
-                    break
-                if item is _FLUSH:
-                    break
-                group.append(item)
-                if time.monotonic() >= deadline:
-                    break
-            logger.debug("扫描识别批次：%d 项", len(group))
-            for _, read, args, result in group:
-                try:
-                    result.set_result(read(*args))
-                except Exception as exc:
-                    result.set_exception(exc)
-            if end:
-                break
-
-    def flush(self):
-        """Start a short batch at a safe boundary where the next action needs its results."""
-        self.work.put(_FLUSH)
-
-
-def thumbnail(image, region, size=(72, 48)):
-    x1, y1, x2, y2 = region
-    crop = image[y1:y2, x1:x2]
-    return cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), size).astype("float32")
-
-
-def difference(a, b):
-    return float(np.abs(a - b).mean())
-
-
-def settled(shoot, sleep, region, *, before=None):
-    """Accept the latest frame only when two samples agree; never click while waiting."""
-    image = shoot()
-    previous = thumbnail(image, region)
-    deadline = time.monotonic() + 1.6
-    while time.monotonic() < deadline:
-        sleep(0.12)
-        image = shoot()
-        current = thumbnail(image, region)
-        moved = before is None or difference(before, current) >= 2
-        if moved and difference(previous, current) < 1:
-            return image
-        previous = current
-    return None
+            try:
+                result.set_result(read(*args))
+            except Exception as exc:  # noqa: BLE001
+                result.set_exception(exc)
