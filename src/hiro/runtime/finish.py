@@ -173,8 +173,10 @@ def is_settlement_frame(f) -> bool:
 
 def restore_virtual_portrait(rt, f):
     """只在首页或已保存结果的出口调用；返回恢复后的首页帧，其余设备原样返回。"""
+    if f.img is None or f.img.shape[1] <= f.img.shape[0]:
+        return f
     device = rt.raw_device
-    if not getattr(device, "virtual", False) or f.img is None or f.img.shape[1] <= f.img.shape[0]:
+    if not getattr(device, "virtual", False):
         return f
     logger.warning("结算已保存，但游戏仍请求横屏；重开游戏恢复竖屏并回首页")
     device.restart_after_settlement()
