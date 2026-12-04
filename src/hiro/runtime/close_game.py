@@ -96,6 +96,9 @@ def commands(
         serial = env.get("HIRO_ADB") or f"127.0.0.1:{MUMU_BASE_PORT + MUMU_PORT_STEP * inst}"
         logger.warning("找不到 MuMuManager.exe（可设 HIRO_MUMU_MANAGER）：只用 adb 关游戏，模拟器不关")
         return [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]
+    if kind == "scrcpy":
+        logger.warning("scrcpy 后端暂不支持自动关闭游戏，请手动关闭")
+        return []
     if kind in ("adb", "leidian"):
         serial = env.get("HIRO_ADB") or "127.0.0.1:5555"
         cmds = [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]

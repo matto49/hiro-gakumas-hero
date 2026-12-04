@@ -1,0 +1,382 @@
+"""ScrcpyDevice 协议、真 H.265/H.264 回环解码与控制通道测试。"""
+
+from __future__ import annotations
+
+import contextlib
+import socket
+import struct
+import threading
+import time
+from fractions import Fraction
+from pathlib import Path
+
+from hiro.devices import Device, DeviceGone, DeviceUnavailable, open_device
+from hiro.devices.scrcpy import (
+    CODEC_H264,
+    CODEC_H265,
+    PACKAGE,
+    POINTER_ID_VIRTUAL_FINGER,
+    ScrcpyDevice,
+    pack_display_power,
+    pack_keycode,
+    pack_start_app,
+    pack_text,
+    pack_touch,
+    parse_online_devices,
+    resolve_server_path,
+)
+from tools.assets import scrcpy_server as scrcpy_asset
+
+import av
+import numpy as np
+import pytest
+
+_PACKET_FLAG_SESSION = 1 << 63
+_PACKET_FLAG_CONFIG = 1 << 62
+_PACKET_FLAG_KEY_FRAME = 1 << 61
+
+
+def _encode_frame(width: int, height: int, bgr_color: tuple[int, int, int], codec: str) -> bytes:
+    """用真实 PyAV 编码器把纯色 BGR 帧编码为单帧 Annex-B H.265 或 H.264 数据。"""
+    enc_name = "libx265" if codec == "h265" else "libx264"
+    enc = av.CodecContext.create(enc_name, "w")
+    enc.width = width
+    enc.height = height
+    enc.pix_fmt = "yuv420p"
+    enc.time_base = Fraction(1, 30)
+    if codec == "h265":
+        enc.options = {"preset": "ultrafast", "x265-params": "log-level=none:bframes=0:repeat-headers=1"}
+    else:
+        enc.options = {"preset": "ultrafast", "tune": "zerolatency", "x264-params": "bframes=0:repeat-headers=1"}
+    enc.open()
+    img = np.full((height, width, 3), bgr_color, dtype=np.uint8)
+    frame = av.VideoFrame.from_ndarray(img, format="bgr24")
+    packets = list(enc.encode(frame)) + list(enc.encode(None))
+    assert packets, f"{enc_name} 未输出数据包"
+    return b"".join(bytes(p) for p in packets)
+
+
+def _split_annexb_config(bitstream: bytes, codec: str) -> tuple[bytes, bytes]:
+    """把 Annex-B 中的参数集（VPS/SPS/PPS）与图像片拆开，模拟 MediaCodec 的 CONFIG + KEYFRAME 分包。"""
+    marker = b"\x00\x00\x00\x01"
+    parts = bitstream.split(marker)
+    config = bytearray()
+    vcl = bytearray()
+    for unit in parts[1:]:
+        if not unit:
+            continue
+        if codec == "h265":
+            nal_type = (unit[0] >> 1) & 0x3F
+            is_cfg = nal_type in (32, 33, 34, 39)  # VPS / SPS / PPS / SEI
+        else:
+            nal_type = unit[0] & 0x1F
+            is_cfg = nal_type in (6, 7, 8)  # SEI / SPS / PPS
+        target = config if is_cfg else vcl
+        target.extend(marker)
+        target.extend(unit)
+    return bytes(config), bytes(vcl)
+
+
+class _FakeScrcpyServer:
+    """实现 scrcpy v5.0.1 线协议的本地回环桩服务。"""
+
+    def __init__(self, codec_id: int, initial_w: int, initial_h: int, initial_config: bytes, initial_frame: bytes):
+        self.codec_id = codec_id
+        self.initial_w = initial_w
+        self.initial_h = initial_h
+        self.initial_config = initial_config
+        self.initial_frame = initial_frame
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self.port = self._srv.getsockname()[1]
+        self._srv.listen(4)
+        self._srv.settimeout(5.0)
+        self._video: socket.socket | None = None
+        self._control: socket.socket | None = None
+        self.control_bytes = bytearray()
+        self._lock = threading.Lock()
+        self.ready = threading.Event()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            video, _ = self._srv.accept()
+            self._video = video
+            video.sendall(b"\x00")
+            control, _ = self._srv.accept()
+            self._control = control
+            video.sendall(struct.pack(">I", self.codec_id))
+            self.send_session(self.initial_w, self.initial_h)
+            if self.initial_config:
+                self.send_packet(_PACKET_FLAG_CONFIG, self.initial_config)
+            self.send_packet(_PACKET_FLAG_KEY_FRAME | 1, self.initial_frame)
+            self.ready.set()
+            control.settimeout(0.1)
+            while not self._stop.is_set():
+                try:
+                    chunk = control.recv(4096)
+                except TimeoutError:
+                    continue
+                if not chunk:
+                    break
+                with self._lock:
+                    self.control_bytes.extend(chunk)
+        except OSError:
+            pass
+
+    def send_session(self, width: int, height: int) -> None:
+        assert self._video is not None
+        self._video.sendall(struct.pack(">III", 0x80000000, width, height))
+
+    def send_packet(self, pts_and_flags: int, payload: bytes) -> None:
+        assert self._video is not None
+        self._video.sendall(struct.pack(">QI", pts_and_flags, len(payload)) + payload)
+
+    def read_control(self) -> bytes:
+        with self._lock:
+            return bytes(self.control_bytes)
+
+    def drop_video(self) -> None:
+        if self._video is not None:
+            with contextlib.suppress(OSError):
+                self._video.shutdown(socket.SHUT_RDWR)
+            self._video.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        for s in (self._video, self._control, self._srv):
+            if s is not None:
+                with contextlib.suppress(OSError):
+                    s.close()
+        self._thread.join(timeout=2.0)
+
+
+class _FakeProc:
+    def __init__(self, cmd: list[str]):
+        self.cmd = cmd
+        self.returncode: int | None = None
+        self.stdout = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.returncode = 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+def test_open_device_scrcpy_protocol():
+    dev = open_device("scrcpy")
+    assert isinstance(dev, ScrcpyDevice)
+    assert isinstance(dev, Device)
+    assert dev.codec == "h265"
+    assert dev.virtual is True
+
+
+def test_parse_online_devices_and_packers():
+    out = "List of devices attached\nR52W300ABCD\tdevice\n192.168.1.9:5555\toffline\n192.168.1.8:5555\tdevice\n"
+    assert parse_online_devices(out) == ["R52W300ABCD", "192.168.1.8:5555"]
+
+    t = pack_touch(0, 120, 340, 720, 1280)
+    assert len(t) == 32
+    assert struct.unpack(">BBqiiHHHII", t) == (2, 0, POINTER_ID_VIRTUAL_FINGER, 120, 340, 720, 1280, 0xFFFF, 0, 0)
+    assert pack_keycode(0, 67) == struct.pack(">BBIII", 0, 0, 67, 0, 0)
+    assert pack_text("abc") == b"\x01\x00\x00\x00\x03abc"
+    assert pack_display_power(True) == b"\x0a\x01"
+    assert pack_start_app(PACKAGE) == struct.pack(">BB", 16, len(PACKAGE)) + PACKAGE.encode("utf-8")
+
+
+def test_resolve_server_path(tmp_path: Path):
+    srv = tmp_path / "scrcpy-server-v5.0.1"
+    srv.write_bytes(b"jar")
+    assert resolve_server_path(srv) == srv
+    assert resolve_server_path(env={"HIRO_SCRCPY_SERVER": str(srv)}) == srv
+    with pytest.raises(DeviceUnavailable, match="找不到指定的 scrcpy-server"):
+        resolve_server_path(tmp_path / "missing")
+
+
+def test_h265_virtual_display_end_to_end_rotation_and_controls(tmp_path: Path):
+    srv_file = tmp_path / "scrcpy-server-v5.0.1"
+    srv_file.write_bytes(b"fake-server")
+
+    portrait_cfg, portrait_vcl = _split_annexb_config(_encode_frame(720, 1280, (20, 180, 40), "h265"), "h265")
+    land_cfg, land_vcl = _split_annexb_config(_encode_frame(1280, 720, (210, 40, 30), "h265"), "h265")
+
+    fake = _FakeScrcpyServer(CODEC_H265, 720, 1280, portrait_cfg, portrait_vcl)
+    adb_calls: list[list[str]] = []
+    launched: list[_FakeProc] = []
+
+    def fake_run(argv: list[str], timeout: float):
+        adb_calls.append(argv)
+        if argv[1:] == ["devices"]:
+            return 0, b"List of devices attached\nR52W300TEST\tdevice\n", b""
+        if "get-state" in argv:
+            return 0, b"device\n", b""
+        if "forward" in argv and "--remove" in argv:
+            return 1, b"", b"already removed"  # close() 应容忍移除转发失败
+        if "forward" in argv:
+            return 0, f"{fake.port}\n".encode(), b""
+        return 0, b"", b""
+
+    def fake_popen(cmd: list[str], **_kwargs):
+        proc = _FakeProc(cmd)
+        launched.append(proc)
+        return proc
+
+    dev = ScrcpyDevice(adb="adb", server_path=srv_file, run=fake_run, popen=fake_popen)
+    try:
+        dev.connect()
+        assert dev.serial == "R52W300TEST"
+        assert dev.alive() is True
+        # 校验唤醒与 server 启动参数
+        assert any(c[-3:] == ["input", "keyevent", "224"] for c in adb_calls)
+        assert len(launched) == 1
+        cmd_str = " ".join(launched[0].cmd)
+        assert "video_codec=h265" in cmd_str
+        assert "new_display=720x1280/320" in cmd_str
+        assert "display_ime_policy=hide" in cmd_str
+        assert "power_on=true" in cmd_str
+        assert "stay_awake=true" in cmd_str
+
+        # 竖屏 H.265 解码结果
+        frame = dev.screenshot()
+        assert frame.shape == (1280, 720, 3)
+        assert dev.orientation == "portrait"
+        mean_bgr = frame.mean(axis=(0, 1))
+        assert mean_bgr[1] > mean_bgr[0] + 80 and mean_bgr[1] > mean_bgr[2] + 80
+
+        # 触发控制事件
+        dev.tap(100, 200)
+        dev.swipe(100, 200, 300, 400, duration=0.03, hold=0.02)
+        dev.type_text("A1")
+        dev.backspace(1)
+        dev.finish_text_input()
+
+        # 模拟横屏旋转（SESSION + H.265 横屏帧）
+        fake.send_session(1280, 720)
+        if land_cfg:
+            fake.send_packet(_PACKET_FLAG_CONFIG, land_cfg)
+        fake.send_packet(_PACKET_FLAG_KEY_FRAME | 2, land_vcl)
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            cur = dev.screenshot()
+            if cur.shape == (720, 1280, 3):
+                break
+            time.sleep(0.02)
+        assert dev.screenshot().shape == (720, 1280, 3)
+        assert dev.orientation == "landscape"
+
+        # 等待控制字节落盘到桩服务
+        expected_prefix = pack_display_power(True) + pack_start_app(PACKAGE)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and len(fake.read_control()) < len(expected_prefix) + 50:
+            time.sleep(0.02)
+        ctrl = fake.read_control()
+        assert ctrl.startswith(expected_prefix)
+        assert pack_touch(0, 100, 200, 720, 1280) in ctrl
+        assert pack_touch(1, 300, 400, 720, 1280) in ctrl
+        assert pack_text("A1") in ctrl
+        assert pack_keycode(0, 67) in ctrl
+        assert pack_keycode(0, 66) in ctrl
+    finally:
+        dev.close()
+        dev.close()  # 幂等
+        fake.close()
+
+    assert dev.alive() is False
+
+
+def test_h264_main_display_no_start_app_and_stream_drop(tmp_path: Path):
+    srv_file = tmp_path / "scrcpy-server-v5.0.1"
+    srv_file.write_bytes(b"fake-server")
+
+    cfg, vcl = _split_annexb_config(_encode_frame(720, 1280, (180, 30, 180), "h264"), "h264")
+    fake = _FakeScrcpyServer(CODEC_H264, 720, 1280, cfg, vcl)
+    launched: list[_FakeProc] = []
+
+    def fake_run(argv: list[str], timeout: float):
+        if "get-state" in argv:
+            return 0, b"device\n", b""
+        if "forward" in argv and "--remove" not in argv:
+            return 0, f"{fake.port}\n".encode(), b""
+        return 0, b"", b""
+
+    def fake_popen(cmd: list[str], **_kwargs):
+        proc = _FakeProc(cmd)
+        launched.append(proc)
+        return proc
+
+    dev = ScrcpyDevice(
+        serial="SER001",
+        adb="adb",
+        server_path=srv_file,
+        display="main",
+        codec="h264",
+        wake=False,
+        run=fake_run,
+        popen=fake_popen,
+    )
+    try:
+        dev.connect()
+        cmd_str = " ".join(launched[0].cmd)
+        assert "video_codec=h264" in cmd_str
+        assert "display_id=0" in cmd_str
+        assert "power_on=false" in cmd_str
+        assert dev.screenshot().shape == (1280, 720, 3)
+
+        time.sleep(0.05)
+        assert pack_start_app(PACKAGE) not in fake.read_control()
+        assert pack_display_power(True) not in fake.read_control()
+
+        # 断开视频流后 screenshot 应抛 DeviceGone，alive 返回 False
+        fake.drop_video()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and dev.alive():
+            time.sleep(0.02)
+        assert dev.alive() is False
+        with pytest.raises(DeviceGone):
+            dev.screenshot()
+    finally:
+        dev.close()
+        fake.close()
+
+
+def test_validation_errors(tmp_path: Path):
+    srv_file = tmp_path / "scrcpy-server-v5.0.1"
+    srv_file.write_bytes(b"fake-server")
+
+    dev_bad_codec = ScrcpyDevice(serial="S1", server_path=srv_file, codec="vp9")
+    with pytest.raises(DeviceUnavailable, match="HIRO_SCRCPY_CODEC"):
+        dev_bad_codec.connect()
+
+    def two_devices(argv: list[str], timeout: float):
+        return 0, b"List of devices attached\nA\tdevice\nB\tdevice\n", b""
+
+    dev_multi = ScrcpyDevice(server_path=srv_file, run=two_devices)
+    with pytest.raises(DeviceUnavailable, match="HIRO_ADB"):
+        dev_multi.connect()
+
+
+def test_scrcpy_asset_cached_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    payload = b"dummy-scrcpy-server"
+    target = tmp_path / scrcpy_asset.SERVER_NAME
+    target.write_bytes(payload)
+    digest = scrcpy_asset.sha256_file(target)
+    monkeypatch.setattr(scrcpy_asset, "SERVER_SHA256", digest)
+    monkeypatch.setattr(
+        scrcpy_asset.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("缓存有效时不应发起下载")),
+    )
+    assert scrcpy_asset.ensure_server(tmp_path) == target
