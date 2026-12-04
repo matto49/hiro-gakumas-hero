@@ -1,4 +1,4 @@
-"""Explicitly prepare the virtual Android game display before starting Hiro."""
+"""准备 Android 虚拟屏并在其中启动游戏。"""
 
 from .adb import AdbDevice
 from .base import DeviceError
@@ -11,7 +11,7 @@ def main() -> int:
     except DeviceError as exc:
         print(f"Android 虚拟屏未就绪：{exc}")
         return 1
-    print("游戏已在 Android 虚拟屏，使用 HIRO_DEVICE=adb-virtual 启动初星助手。")
+    print("游戏已在 Android 虚拟屏就绪，可使用 HIRO_DEVICE=adb-virtual 启动初星助手。")
     return 0
 
 

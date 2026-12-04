@@ -1,38 +1,46 @@
-# 用 Android 真机的虚拟屏连接初星助手
+# Android 虚拟屏后端（`adb-virtual`）
 
-真机用 `HIRO_DEVICE=adb-virtual`。这个后端把游戏启动到 Android 开发者「模拟辅助显示设备」创建的画面，截图、点击、滑动和打字都发给该虚拟屏；无法确认虚拟屏时会停，不会点手机主屏。已有模拟器和普通 ADB 的入口不变。
+使用 `HIRO_DEVICE=adb-virtual` 可将游戏运行在 Android 开发者选项的「模拟辅助显示设备（overlay display）」上，使截图、点击、滑动和输入都定向到该虚拟屏，不占用主屏。
 
-**兼容性：需要设备支持用 `screencap -d` 从虚拟屏取图。**
+## 前提条件
 
-- 三星 SM-S9480（Android 16）：虚拟屏成功抓取 720×1280 的设置页；未验证培育。
-- 无物理屏的三星 Galaxy Tab S8+（SM-X808U，Android 14）：能在虚拟屏打开游戏，但指定该虚拟屏取图时返回 0 字节。
+- 设备已开启开发者选项与 ADB 调试（USB 或无线调试均可），电脑端 `adb` 可用（可通过 `HIRO_ADB_PATH` 指定路径）。
+- 设备系统支持通过 `settings put global overlay_display_devices` 创建辅助显示，且 `adb exec-out screencap -d <display-id>` 能返回非空画面。若某设备的系统限制导致虚拟屏 `screencap -d` 返回空数据，请改用普通主屏模式 `HIRO_DEVICE=adb`。
 
-## 无头设备优先使用主屏模式
+## 使用方法
 
-没有物理屏的设备，如果 Android 主显示仍能正常出图，建议改用普通 ADB 主屏模式：
+1. 连接并授权设备。若仅连接一台在线 ADB 设备，可省略 `HIRO_ADB`；连接多台时需通过 `HIRO_ADB` 指定 `adb devices` 中的序列号或 `ip:port`。
+2. 可选：通过 `HIRO_ANDROID_OVERLAY` 自定义叠加显示参数（缺省为 `720x1280/320`）。
+3. 运行准备命令创建虚拟屏（若尚未开启）并在该虚拟屏启动游戏，随后启动初星助手或 CLI：
 
-```powershell
-$env:HIRO_DEVICE = 'adb'
-$env:HIRO_ADB = '<adb devices 查到的序列号>'
+macOS / Linux（bash / zsh）：
+
+```bash
+export HIRO_DEVICE=adb-virtual
+# 多台设备时指定序列号或 ip:port
+# export HIRO_ADB='<serial>'
+hiro-android-display
+# 或：python -m hiro.devices.prepare_android
 ```
-
-切换前等当前任务结束，退出助手并运行 `hiro service stop` 停止旧后台服务。关闭先前为该设备创建的虚拟屏，把游戏留在 Android 主显示；从同一终端打开助手，再用「检测连接」确认能抓到主屏画面。主屏模式的截图和输入都用主显示，无须运行 `prepare_android`。虚拟屏模式取图失败时不会自行切到主屏。
-
-## 配置虚拟屏
-
-1. 手机上打开开发者选项和 USB 调试。用数据线连接电脑，解锁并允许 USB 调试。电脑需要 Android SDK Platform Tools 的 `adb`。
-2. 在初星助手的 Python 环境运行下面的命令。只有一台 USB 设备可省略 `HIRO_ADB`；多台时把序列号填进去，可从 `adb devices -l` 查到。
-3. 从同一个终端启动桌面助手或 CLI，确认「检测连接」显示 Android 虚拟屏。曾用其他设备模式启动过助手时，先退出没有任务在跑的旧窗口和服务（`hiro service stop`）。
 
 Windows PowerShell：
 
 ```powershell
 $env:HIRO_DEVICE = 'adb-virtual'
-$env:HIRO_ADB = '<adb devices 查到的序列号>'
-python -m hiro.devices.prepare_android
-# 在这个终端启动桌面助手或运行现有的 hiro 命令。
+# 多台设备时指定序列号或 ip:port
+# $env:HIRO_ADB = '<serial>'
+hiro-android-display
+# 或：python -m hiro.devices.prepare_android
 ```
 
-准备命令只打开游戏，不开始培育。它会使用已有的单个叠加显示，或按助手的竖屏逻辑画布创建一个。屏幕形状由设备层检测，点击坐标从截图的逻辑坐标换算回该显示的像素。Android 的输入显示 ID 和 SurfaceFlinger 截图 ID 分别从系统读取，不要求它们相同。
+从同一终端启动初星助手或现有 CLI 命令即可；若先前用其他设备模式运行过后台服务，先执行 `hiro service stop` 再切换。
 
-有些系统在锁屏或息屏时停止给虚拟屏出图，或不允许把游戏投到辅助显示；请保持手机解锁。有浮窗抢焦点时，先把焦点交还给虚拟屏中的游戏。测试时确认同一块虚拟屏可抓图并接收输入，再开启培育。停用时在手机开发者选项把「模拟辅助显示设备」设回关；助手不会自动关闭手机上的游戏。
+## 停用与注意事项
+
+- 保持设备解锁，避免锁屏或息屏导致虚拟屏停止出图。
+- 若浮窗抢占虚拟屏焦点，先将焦点切回游戏。
+- 停用虚拟屏时，在开发者选项将「模拟辅助显示设备」设回「无」，或执行：
+
+```bash
+adb shell settings delete global overlay_display_devices
+```

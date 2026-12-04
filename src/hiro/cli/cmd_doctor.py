@@ -53,7 +53,7 @@ def _python() -> dict:
 def _platform(probe: bool) -> dict:
     dev = (os.environ.get("HIRO_DEVICE") or "auto").lower()
     if dev == "adb-virtual":
-        label, testing = "Android · USB 虚拟屏", True
+        label, testing = "Android 虚拟屏", True
     elif dev in ("mumu", "adb", "leidian"):
         label, testing = {"mumu": "MuMu 模拟器", "adb": "安卓设备（adb）", "leidian": "雷电模拟器"}[dev], True
     elif dev == "dmm" or (dev == "auto" and sys.platform == "win32"):
@@ -87,7 +87,7 @@ def _platform(probe: bool) -> dict:
     except Exception as e:  # noqa: BLE001 连不上的原因都转成白话
         if dev == "adb-virtual":
             return _item("platform", "游戏平台", False, f"{label}{suffix}：无法连接游戏（{e}）",
-                         "请解锁手机，授权 ADB，再运行 hiro-android-display")  # fmt: skip
+                         "请解锁设备、确认 ADB 已授权，再运行 hiro-android-display")  # fmt: skip
         if sys.platform == "win32" and _access_denied(e) and not _is_admin():
             # G3（11-26 Windows 小白验收）：DMM 版游戏以管理员身份运行，安装包装的初星助手是普通权限，PrintWindow 报 WinError 5。
             # 原来只显示技术原文，小白要自己关掉再右键「以管理员身份运行」；现在说清楚，界面据 need_admin 给「以管理员身份重新打开」按钮

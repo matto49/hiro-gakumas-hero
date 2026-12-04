@@ -1,14 +1,16 @@
 """MuMu / 雷电 / 真机等安卓设备：直接调 adb 命令（不经 KAA），设备统一接口的实现。
 
-    HIRO_ADB       adb 地址 ip:port（缺省 127.0.0.1:5555；MuMu 12 一般是 127.0.0.1:16384），也可以是 USB 序列号
-    HIRO_ADB_PATH  adb 可执行文件（缺省 PATH 里的 adb）
-    adb-virtual    使用 Android 开发者叠加显示；没有明确指定设备时只接受唯一一台已授权 USB 设备。
+    HIRO_ADB             adb 地址 ip:port（缺省 127.0.0.1:5555；MuMu 12 一般是 127.0.0.1:16384），也可以是设备序列号
+    HIRO_ADB_PATH        adb 可执行文件（缺省 PATH 里的 adb）
+    HIRO_ANDROID_OVERLAY adb-virtual 创建虚拟屏时的参数（缺省 720x1280/320）
 
 - 截图：`adb exec-out screencap`（不压 PNG，原始 RGBA，比 `-p` 快），头 12 字节（宽、高、格式；安卓 12 起多 4 字节
   色彩空间），转成 BGR 再拉伸到逻辑分辨率。
 - 点击：`input tap`。滑动：hold = 0 用 `input swipe … 毫秒`；hold > 0 用一条 shell 串起
   `input motionevent DOWN / MOVE / UP`（安卓 10 起），中间 `sleep hold`，到终点停住再松手，列表不带惯性。
   每条 input 命令要起一次进程（约 0.1 秒），所以 MOVE 只发几个点。
+- 虚拟屏（`adb-virtual`）：通过 `dumpsys display` 与 `dumpsys SurfaceFlinger --display-id` 配对逻辑显示 ID 与
+  SurfaceFlinger 显示 ID，截图与输入均附带 `-d`。
 - 失败：设备掉线 / 找不到抛 DeviceGone（地址是 ip:port 时先 adb connect 重连一次再试）；格式不对、命令出错抛 DeviceUnavailable。
 - alive()：`dumpsys window` 的 mCurrentFocus 是不是学マス的包名。
 """
@@ -29,6 +31,7 @@ from .base import PORTRAIT, DeviceGone, DeviceUnavailable, LogicalScreen, settle
 
 PACKAGE = "com.bandainamcoent.idolmaster_gakuen"
 DEFAULT_SERIAL = "127.0.0.1:5555"
+DEFAULT_OVERLAY = f"{PORTRAIT[0]}x{PORTRAIT[1]}/320"
 GONE_WORDS = ("offline", "not found", "no devices", "unauthorized", "closed", "cannot connect", "failed to connect")
 
 
@@ -53,35 +56,47 @@ def parse_screencap(data: bytes) -> np.ndarray:
 
 @dataclass(frozen=True)
 class OverlayDisplay:
-    logical: str  # Android input and ActivityManager
-    surface: str  # SurfaceFlinger screencap
+    logical: str  # Android input / ActivityManager 使用的逻辑显示 ID
+    surface: str  # SurfaceFlinger screencap -d 使用的显示 ID
+
+
+def parse_online_devices(text: str) -> list[str]:
+    """解析 `adb devices` 输出中状态为 device 的序列号列表（兼容 USB 与无线调试）。"""
+    out = []
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            out.append(parts[0])
+    return out
 
 
 def overlay_display(manager: str, compositor: str) -> OverlayDisplay:
-    # Match the two IDs by the runtime display name, including localized OEM names.
-    names = set(re.findall(r'DisplayDeviceInfo\{"([^"]+)": uniqueId="overlay:\d+"', manager))
-    primary = re.findall(
-        r"^  Display ([1-9]\d*):[^\n]*\n(?:    [^\n]*\n)*?    mPrimaryDisplayDevice=([^\r\n]+)",
+    """按显示名把 dumpsys display 的逻辑显示 ID 与 SurfaceFlinger 的显示 ID 配对。"""
+    names = set(re.findall(r'DisplayDeviceInfo\{"([^"]+)":\s*uniqueId="overlay:\d+"', manager))
+    found: dict[str, str] = {}
+    for logical, desc in re.findall(
+        r"^\s+Display ([1-9]\d*):[^\n]*\n(?:\s+[^\n]*\n)*?\s+mPrimaryDisplayDevice=([^\r\n]+)",
         manager,
         re.M,
-    )
-    displays = []
-    for logical, description in primary:
-        name, suffix = re.subn(r"\(overlay:\d+\)$", "", description)
+    ):
+        name, suffix = re.subn(r"\(overlay:\d+\)$", "", desc.strip())
         if suffix or name in names:
-            displays.append((logical, name))
-    if len(displays) == 1:
-        logical, name = displays[0]
-        surface = re.findall(
-            rf'^Display (\d+) \(Virtual display\): displayName="{re.escape(name)}"\s*$', compositor, re.M
-        )
-        if len(surface) == 1:
-            return OverlayDisplay(logical, surface[0])
-    raise DeviceUnavailable("需要一块可配对截图与输入的 Android 虚拟屏；不会改用手机主屏")
+            found[logical] = name
+    for name, logical in re.findall(
+        r'DisplayInfo\{"([^"]+)",\s*displayId\s+([1-9]\d*),[^\n]*uniqueId\s+"overlay:\d+"',
+        manager,
+    ):
+        found.setdefault(logical, name)
+    if len(found) == 1:
+        logical, name = next(iter(found.items()))
+        surfaces = re.findall(rf'^Display (\d+)\b[^\n]*displayName="{re.escape(name)}"', compositor, re.M)
+        if len(surfaces) == 1:
+            return OverlayDisplay(logical, surfaces[0])
+    raise DeviceUnavailable("找不到唯一的 Android 虚拟屏（无法配对输入与截图显示 ID），请先运行 hiro-android-display")
 
 
 def display_focus(text: str, logical: str) -> str | None:
-    # Some OEMs print the next display header on the previous display's last line.
+    """提取指定逻辑显示上的前台包名（兼容同一行拼接下一块 Display 头部的输出格式）。"""
     m = re.search(rf"\bDisplay: mDisplayId={logical}\b(.*?)(?=\bDisplay: mDisplayId=|\Z)", text, re.S)
     return focus_package(m[1]) if m else None
 
@@ -151,11 +166,11 @@ class AdbDevice:
     # -- 连接
     def _check_connection(self) -> None:
         if not self.serial:
-            code, out, _ = self._run([self.adb, "-d", "get-serialno"], 10)
-            serial = out.decode("utf-8", "replace").strip()
-            if code or not serial or serial == "unknown":
-                raise DeviceUnavailable("请连接并授权一台 USB 安卓设备；多台时用 HIRO_ADB 指定序列号")
-            self.serial = serial
+            code, out, _ = self._run([self.adb, "devices"], 10)
+            online = parse_online_devices(out.decode("utf-8", "replace")) if code == 0 else []
+            if len(online) != 1:
+                raise DeviceUnavailable("请连接并授权一台安卓设备；连接多台时请用 HIRO_ADB 指定序列号")
+            self.serial = online[0]
         if self._networked():
             code, out, err = self._run([self.adb, "connect", self.serial], 10)
             text = ((out or b"") + (err or b"")).decode("utf-8", "replace").lower()
@@ -185,11 +200,14 @@ class AdbDevice:
         self.screenshot()
 
     def prepare_virtual_display(self) -> None:
-        """Create the overlay only on explicit setup, never from a connection check."""
+        """创建（或复用）辅助显示并在该显示上启动游戏。"""
         self._check_connection()
-        if self.shell("settings get global overlay_display_devices").strip() == "null":
-            w, h = PORTRAIT
-            self.shell(f"settings put global overlay_display_devices {w}x{h}/320")
+        current = self.shell("settings get global overlay_display_devices").strip()
+        if not current or current == "null":
+            spec = (os.environ.get("HIRO_ANDROID_OVERLAY") or DEFAULT_OVERLAY).strip()
+            if not re.fullmatch(r"\d+x\d+/\d+", spec):
+                raise DeviceUnavailable(f"HIRO_ANDROID_OVERLAY 格式应为 宽x高/DPI（如 {DEFAULT_OVERLAY}）：{spec!r}")
+            self.shell(f"settings put global overlay_display_devices {spec}")
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -201,17 +219,20 @@ class AdbDevice:
                     time.sleep(0.4)
         else:
             self.display = self._discover_display()
-        self.screenshot()  # validate geometry before starting an activity
         if not self.alive():
-            lines = self.shell(f"cmd package resolve-activity --brief {self.package}").strip().splitlines()
+            lines = [
+                ln.strip()
+                for ln in self.shell(f"cmd package resolve-activity --brief {self.package}").splitlines()
+                if ln.strip()
+            ]
             activity = lines[-1] if lines else ""
-            if not re.fullmatch(re.escape(self.package) + r"/[\w.$]+", activity):
-                raise DeviceUnavailable("找不到游戏的启动 Activity")
+            if not activity.startswith(f"{self.package}/"):
+                raise DeviceUnavailable(f"找不到游戏的启动 Activity：{activity!r}")
             self.shell(f"am start -W --display {self.display.logical} -n {activity}", timeout=30)
             deadline = time.monotonic() + 15
             while not self.alive():
                 if time.monotonic() >= deadline:
-                    raise DeviceUnavailable("游戏没出现在虚拟屏；请解锁并检查当前游戏界面")
+                    raise DeviceUnavailable("游戏未在虚拟屏启动，请解锁设备后重试")
                 time.sleep(0.4)
         self.screenshot()
 
