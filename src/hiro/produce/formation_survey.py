@@ -42,6 +42,11 @@ def survey(
     from hiro.produce import formation_menu as fm
     from hiro.produce.formation_writer import FormationWriteError, _settled_step2
 
+    from hiro.produce import scan_pipeline
+
+    if scan_pipeline.enabled() and not stop_at_blank:
+        return _survey_batched(dev, mode, kinds, read_formation, read_icons, sets)
+
     menu = fm.Menu(dev)
     menu.open()
     menu.ensure_mode(mode)
@@ -78,6 +83,74 @@ def survey(
     if stopped:
         out["stopped_at_blank"] = True
     return out
+
+
+def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
+    from hiro.produce import formation_menu as fm
+    from hiro.produce.formation_writer import FormationWriteError, _settled_step2
+    from hiro.produce.scan_pipeline import ScanBatch, settled
+
+
+    menu = fm.Menu(dev)
+    menu.open()
+    menu.ensure_mode(mode)
+    rows = []
+    with ScanBatch() as batch:
+        for kind in kinds:
+            menu.ensure_tab(kind)
+
+            def read(img, n, kind=kind):
+                if kind == "support":
+                    page = read_formation(img)
+                    if not page or page["view"] != "formation" or page["number"] != n:
+                        return None
+                    filled, cards = support_row(page)
+                    # A level-only slot is safe to count but needs an identity recall.
+                    if not filled or sum(card is not None for card in cards) != filled:
+                        return None
+                    return filled, cards
+                icons = (read_icons or fm.read_memory_icons)(img)
+                if not icons or any(not r.get("known") and not r.get("empty") for r in icons):
+                    return None
+                return memory_row(icons)
+
+            for number in sets:
+                name, future = None, None
+                try:
+                    menu.ensure_set(number)
+                    name = fm.header_name(menu.last_texts)
+                    img = settled(dev.shoot, dev.sleep, (15, 255, 705, 930))
+                    if img is not None:
+                        future = batch.submit(read, img, number)
+                except FormationWriteError as exc:
+                    logger.info("编成位：%s %d 首扫待补读：%s", _KIND_NAME[kind], number, exc)
+                rows.append((kind, number, name, future))
+                logger.info("编成位：已采集 %s %d，继续翻页", _KIND_NAME[kind], number)
+
+    out = []
+    recalled_kind = None
+    for kind, number, name, future in rows:
+        result = future.result() if future is not None else None
+        if result is None:
+            try:
+                if recalled_kind != kind:
+                    menu.ensure_tab(kind)
+                    recalled_kind = kind
+                menu.ensure_set(number)
+                name = fm.header_name(menu.last_texts)
+                if kind == "support":
+                    page = _settled_step2(dev, read_formation, view="formation")
+                    result = support_row(page) if page and page["number"] == number else None
+                else:
+                    icons = fm._settle_icons(dev) if read_icons is None else read_icons(dev.shoot())
+                    result = memory_row(icons) if icons else None
+            except FormationWriteError as exc:
+                logger.warning("编成位：%s %d 补读失败：%s", _KIND_NAME[kind], number, exc)
+            logger.info("编成位：%s %d %s", _KIND_NAME[kind], number, "已补读" if result is not None else "未认出")
+        filled, cards = result if result is not None else (None, [])
+        out.append({"kind": kind, "set": number, "filled": filled, "name": name, "cards": cards})
+    return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "mode": mode,
+            "complete": all(r["filled"] is not None for r in out), "sets": out}  # fmt: skip
 
 
 def survey_modes(dev, modes, arch: dict, *, survey_fn=None, **kw) -> dict:

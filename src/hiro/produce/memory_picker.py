@@ -778,6 +778,14 @@ def scan(
         inv["scanned_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         out.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
 
+    from hiro.produce.scan_pipeline import enabled
+
+    pipeline = None
+    if enabled() and known is None and deadline is None and on_entry is None:
+        from hiro.produce.memory_scan_pipeline import MemoryReads
+
+        pipeline = MemoryReads(picker)
+        pipeline.batch.start()
     closed = False
     try:
         while pages < max_pages:
@@ -794,6 +802,12 @@ def scan(
                     rows = page_rows(img)
             for r in range(start, len(rows)):
                 for cell in rows[r]:
+                    if pipeline is not None:
+                        pipeline.capture(cell, {"page": pages, "slot": (row_base + r) * 3 + cell["col"],
+                                                "cell": [row_base + r, cell["col"]], "thumb": cell["hash"]})  # fmt: skip
+                        new += 1
+                        inv["new"] = new
+                        continue
                     changed, _ = picker.select_checked(cell)
                     e = picker.read_selected()
                     if last is not None and content_key(e) == content_key(last) and cell["hash"] != last.get("thumb"):
@@ -822,6 +836,8 @@ def scan(
                         break
                 if stop:
                     break
+            if pipeline is not None:
+                inv["entries"] = pipeline.records()
             save()  # 按页落盘（退出时也会再写一次），避免上千格回忆每格重写整份 JSON
             if stop:
                 logger.info("回忆扫描：%s，读了 %d 格、新的 %d 格", "连续已知、补扫完" if inv["stopped"] == "known" else "到预算时间", new, inv["new"])  # fmt: skip
@@ -883,6 +899,10 @@ def scan(
                 break
             row_base = prev_base + len(prev) - 1 - k
             start = k + 1
+        if pipeline is not None:
+            inv["entries"] = pipeline.records(drain=True)
+            if inv["complete"] and mark_suspects(inv["entries"]):
+                pipeline.recall(inv["entries"])
     except PickerClosed as ex:
         # 选择页在扫描中关了：多半点成了「決定」，编成号的这一格可能被换成刚选中的回忆。立即停，不再点任何东西（不点キャンセル）
         # 先告诉调用方保留现场，再截图存证据：截图 / 存盘出错时收尾也不能点回首页（#110 review）
@@ -894,8 +914,14 @@ def scan(
             f"读格子时回忆选择页关了（最后一条记录 {last_cell}）：{ex}。编成可能被改成了刚选中的那份回忆，请人工核对编成"
         )
         inv["formation_may_have_changed"] = True
+        inv["complete"] = False
         logger.error("回忆扫描：%s", inv["aborted"])
+    finally:
+        if pipeline is not None:
+            pipeline.batch.close()
     inv["suspects"] = mark_suspects(inv["entries"])
+    if pipeline is not None and inv["suspects"]:
+        inv["complete"] = False
     save()
     if close and not closed and picker_open(picker.ocr(picker.shoot())):
         picker.cancel()  # 只在还在选择页时点キャンセル（不在了就别在别的画面上乱点）

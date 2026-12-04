@@ -156,6 +156,101 @@ def list_scan() -> list[dict]:
     return screens
 
 
+def _list_batched(d):
+    from hiro.produce.scan_pipeline import ScanBatch, difference, settled, thumbnail
+    from hiro.tool_device import LIST_HOLD_S
+    from hiro.vision.support_screens import LIST_BOTTOM, LIST_TOP, support_list_cards, support_list_meta
+
+    region = (42, LIST_TOP, 678, LIST_BOTTOM)
+    frames = []
+    complete = True
+
+    def scroll(direction=1):
+        move = LIST_SWIPE if direction == 1 else (*LIST_SWIPE[2:], *LIST_SWIPE[:2])
+        d.swipe(*move, duration=1.0, hold=LIST_HOLD_S)
+        return settled(d.screenshot, time.sleep, region)
+
+    def capture(page):
+        for _ in range(CONTROL_RETRIES + 1):
+            img = d.screenshot()
+            meta = support_list_meta(img)
+            if meta and meta["page"] == page:
+                return img, meta
+            time.sleep(0.4)
+        return None, None
+
+    img, meta = capture(1)
+    if img is None:
+        return [], False
+    pages = meta["pages"]
+    with ScanBatch() as batch:
+        for page in range(1, pages + 1):
+            prev = None
+            repeats = 0
+            entries = []
+            for _ in range(LIST_MAX_SCREENS):
+                if img is None or not meta or meta["page"] != page:
+                    complete = False
+                    break
+                thumb = thumbnail(img, region)
+                if prev is not None and difference(prev, thumb) < 1.0:
+                    repeats += 1
+                    if repeats == 2:
+                        break
+                else:
+                    repeats = 0
+                    entries.append((thumb, meta, batch.submit(support_list_cards, img)))
+                    print(f"支援卡：已采集第 {page} 页第 {len(entries)} 屏", flush=True)
+                prev = thumb
+                img = scroll()
+                meta = support_list_meta(img) if img is not None else None
+            else:
+                complete = False
+
+            batch.flush()
+            result = [{**item, "cards": job.result()} for _, item, job in entries]
+            bad = {i for i, screen in enumerate(result) if any(
+                not card["partial"] and not card["support_card_id"] for card in screen["cards"]
+            )}
+            # Walk backward only within this verified page and re-read matching viewports.
+            if complete and img is not None and bad:
+                logger.info("支援卡扫描：第 %d 页有 %d 屏待复核", page, len(bad))
+                reverse = img
+                for _ in range(LIST_MAX_SCREENS):
+                    key = thumbnail(reverse, region)
+                    for i in sorted(bad):
+                        if difference(entries[i][0], key) >= 2.0:
+                            continue
+                        retry = support_list_cards(reverse)
+                        missed = lambda cards: sum(not c["partial"] and not c["support_card_id"] for c in cards)
+                        if len(retry) >= len(result[i]["cards"]) and missed(retry) < missed(result[i]["cards"]):
+                            result[i]["cards"] = retry
+                        bad.remove(i)  # a matched screen is read at most once
+                        break
+                    if not bad:
+                        break
+                    reverse = scroll(-1)
+                    if reverse is None or difference(key, thumbnail(reverse, region)) < 1.0:
+                        break
+                    rmeta = support_list_meta(reverse)
+                    if not rmeta or rmeta["page"] != page:
+                        break
+            frames.extend(result)
+            if not complete:
+                break
+            # A recall may have moved the viewport; verify controls on a fresh image.
+            img, meta = capture(page)
+            if not meta:
+                complete = False
+                break
+            if page < pages:
+                d.tap(*meta["controls"]["next"])
+                img, meta = capture(page + 1)
+            else:
+                d.tap(*meta["controls"]["cancel"])
+    return frames, complete
+
+
 def offline(paths: list[str]) -> list[dict]:
     from hiro.vision.support_screens import read_support_formation
 
@@ -210,6 +305,9 @@ def main() -> None:
     if a.list or a.list_offline:
         from hiro.vision.support_screens import read_support_list
 
+        from hiro.produce.scan_pipeline import enabled
+
+        coverage = {}
         try:
             if a.list and a.from_home:
                 from hiro.produce import formation_menu
@@ -218,16 +316,24 @@ def main() -> None:
 
                 formation_menu.open_picker(formation_menu.tool_device(open_tool_device()), "support",
                                            ready=lambda img: read_support_list(img) is not None, read_formation=read_support_formation)  # fmt: skip
-            screens = (
-                list_scan() if a.list else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
-            )
+            if a.list and enabled():
+                from hiro.tool_device import open_tool_device
+
+                screens, complete = _list_batched(open_tool_device())
+                coverage["complete"] = complete and all(
+                    card.get("support_card_id") for s in screens for card in s["cards"] if not card["partial"]
+                )
+            else:
+                screens = (
+                    list_scan() if a.list else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
+                )
         finally:
             if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
                 from hiro.runtime import nav
                 from hiro.tool_device import open_tool_device
 
                 nav.back_home(open_tool_device())
-        inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
+        inv = {"generated": time.time(), "source": "list", **aggregate_list(screens), **coverage}
     else:
         formations = offline(a.offline) if a.offline else live(a.formations)
         inv = {
