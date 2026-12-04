@@ -40,9 +40,8 @@ def survey(
     stop_at_blank：每样读到第一个空着的编成就不往下翻（开局前只要找一个空位，N33：G1 第 3 轮 40 组全读用了 8 分钟）；
     这时 complete=False、stopped_at_blank=True，没读的编成号不出现在 sets 里（按「不知道」处理，不会被当成空的）。"""
     from hiro.produce import formation_menu as fm
-    from hiro.produce.formation_writer import FormationWriteError, _settled_step2
-
     from hiro.produce import scan_pipeline
+    from hiro.produce.formation_writer import FormationWriteError, _settled_step2
 
     if scan_pipeline.enabled() and not stop_at_blank:
         return _survey_batched(dev, mode, kinds, read_formation, read_icons, sets)
@@ -89,7 +88,6 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
     from hiro.produce import formation_menu as fm
     from hiro.produce.formation_writer import FormationWriteError, _settled_step2
     from hiro.produce.scan_pipeline import ScanBatch, settled
-
 
     menu = fm.Menu(dev)
     menu.open()

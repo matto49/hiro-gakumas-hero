@@ -16,9 +16,10 @@ class MemoryReads:
         self.pending = {}
         self.pagers = None
 
-    def _page(self, img):
+    @staticmethod
+    def _page(img, pagers):
         patch = thumbnail(img, PAGER, (29, 24))
-        one, two = (difference(patch, ref) for ref in self.pagers)
+        one, two = (difference(patch, ref) for ref in pagers)
         if min(one, two) > 13 or abs(one - two) < 1.25:
             return None
         return 1 if one < two else 2
@@ -35,19 +36,20 @@ class MemoryReads:
     def capture(self, cell, meta):
         picker = self.picker
         self.pending[meta["slot"]] = (cell, meta, None)
-        if self.pagers is None:
-            self.pagers = self._calibrate()
-        if self.pagers is None:
+        pagers = self.pagers
+        if pagers is None:
+            pagers = self.pagers = self._calibrate()
+        if pagers is None:
             return
         changed, first = picker.select_checked(cell)
         picker.ensure_open(img=first)
-        page = self._page(first)
+        page = self._page(first, pagers)
         if page is None or not mp.cell_selected(first, cell):
             return
         picker.click(*(mp.PAGE_NEXT if page == 1 else mp.PAGE_PREV))
         _, second = picker._wait_change(first, mp.DETAIL_ROI)
         picker.ensure_open(img=second)
-        if self._page(second) != 3 - page or not mp.cell_selected(second, cell):
+        if self._page(second, pagers) != 3 - page or not mp.cell_selected(second, cell):
             return
         a, b = (first, second) if page == 1 else (second, first)
         self.pending[meta["slot"]] = (cell, {**meta, "refreshed": changed}, self.batch.submit(self._read, a, b))

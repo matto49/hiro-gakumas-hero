@@ -1,12 +1,12 @@
 from threading import Event
 from types import SimpleNamespace
 
-import numpy as np
-
 from hiro.produce import formation_menu as fm
 from hiro.produce import formation_survey, scan_pipeline
 from hiro.produce import memory_picker as mp
 from hiro.produce.memory_scan_pipeline import MemoryReads
+
+import numpy as np
 
 
 def test_capture_continues_while_a_full_batch_is_recognizing():

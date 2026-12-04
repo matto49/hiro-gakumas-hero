@@ -239,7 +239,7 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
     with ScanBatch() as batch:
         first = shoot()
         check(first)
-        initial = batch.submit(read, first[:header[3]])
+        initial = batch.submit(read, first[: header[3]])
         for n in range(max_screens):
             img = shoot()
             check(img)
@@ -250,7 +250,7 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
                     img = pick(x, y)
                     if img is not None:
                         check(img)
-                        items.append((x, y, batch.submit(read, img[:header[3]])))
+                        items.append((x, y, batch.submit(read, img[: header[3]])))
             views.append((anchor, items))
             logger.info("偶像卡：第 %d 屏采集了 %d 个详情", n + 1, len(items))
             before = shoot()
@@ -293,7 +293,7 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
                 retry = []
                 for x, y in bad.pop(n):
                     captured = pick(x, y)
-                    result = read(captured[:header[3]]) if captured is not None else None
+                    result = read(captured[: header[3]]) if captured is not None else None
                     if result:
                         remember(result)
                     else:

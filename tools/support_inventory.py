@@ -179,6 +179,9 @@ def _list_batched(d):
             time.sleep(0.4)
         return None, None
 
+    def missed(cards):
+        return sum(not c["partial"] and not c["support_card_id"] for c in cards)
+
     img, meta = capture(1)
     if img is None:
         return [], False
@@ -209,9 +212,7 @@ def _list_batched(d):
 
             batch.flush()
             result = [{**item, "cards": job.result()} for _, item, job in entries]
-            bad = {i for i, screen in enumerate(result) if any(
-                not card["partial"] and not card["support_card_id"] for card in screen["cards"]
-            )}
+            bad = {i for i, screen in enumerate(result) if missed(screen["cards"])}
             # Walk backward only within this verified page and re-read matching viewports.
             if complete and img is not None and bad:
                 logger.info("支援卡扫描：第 %d 页有 %d 屏待复核", page, len(bad))
@@ -222,7 +223,6 @@ def _list_batched(d):
                         if difference(entries[i][0], key) >= 2.0:
                             continue
                         retry = support_list_cards(reverse)
-                        missed = lambda cards: sum(not c["partial"] and not c["support_card_id"] for c in cards)
                         if len(retry) >= len(result[i]["cards"]) and missed(retry) < missed(result[i]["cards"]):
                             result[i]["cards"] = retry
                         bad.remove(i)  # a matched screen is read at most once
@@ -303,9 +303,8 @@ def main() -> None:
     )
     a = ap.parse_args()
     if a.list or a.list_offline:
-        from hiro.vision.support_screens import read_support_list
-
         from hiro.produce.scan_pipeline import enabled
+        from hiro.vision.support_screens import read_support_list
 
         coverage = {}
         try:
@@ -325,7 +324,9 @@ def main() -> None:
                 )
             else:
                 screens = (
-                    list_scan() if a.list else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
+                    list_scan()
+                    if a.list
+                    else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
                 )
         finally:
             if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
