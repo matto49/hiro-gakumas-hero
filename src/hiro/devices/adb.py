@@ -222,6 +222,12 @@ class AdbDevice:
                     time.sleep(0.4)
         else:
             self.display = self._discover_display()
+        # Overlay displays default to a fixed portrait rotation on Xiaomi. LIVE then
+        # gets letterboxed into a short window, including the following photo page.
+        logical = self._require_display().logical
+        self.shell(f"wm fixed-to-user-rotation -d {logical} disabled")
+        if self.shell(f"wm fixed-to-user-rotation -d {logical}").strip() != "disabled":
+            raise DeviceUnavailable("虚拟屏无法跟随游戏旋转，请检查辅助显示的旋转设置")
         if not self.alive():
             lines = [
                 ln.strip()
@@ -238,6 +244,12 @@ class AdbDevice:
                     raise DeviceUnavailable("游戏未在虚拟屏启动，请解锁设备后重试")
                 time.sleep(0.4)
         self.screenshot()
+
+    def restart_after_settlement(self) -> None:
+        """结果已保存后重开虚拟屏上的游戏，清掉 LIVE 后粘住的横屏请求。"""
+        self._require_display()
+        self.shell(f"am force-stop {self.package}")
+        self.prepare_virtual_display()
 
     def close(self) -> None:
         pass  # 不 adb disconnect：别的程序可能也在用这台设备

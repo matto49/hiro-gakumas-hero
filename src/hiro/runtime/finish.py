@@ -151,6 +151,40 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
 
 
 _BUTTON_ARROWS = re.compile(r"^[→＞>›»➡︎]+")
+LANDSCAPE_END_BUTTONS = ("生成", "TAP", "次へ", "閉じる", "OK", "決定", "完了する")
+
+
+def is_settlement_frame(f) -> bool:
+    """Android 的照片、回忆生成和结果页可能保持横屏，不属于 LIVE 演出。"""
+    texts = _texts(f)
+    if photo_pick.is_photo_flow(texts):
+        return True
+    if f.img is None or f.img.shape[1] <= f.img.shape[0]:
+        return False
+    if "SELECTIONMEMORY" in texts:
+        return True
+    if nav.at_home(f):
+        return True
+    if any("開始確認" in s or "本戦へ" in s for s in texts) or rr.is_home_move_confirm(texts):
+        return True
+    return any(_BUTTON_ARROWS.sub("", b.text.replace(" ", "").strip()) in LANDSCAPE_END_BUTTONS
+               and b.rect.center.y > f.img.shape[0] / 2 for b in f.texts)  # fmt: skip
+
+
+def restore_virtual_portrait(rt, f):
+    """只在首页或已保存结果的出口调用；返回恢复后的首页帧，其余设备原样返回。"""
+    device = rt.raw_device
+    if not getattr(device, "virtual", False) or f.img is None or f.img.shape[1] <= f.img.shape[0]:
+        return f
+    logger.warning("结算已保存，但游戏仍请求横屏；重开游戏恢复竖屏并回首页")
+    device.restart_after_settlement()
+    leave_title(rt)
+    home = rt.screen.shot()
+    if device.orientation != "portrait":
+        from hiro.runtime.loop import ResumeBlocked
+
+        raise ResumeBlocked("游戏重开后仍未恢复竖屏，已停止后续开局")
+    return home
 
 
 def _farm_result(rt) -> None:
@@ -188,21 +222,28 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 # 一路没点过结算画面（开局前「先确保在首页」：一上来就在首页，或从编成菜单点 ⌂ 回来）。N139：原来照样写
                 # 「结算画面已点完」，开局路上每局冒一句；刷回忆时还会把上一局的回忆当成这局结果再记一遍
                 logger.info("回到首页（没有结算画面要点）")
+                restore_virtual_portrait(rt, f)
                 return True
             logger.info("结算画面已点完，回到首页")
             _farm_result(rt)
+            restore_virtual_portrait(rt, f)
             return True
         texts = _texts(f)
+        landscape_height = f.img.shape[0] if f.img is not None and f.img.shape[1] > f.img.shape[0] else None
         if go_home and rr.is_home_move_confirm(texts):
-            ok = next((b for b in f.texts if "OK" in b.text.upper() and b.rect.center.y > 1000), None)
+            min_y = landscape_height / 2 if landscape_height is not None else 1000
+            ok = next((b for b in f.texts if "OK" in b.text.upper() and b.rect.center.y > min_y), None)
+            if ok is None and landscape_height is not None:
+                return None
             rt.device.tap(
                 *(ok.rect.center if ok is not None else (500, 1160))
             )  # ホーム移動確認：OK 只是回首页，回忆保留
             return None
         if any("開始確認" in s or "本戦へ" in s for s in texts):
-            if not go_home:
+            if not go_home or (landscape_height is not None and getattr(rt.raw_device, "virtual", False)):
                 logger.info("结算后到了培育开始确认页，停止点击（是否开局由上层决定）")
                 _farm_result(rt)  # 这个出口也是这局结束：刷回忆结果照样记（CodeRabbit #219）
+                restore_virtual_portrait(rt, f)
                 return True
             if (m := nav.find(f, "Common.ButtonHome")) is not None:
                 nav.tap_match(rt, m)
@@ -227,6 +268,8 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             t["settled"] = True
             logger.info("结算：回忆照片保存确认框，点「決定」")
             ok = first(f, ("決定",))
+            if ok is None and landscape_height is not None:
+                return None  # 横屏确认框还在切入，不用竖屏坐标点空白
             rt.device.tap(*(ok.rect.center if ok is not None else (500, 1157)))
             return None
         if photo_pick.should_wait(texts):
@@ -239,9 +282,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             t["settled"] = True
             logger.info("结算：选回忆照片页，用选中的那张点「次へ」")  # N50：这两个分支原来不写日志，卡住时看不出点没点
             nxt = first(f, ("次へ",))
+            if nxt is None and landscape_height is not None:
+                return None
             rt.device.tap(*(nxt.rect.center if nxt is not None else (360, 1157)))  # 选回忆照片：默认第一张
             return None
-        if go_home:
+        if go_home and landscape_height is None:
             # 编成页 / 偶像一览 / 设置这类菜单页：左下工具栏的 ⌂ 是 Common.ButtonToolbarHome（Mac 账号 2 的メモリー編成页 0.87，
             # Common.ButtonHome 只有 0.36）。原来只认 ButtonHome，认不到就一直点 (12,12)，180 秒超时停机（协调 11-14）
             if (m := nav.home_button(f)) is not None:
@@ -251,6 +296,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 rt.device.tap(*b.rect.center)  # 偶像之路结果页 / 不合格名次页：回层选择页，下一拍点那里的首页
                 return None
         t["settled"] = True  # 往下都是结算画面的点法（结算按钮、奖励、空白）；上面 go_home 那几支只是导航
+        if landscape_height is not None:
+            # 这些按钮在 Android 横屏里重排；竖屏模板的固定区域和 y>700 都不适用。
+            if (hit := first(f, LANDSCAPE_END_BUTTONS, min_y=landscape_height / 2)) is not None:
+                rt.device.tap(*hit.rect.center)
+            return None
         for name in ("InProduce.End.ButtonGenerate", "Produce.SaveMemoPic.ButtonConfirm", "Common.ButtonIconClose",
                      "InProduce.ButtonNextNoIcon", "Common.ButtonNext"):  # fmt: skip
             if (m := nav.find(f, name)) is not None:

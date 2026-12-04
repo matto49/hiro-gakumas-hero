@@ -260,7 +260,10 @@ class Runtime:
             return True  # 刚切了全屏 / 退了全屏：下一拍重截
         if img.shape[1] <= img.shape[0] and not (lg is not None and lg.active and lg.in_live(img)):
             return False  # 竖屏、也不是 LIVE 黑屏（只在 LandscapeGuard 开着的设备上把黑屏当 LIVE）
-        from hiro.runtime import scenes
+        from hiro.runtime import finish, scenes
+
+        if finish.is_settlement_frame(f):
+            return False  # LIVE 后的横屏结算交给步骤，不继续当演出等待
 
         scenes.live_start(self, f)
         return True

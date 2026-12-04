@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from hiro.runtime.frame import Frame
 from hiro.vision.ui_templates import tpl
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,12 @@ def tap_match(rt, m) -> None:
 
 def at_home(f) -> bool:
     """首页（底栏「ホーム」高亮，同 hiro.vision.classify.at_home）。"""
+    if f.img is not None and f.img.shape[1] > f.img.shape[0]:
+        # 游戏卡在横屏时，首页的竖版 UI 位于中央 9:16 区域，不能把整张宽画面拉伸去匹配。
+        h, w = f.img.shape[:2]
+        width = round(h * 9 / 16)
+        x = (w - width) // 2
+        f = Frame(f.img[:, x : x + width], 0.0)  # 只用这张裁剪图匹配模板，不作为点击帧
     return find(f, "Daily.ButtonHomeCurrent") is not None
 
 
@@ -70,9 +77,18 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
 
     def step(f):
         if at_home(f):
-            return f
+            from hiro.runtime.finish import restore_virtual_portrait
+
+            return restore_virtual_portrait(rt, f)
         if at_title_screen(f):
             return _TITLE
+        if f.img is not None and f.img.shape[1] > f.img.shape[0]:
+            from hiro.runtime import finish
+
+            if finish.is_settlement_frame(f):
+                finish.finish_produce_end(rt, go_home=True)
+                return rt.screen.shot()
+            return None  # 横屏不能使用返回竖屏坐标的导航模板
         if (m := home_button(f)) is not None:
             tap_match(rt, m)
             return None

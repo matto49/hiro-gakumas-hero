@@ -75,6 +75,11 @@ def is_photo_confirm(texts) -> bool:
     return any(contains(t, w) for t in texts for w in CONFIRM_WORDS)
 
 
+def is_photo_flow(texts) -> bool:
+    """照片页、保存确认或保存中；Android 上这些画面仍可能是横屏。"""
+    return is_photo_page(texts) or is_photo_confirm(texts) or is_saving(texts)
+
+
 def should_wait(texts, env: Mapping[str, str] | None = None, now: float | None = None) -> bool:
     """这一帧要不要停下等人：stop 模式、画面是选照片页、刚才没等过。"""
     now = time.monotonic() if now is None else now

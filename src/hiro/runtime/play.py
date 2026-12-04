@@ -41,8 +41,10 @@ QUICK_WAIT_TAP_POS = {"day_countdown": "safe"}  # 倒计时下面就是选行动
 
 
 def _produce_finished(frame) -> bool:
+    from hiro.runtime import finish
+
     texts = [t.text.strip() for t in frame.texts]
-    return any(m in t for t in texts for m in END_MARKERS) or "完了する" in texts
+    return finish.is_settlement_frame(frame) or any(m in t for t in texts for m in END_MARKERS) or "完了する" in texts
 
 
 RESULT_BUBBLE_WORDS = (
@@ -78,7 +80,7 @@ def _result_bubble(rt, frame) -> bool:
 
 def advance(rt, frame, hit) -> bool:
     """没有处理器的页面：先认非弹窗场景，再按旧主循环的规则安全连点。返回是否点了。"""
-    if hit.name == "unknown" and _produce_finished(frame):
+    if hit.name in ("unknown", "LIVE") and _produce_finished(frame):
         from hiro.runtime import finish
 
         logger.info("认到结算流程（回忆照片 / 突破证书）：交给结算收尾，点到开始确认页停")

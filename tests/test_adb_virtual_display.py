@@ -72,15 +72,16 @@ def test_screenshot_and_input_bind_to_overlay_and_auto_select_single_device(monk
     assert open_device("adb-virtual").virtual
 
 
-@pytest.mark.parametrize("current_setting", ["", "null"])
-def test_prepare_virtual_display_creates_overlay_and_starts_game(monkeypatch, current_setting):
+@pytest.mark.parametrize("current_setting", ["", "null", "720x1280/320"])
+def test_prepare_virtual_display_creates_or_reuses_overlay_and_starts_game(monkeypatch, current_setting):
     monkeypatch.setenv("HIRO_ANDROID_OVERLAY", "1080x1920/480")
-    created = False
+    created = current_setting not in ("", "null")
     started = False
+    rotation = "default"
     calls = []
 
     def run(argv, timeout):
-        nonlocal created, started
+        nonlocal created, started, rotation
         calls.append(argv)
         args = tuple(argv[3:])
         if args == ("get-state",):
@@ -96,9 +97,16 @@ def test_prepare_virtual_display_creates_overlay_and_starts_game(monkeypatch, cu
             return 0, (SURFACE if created else "").encode(), b""
         if args == ("shell", "dumpsys window displays"):
             return 0, (FOCUS if started else "").encode(), b""
+        if args == ("shell", "wm fixed-to-user-rotation -d 77 disabled"):
+            assert created
+            rotation = "disabled"
+            return 0, b"", b""
+        if args == ("shell", "wm fixed-to-user-rotation -d 77"):
+            return 0, rotation.encode(), b""
         if args == ("shell", f"cmd package resolve-activity --brief {PACKAGE}"):
             return 0, f"priority=0\n{PACKAGE}/.Game\n".encode(), b""
         if args == ("shell", f"am start -W --display 77 -n {PACKAGE}/.Game"):
+            assert rotation == "disabled"
             started = True
             return 0, b"Status: ok", b""
         if args == ("exec-out", "screencap", "-d", "990"):
@@ -109,4 +117,55 @@ def test_prepare_virtual_display_creates_overlay_and_starts_game(monkeypatch, cu
     d = AdbDevice("dev-1", adb="adb", virtual=True, run=run)
     d.prepare_virtual_display()
     assert d.display == OverlayDisplay("77", "990")
-    assert ["adb", "-s", "dev-1", "shell", "settings put global overlay_display_devices 1080x1920/480"] in calls
+    create = ["adb", "-s", "dev-1", "shell", "settings put global overlay_display_devices 1080x1920/480"]
+    assert (create in calls) == (current_setting in ("", "null"))
+    assert rotation == "disabled"
+
+
+def test_prepare_stops_when_overlay_rotation_does_not_change(monkeypatch):
+    d = AdbDevice("dev-1", adb="adb", virtual=True)
+    calls = []
+    monkeypatch.setattr(d, "_check_connection", lambda: None)
+    monkeypatch.setattr(d, "_discover_display", lambda: OverlayDisplay("77", "990"))
+
+    def shell(cmd):
+        calls.append(cmd)
+        return "720x1280/320" if cmd.startswith("settings get") else "default"
+
+    monkeypatch.setattr(d, "shell", shell)
+    with pytest.raises(DeviceUnavailable, match="跟随游戏旋转"):
+        d.prepare_virtual_display()
+    assert not any(cmd.startswith("am start") for cmd in calls)
+
+
+def test_overlay_taps_follow_portrait_landscape_and_portrait_frames():
+    calls = []
+    sizes = iter(((1080, 1920), (1920, 1080), (1080, 1920)))
+
+    def run(argv, timeout):
+        args = tuple(argv[3:])
+        calls.append(args)
+        if args == ("exec-out", "screencap", "-d", "990"):
+            return 0, raw_screencap(*next(sizes)), b""
+        return 0, b"", b""
+
+    d = AdbDevice("dev-1", adb="adb", virtual=True, run=run)
+    d.display = OverlayDisplay("77", "990")
+    for shape, xy, native in (
+        ((1280, 720, 3), (360, 640), (540, 960)),
+        ((720, 1280, 3), (640, 360), (960, 540)),
+        ((1280, 720, 3), (360, 640), (540, 960)),
+    ):
+        assert d.screenshot().shape == shape
+        d.tap(*xy)
+        assert calls[-1] == ("shell", f"input -d 77 tap {native[0]} {native[1]}")
+
+
+def test_completed_settlement_restarts_on_the_virtual_display(monkeypatch):
+    d = AdbDevice("dev-1", adb="adb", virtual=True)
+    d.display = OverlayDisplay("77", "990")
+    calls = []
+    monkeypatch.setattr(d, "shell", lambda cmd: calls.append(cmd))
+    monkeypatch.setattr(d, "prepare_virtual_display", lambda: calls.append("prepare virtual display"))
+    d.restart_after_settlement()
+    assert calls == [f"am force-stop {PACKAGE}", "prepare virtual display"]
