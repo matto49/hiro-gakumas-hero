@@ -569,7 +569,12 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			name, full = shortIdol(e.Name), e.Name
 		}
 		// 重放不了的记录（刷回忆的局等）不占名额、不写 seen：同一偶像 + 模式更早的普通局照样能出（CodeRabbit #198）
-		run := replay(j, name, mode)
+		rj := j
+		if j.Kind != "tower" { // 新开的培育按现在的「使用双倍券」选择开（旧记录没有这一项）
+			s.search.load(h)
+			rj.Params = s.search.withBoost(j.Params)
+		}
+		run := replay(rj, name, mode)
 		if run == nil {
 			continue
 		}

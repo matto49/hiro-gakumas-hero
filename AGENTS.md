@@ -177,7 +177,8 @@ HIRO_SUPPORT_SET=… HIRO_MEMORY_SET=… \
   python tools/play_game.py --main-only --idol <…> --main-attr <…> [--memory Vo,Da,Vi]
 
 # 底层单段命令（play_game 就是把这两段串起来）
-PYTHONPATH=src python -m hiro.run_hif new    --mode qualify|main --idol <…> --main-attr <…>
+PYTHONPATH=src python -m hiro.run_hif new    --mode qualify|main --idol <…> --main-attr <…> [--boost on|off]
+#   --boost：開始確認页「獲得量上昇アイテム」（双倍券）两项都勾 / 都不勾；不给就不动画面上的勾（助手开局页按「使用双倍券」总会带上）
 PYTHONPATH=src python -m hiro.run_hif resume --mode qualify|main   # 续跑进行中的培育
 ```
 

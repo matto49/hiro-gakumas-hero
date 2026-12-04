@@ -273,6 +273,8 @@ def _hif_argv(p: dict, d: Path) -> list[str]:
         argv += ["--idol", p["idol"]]
     if p.get("main_attr"):
         argv += ["--main-attr", p["main_attr"]]
+    if p.get("boost"):
+        argv += ["--boost", p["boost"]]
     if p.get("no_llm"):
         argv.append("--no-llm")
     return argv
@@ -401,6 +403,7 @@ def _produce_argv(module: str, default_level: str):
             ("main_attr", "--main-attr"),
             ("support_set", "--support-set"),
             ("memory_set", "--memory-set"),
+            ("boost", "--boost"),
         ):
             if p.get(key):
                 argv += [flag, str(p[key])]
