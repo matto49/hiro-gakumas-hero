@@ -74,14 +74,17 @@ def overlay_display(manager: str, compositor: str) -> OverlayDisplay:
     """按显示名把 dumpsys display 的逻辑显示 ID 与 SurfaceFlinger 的显示 ID 配对。"""
     names = set(re.findall(r'DisplayDeviceInfo\{"([^"]+)":\s*uniqueId="overlay:\d+"', manager))
     found: dict[str, str] = {}
-    for logical, desc in re.findall(
-        r"^\s+Display ([1-9]\d*):[^\n]*\n(?:\s+[^\n]*\n)*?\s+mPrimaryDisplayDevice=([^\r\n]+)",
-        manager,
-        re.M,
-    ):
-        name, suffix = re.subn(r"\(overlay:\d+\)$", "", desc.strip())
-        if suffix or name in names:
-            found[logical] = name
+    current_logical: str | None = None
+    for line in manager.splitlines():
+        if m := re.match(r"^\s+Display (\d+):", line):
+            current_logical = None if m.group(1) == "0" else m.group(1)
+        elif current_logical is not None and (m := re.match(r"^\s+mPrimaryDisplayDevice=(.+)$", line)):
+            name, suffix = re.subn(r"\(overlay:\d+\)$", "", m.group(1).strip())
+            if suffix or name in names:
+                found[current_logical] = name
+            current_logical = None
+        elif line and not line[0].isspace():
+            current_logical = None
     for name, logical in re.findall(
         r'DisplayInfo\{"([^"]+)",\s*displayId\s+([1-9]\d*),[^\n]*uniqueId\s+"overlay:\d+"',
         manager,
