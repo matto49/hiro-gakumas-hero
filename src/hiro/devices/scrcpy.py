@@ -478,14 +478,14 @@ class ScrcpyDevice:
         duration = duration if duration and duration > 0 else 0.3
         self._send_control(pack_touch(_ACTION_DOWN, a1, b1, w, h))
         try:
-            start = time.monotonic()
+            start = time.perf_counter()
             end = start + duration
-            while (now := time.monotonic()) < end:
+            while (now := time.perf_counter()) < end:
                 t = min(1.0, (now - start) / duration)
                 mx = round(a1 + (a2 - a1) * t)
                 my = round(b1 + (b2 - b1) * t)
                 self._send_control(pack_touch(_ACTION_MOVE, mx, my, w, h))
-                left = end - time.monotonic()
+                left = end - time.perf_counter()
                 if left > 0:
                     time.sleep(min(0.016, left))
             self._send_control(pack_touch(_ACTION_MOVE, a2, b2, w, h))
@@ -547,31 +547,36 @@ class ScrcpyDevice:
             self._frame_cond.notify_all()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="测试 scrcpy 虚拟屏连接、唤醒与截图耗时")
     ap.add_argument("--probe", action="store_true", help="连接、抓 5 帧测速并退出")
     ap.add_argument("--out", type=Path, default=None, help="可选：保存最后一张逻辑帧 PNG")
     ap.add_argument("--display", default=None, help="virtual / main / <display_id>")
     ap.add_argument("--codec", default=None, help="h265（缺省）/ h264")
-    args = ap.parse_args()
+    ap.add_argument("--wait", type=float, default=0.0, help="连接后等待秒数再采样与存图（虚拟屏首次启动游戏建议 8-15）")
+    args = ap.parse_args(argv)
     if not args.probe:
         ap.print_help()
         return 0
     dev = ScrcpyDevice(display=args.display, codec=args.codec)
-    t0 = time.monotonic()
+    t0 = time.perf_counter()
     try:
         dev.connect()
-        connect_ms = (time.monotonic() - t0) * 1000
+        connect_ms = (time.perf_counter() - t0) * 1000
+        if args.wait > 0:
+            time.sleep(args.wait)
         times = []
         img = None
         for _ in range(5):
-            ts = time.monotonic()
+            ts = time.perf_counter()
             img = dev.screenshot()
-            times.append((time.monotonic() - ts) * 1000)
+            times.append((time.perf_counter() - ts) * 1000)
         assert img is not None
+        avg_ms = sum(times) / len(times)
         print(
-            f"连接成功（{dev.serial}，模式 {dev.display_mode}，编码 {dev.codec}，启动 {connect_ms:.0f} ms）："
-            f"逻辑帧 {img.shape[1]}x{img.shape[0]}，5 次截图平均 {sum(times) / len(times):.2f} ms"
+            f"连接成功（{dev.serial}，模式 {dev.display_mode}，编码 {dev.codec}，启动 {connect_ms:.0f} ms，"
+            f"已解码 {dev._frame_seq} 帧）：逻辑帧 {img.shape[1]}x{img.shape[0]}，"
+            f"5 次截图 min/avg/max = {min(times):.2f}/{avg_ms:.2f}/{max(times):.2f} ms"
         )
         if args.out is not None:
             import cv2
@@ -579,6 +584,8 @@ def main() -> int:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(args.out), img)
             print(f"样本帧已保存：{args.out}")
+            if dev.virtual and args.wait <= 0:
+                print("提示：虚拟屏首次启动游戏时可加 --wait 10，待画面加载后再存样本帧")
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"scrcpy 测试失败：{exc}", file=sys.stderr)

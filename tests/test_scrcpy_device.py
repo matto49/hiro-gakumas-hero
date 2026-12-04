@@ -27,7 +27,6 @@ from hiro.devices.scrcpy import (
 )
 from tools.assets import scrcpy_server as scrcpy_asset
 
-import av
 import numpy as np
 import pytest
 
@@ -38,6 +37,7 @@ _PACKET_FLAG_KEY_FRAME = 1 << 61
 
 def _encode_frame(width: int, height: int, bgr_color: tuple[int, int, int], codec: str) -> bytes:
     """用真实 PyAV 编码器把纯色 BGR 帧编码为单帧 Annex-B H.265 或 H.264 数据。"""
+    av = pytest.importorskip("av")
     enc_name = "libx265" if codec == "h265" else "libx264"
     enc = av.CodecContext.create(enc_name, "w")
     enc.width = width
@@ -380,3 +380,43 @@ def test_scrcpy_asset_cached_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("缓存有效时不应发起下载")),
     )
     assert scrcpy_asset.ensure_server(tmp_path) == target
+
+
+@pytest.mark.synthetic
+def test_probe_wait_and_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    import hiro.devices.scrcpy as mod
+
+    slept: list[float] = []
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    class _StubDev:
+        def __init__(self, display=None, codec=None):
+            self.serial = "STUB01"
+            self.display_mode = display or "virtual"
+            self.codec = codec or "h265"
+            self.virtual = self.display_mode == "virtual"
+            self._frame_seq = 12
+
+        def connect(self):
+            pass
+
+        def screenshot(self):
+            return frame
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mod, "ScrcpyDevice", _StubDev)
+    monkeypatch.setattr(mod.time, "sleep", slept.append)
+
+    out_png = tmp_path / "probe.png"
+    assert mod.main(["--probe", "--wait", "2.5", "--out", str(out_png)]) == 0
+    assert slept == [2.5]
+    assert out_png.is_file()
+    out = capsys.readouterr().out
+    assert "min/avg/max" in out
+    assert "已解码 12 帧" in out
+    assert "--wait 10" not in out
+
+    assert mod.main(["--probe", "--out", str(out_png)]) == 0
+    assert "--wait 10" in capsys.readouterr().out

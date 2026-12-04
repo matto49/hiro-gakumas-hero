@@ -23,7 +23,7 @@ macOS / Linux（bash / zsh）：
 export HIRO_DEVICE=scrcpy
 # 多台设备时指定序列号或 ip:port
 # export HIRO_ADB='<serial>'
-python -m hiro.devices.scrcpy --probe --out cache/scrcpy-probe.png
+python -m hiro.devices.scrcpy --probe --wait 10 --out cache/scrcpy-probe.png
 ```
 
 Windows PowerShell：
@@ -32,7 +32,7 @@ Windows PowerShell：
 $env:HIRO_DEVICE = 'scrcpy'
 # 多台设备时指定序列号或 ip:port
 # $env:HIRO_ADB = '<serial>'
-python -m hiro.devices.scrcpy --probe --out cache/scrcpy-probe.png
+python -m hiro.devices.scrcpy --probe --wait 10 --out cache/scrcpy-probe.png
 ```
 
 若需要直接操作主屏（例如无头平板需要跑在主屏或对比画质），设 `HIRO_SCRCPY_DISPLAY=main`；也可指定已有显示 ID（数字）。若老旧设备不支持 H.265 硬编，可设 `HIRO_SCRCPY_CODEC=h264`。
