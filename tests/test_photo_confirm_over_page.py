@@ -39,10 +39,8 @@ def test_finish_taps_decide_when_confirm_covers_photo_page(monkeypatch):
 
 
 def test_landscape_photo_memory_and_result_finish_before_returning_to_portrait(monkeypatch):
-    photo = frame({}, [_t("メモリーにするフォトを選んでください", 520, 240, 760, 260),
-                       _t("次へ", 620, 640, 660, 664)])
-    confirm = frame({}, [_t("メモリーとして保存しますか", 400, 350, 880, 380),
-                         _t("決定", 840, 640, 880, 664)])
+    photo = frame({}, [_t("メモリーにするフォトを選んでください", 520, 240, 760, 260), _t("次へ", 620, 640, 660, 664)])
+    confirm = frame({}, [_t("メモリーとして保存しますか", 400, 350, 880, 380), _t("決定", 840, 640, 880, 664)])
     changing = frame({}, [_t("メモリーにするフォトを選んでください", 520, 240, 760, 260)])
     generate = frame({}, [_t("SELECTION MEMORY", 590, 95, 690, 115), _t("生成", 620, 540, 660, 560)])
     generated = frame({}, [_t("生成完了", 590, 160, 690, 180), _t("TAP", 620, 612, 660, 636)])
@@ -57,10 +55,13 @@ def test_landscape_photo_memory_and_result_finish_before_returning_to_portrait(m
     assert rt.raw_device.taps == [(640, 652), (860, 652), (640, 550), (640, 624), (640, 652)]
 
 
-@pytest.mark.parametrize("texts", [
-    [_t("メモリーにするフォトを選んでください", 520, 240, 760, 260)],
-    [_t("SELECTION MEMORY", 590, 95, 690, 115), _t("生成", 620, 540, 660, 560)],
-])
+@pytest.mark.parametrize(
+    "texts",
+    [
+        [_t("メモリーにするフォトを選んでください", 520, 240, 760, 260)],
+        [_t("SELECTION MEMORY", 590, 95, 690, 115), _t("生成", 620, 540, 660, 560)],
+    ],
+)
 def test_landscape_settlement_is_dispatched_to_finish_instead_of_live(monkeypatch, texts):
     from hiro.vision.classify import PageHit
 
