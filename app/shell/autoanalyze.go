@@ -98,17 +98,23 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 			}
 			a.clearPending(th)
 			cards := tidyCards(reply.Cards)
+			text, late := reply.Text, !retry && a.isAutoFixJob(id) // late：分析期间才到的回执，模型不知道卡要等玩家点（CodeRabbit #390）
+			manual := false
 			for _, c := range cards {
 				if c["type"] != "confirm" {
 					continue
 				}
 				// 12-04 用户：修复卡按对话权限档走（全自动就直接开始）。防循环：出错的这个任务本身就是自动开始的修复时，等玩家点
 				c["analysisFix"] = true
-				if retry || a.isAutoFixJob(id) { // 贴卡时再查一次：分析期间才到的回执也算（CodeRabbit #390）
+				if retry || late { // 贴卡时再查一次
 					c["manual"] = true
+					manual = true
 				}
 			}
-			m := a.addTo(th, "agent", reply.Text, cards)
+			if late && manual {
+				text = strings.TrimSpace(text) + "\n\n（出错的这个任务是上一次自动开始的修复，又没成功；为了不反复自动重试，这次的修复要你点确认。）"
+			}
+			m := a.addTo(th, "agent", text, cards)
 			m.Tools = tools
 			a.save(th)
 		}

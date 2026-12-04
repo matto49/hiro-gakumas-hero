@@ -651,4 +651,16 @@ func TestAutoFixMarkCheckedAgainWhenPostingCards(t *testing.T) {
 	if call.called("confirm p9") {
 		t.Fatalf("贴卡时已知是自动修复：卡要等玩家点：%v", call.calls)
 	}
+	if c := findConfirm(a, "p9"); c == nil || c["status"] != "waiting" {
+		t.Fatalf("修复卡应贴出并停在等确认：%+v", c)
+	}
+	found := false
+	for _, th := range a.Threads() {
+		if strings.Contains(texts(th), "这次的修复要你点确认") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("模型回复没提要确认时，补一句说明为什么要点确认")
+	}
 }
