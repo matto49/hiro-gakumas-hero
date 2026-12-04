@@ -152,6 +152,7 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
 
 _BUTTON_ARROWS = re.compile(r"^[→＞>›»➡︎]+")
 LANDSCAPE_END_BUTTONS = ("生成", "TAP", "次へ", "閉じる", "OK", "決定", "完了する")
+LANDSCAPE_ENTRY_BUTTONS = ("生成", "完了する", "次へ")
 
 
 def is_settlement_frame(f) -> bool:
@@ -161,13 +162,15 @@ def is_settlement_frame(f) -> bool:
         return True
     if f.img is None or f.img.shape[1] <= f.img.shape[0]:
         return False
-    if "SELECTIONMEMORY" in texts:
+    if "SELECTIONMEMORY" in texts or "生成完了" in texts:
         return True
     if nav.at_home(f):
         return True
     if any("開始確認" in s or "本戦へ" in s for s in texts) or rr.is_home_move_confirm(texts):
         return True
-    return any(_BUTTON_ARROWS.sub("", b.text.replace(" ", "").strip()) in LANDSCAPE_END_BUTTONS
+    if getattr(f, "has_dialog", False):
+        return False
+    return any(_BUTTON_ARROWS.sub("", b.text.replace(" ", "").strip()) in LANDSCAPE_ENTRY_BUTTONS
                and b.rect.center.y > f.img.shape[0] / 2 for b in f.texts)  # fmt: skip
 
 
@@ -300,7 +303,10 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         t["settled"] = True  # 往下都是结算画面的点法（结算按钮、奖励、空白）；上面 go_home 那几支只是导航
         if landscape_height is not None:
             # 这些按钮在 Android 横屏里重排；竖屏模板的固定区域和 y>700 都不适用。
-            if (hit := first(f, LANDSCAPE_END_BUTTONS, min_y=landscape_height / 2)) is not None:
+            if (
+                not getattr(f, "has_dialog", False)
+                and (hit := first(f, LANDSCAPE_END_BUTTONS, min_y=landscape_height / 2)) is not None
+            ):
                 rt.device.tap(*hit.rect.center)
             return None
         for name in ("InProduce.End.ButtonGenerate", "Produce.SaveMemoPic.ButtonConfirm", "Common.ButtonIconClose",

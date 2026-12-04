@@ -136,6 +136,16 @@ def test_home_task_banner_is_not_a_finished_produce(monkeypatch):
     assert not play._produce_finished(f)
 
 
+@pytest.mark.parametrize("word", ["OK", "閉じる", "決定", "次へ"])
+def test_landscape_generic_dialog_is_not_settlement(monkeypatch, word):
+    f = frame({}, [_t("通信エラー", 520, 220, 760, 260), _t(word, 600, 520, 680, 560)])
+    f.img = np.full((720, 1280, 3), 255, np.uint8)
+    f.has_dialog = True
+    monkeypatch.setattr(nav, "at_home", lambda current: False)
+    assert not finish.is_settlement_frame(f)
+    assert not play._produce_finished(f)
+
+
 def test_real_frame_confirm_wins():
     """实机帧（Windows DMM 11-30）：确认框认得出（SIMD 还会读到下层选照片页的标题，就是 N118 的成因；Vision 读不到那行）。"""
     from pathlib import Path

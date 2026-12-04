@@ -286,12 +286,12 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     dev.click(*NAME_PENCIL)
     for _ in range(WAIT_TRIES):
         dev.sleep(WAIT_GAP)
-        if dev.finish_text_input is not None:
-            dev.finish_text_input()
         img = dev.shoot()
         texts = _texts(img, dev.ocr)
         if _dialog_open(texts):
             break
+        if dev.finish_text_input is not None:
+            dev.finish_text_input()
     else:
         dev.snap(img, "rename-no-dialog")
         _close_rename_dialog(dev)  # 框其实开了、只是「決定」没读到：先关掉，别留在编成页上（CodeRabbit #213）
@@ -322,7 +322,14 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
         _close_rename_dialog(dev)
         return "改名框里没找到「決定」，编成名没改"
     dev.click(*_center(decide))
-    menu.wait_menu(lambda _: same_name(header_name(menu.last_texts), name), why="改名后等编成名更新")
+    try:
+        menu.wait_menu(lambda _: same_name(header_name(menu.last_texts), name), why="改名后等编成名更新")
+    except FormationWriteError:
+        img = dev.shoot()
+        got = header_name(_texts(img, dev.ocr))
+        if not same_name(got, name):
+            dev.snap(img, "rename-after")
+            return f"改完读到的编成名是「{got or '?'}」"
     logger.info("编成名改成「%s」", name)
     return "renamed"
 

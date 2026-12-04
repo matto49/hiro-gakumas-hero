@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -27,7 +28,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .base import PORTRAIT, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
+from .base import PORTRAIT, DeviceError, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
+
+logger = logging.getLogger(__name__)
 
 PACKAGE = "com.bandainamcoent.idolmaster_gakuen"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -222,12 +225,14 @@ class AdbDevice:
                     time.sleep(0.4)
         else:
             self.display = self._discover_display()
-        # Overlay displays default to a fixed portrait rotation on Xiaomi. LIVE then
-        # gets letterboxed into a short window, including the following photo page.
+        # 部分系统默认将叠加显示固定为竖屏，尝试解除锁定以允许 LIVE 横屏；不支持该命令的设备跳过即可
         logical = self._require_display().logical
-        self.shell(f"wm fixed-to-user-rotation -d {logical} disabled")
-        if self.shell(f"wm fixed-to-user-rotation -d {logical}").strip() != "disabled":
-            raise DeviceUnavailable("虚拟屏无法跟随游戏旋转，请检查辅助显示的旋转设置")
+        try:
+            self.shell(f"wm fixed-to-user-rotation -d {logical} disabled")
+            if self.shell(f"wm fixed-to-user-rotation -d {logical}").strip() != "disabled":
+                logger.warning("虚拟屏 %s 未确认解除固定旋转，将继续启动游戏", logical)
+        except DeviceError as exc:
+            logger.warning("无法调整虚拟屏 %s 旋转设置（%s），将继续启动游戏", logical, exc)
         if not self.alive():
             lines = [
                 ln.strip()
@@ -286,9 +291,11 @@ class AdbDevice:
         """提交当前显示上的安卓输入框，露出被输入法挡住的游戏按钮。"""
         target = self._require_display().logical if self.virtual else "0"
         state = self.shell("dumpsys input_method")
-        if re.search(r"\bmInputShown=true\b", state) and re.search(
-            rf"mCurClient=ClientState\{{[^\r\n]*\bmSelfReportedDisplayId={target}\b", state
-        ):
+        if not re.search(r"\bmInputShown=true\b", state):
+            return
+        has_display_field = "mSelfReportedDisplayId=" in state
+        matched = re.search(rf"mCurClient=ClientState\{{[^\r\n]*\bmSelfReportedDisplayId={target}\b", state)
+        if matched or (not self.virtual and not has_display_field):
             self._cmd("shell", f"{self._input} keyevent 66")  # KEYCODE_ENTER：完成原生编辑，不确认游戏改名
 
     # -- 截图 / 输入

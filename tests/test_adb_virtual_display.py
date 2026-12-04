@@ -122,20 +122,25 @@ def test_prepare_virtual_display_creates_or_reuses_overlay_and_starts_game(monke
     assert rotation == "disabled"
 
 
-def test_prepare_stops_when_overlay_rotation_does_not_change(monkeypatch):
+def test_prepare_warns_and_continues_when_overlay_rotation_unsupported(monkeypatch, caplog):
     d = AdbDevice("dev-1", adb="adb", virtual=True)
     calls = []
     monkeypatch.setattr(d, "_check_connection", lambda: None)
     monkeypatch.setattr(d, "_discover_display", lambda: OverlayDisplay("77", "990"))
+    monkeypatch.setattr(d, "alive", lambda: True)
+    monkeypatch.setattr(d, "screenshot", lambda: None)
 
     def shell(cmd):
         calls.append(cmd)
-        return "720x1280/320" if cmd.startswith("settings get") else "default"
+        if cmd.startswith("settings get"):
+            return "720x1280/320"
+        raise DeviceUnavailable("Unknown command: fixed-to-user-rotation")
 
     monkeypatch.setattr(d, "shell", shell)
-    with pytest.raises(DeviceUnavailable, match="跟随游戏旋转"):
+    with caplog.at_level("WARNING"):
         d.prepare_virtual_display()
-    assert not any(cmd.startswith("am start") for cmd in calls)
+    assert any("旋转设置" in r.message for r in caplog.records)
+    assert any(cmd.startswith("wm fixed-to-user-rotation -d 77 disabled") for cmd in calls)
 
 
 def test_overlay_taps_follow_portrait_landscape_and_portrait_frames():
