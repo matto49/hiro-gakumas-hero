@@ -1,0 +1,20 @@
+# 用 Android 真机的虚拟屏连接初星助手
+
+真机用 `HIRO_DEVICE=adb-virtual`。这个后端把游戏启动到 Android 开发者「模拟辅助显示设备」创建的画面，截图、点击、滑动和打字都发给该虚拟屏；无法确认虚拟屏时会停，不会点手机主屏。已有模拟器和普通 ADB 的入口不变。
+
+1. 手机上打开开发者选项和 USB 调试。用数据线连接电脑，解锁并允许 USB 调试。电脑需要 Android SDK Platform Tools 的 `adb`。
+2. 在初星助手的 Python 环境运行下面的命令。只有一台 USB 设备可省略 `HIRO_ADB`；多台时把序列号填进去，可从 `adb devices -l` 查到。
+3. 从同一个终端启动桌面助手或 CLI，确认「检测连接」显示 Android 虚拟屏。曾用其他设备模式启动过助手时，先退出没有任务在跑的旧窗口和服务（`hiro service stop`）。
+
+Windows PowerShell：
+
+```powershell
+$env:HIRO_DEVICE = 'adb-virtual'
+$env:HIRO_ADB = '<adb devices 查到的序列号>'
+python -m hiro.devices.prepare_android
+# 在这个终端启动桌面助手或运行现有的 hiro 命令。
+```
+
+准备命令只打开游戏，不开始培育。它会使用已有的单个叠加显示，或按助手的竖屏逻辑画布创建一个。屏幕形状由设备层检测，点击坐标从截图的逻辑坐标换算回该显示的像素。Android 的输入显示 ID 和 SurfaceFlinger 截图 ID 分别从系统读取，不要求它们相同。
+
+有些系统在锁屏或息屏时停止给虚拟屏出图，或不允许把游戏投到辅助显示；请保持手机解锁。有浮窗抢焦点时，先把焦点交还给虚拟屏中的游戏。测试时确认同一块虚拟屏可抓图并接收输入，再开启培育。停用时在手机开发者选项把「模拟辅助显示设备」设回关；助手不会自动关闭手机上的游戏。

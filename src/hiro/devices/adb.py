@@ -2,6 +2,7 @@
 
     HIRO_ADB       adb 地址 ip:port（缺省 127.0.0.1:5555；MuMu 12 一般是 127.0.0.1:16384），也可以是 USB 序列号
     HIRO_ADB_PATH  adb 可执行文件（缺省 PATH 里的 adb）
+    adb-virtual    使用 Android 开发者叠加显示；没有明确指定设备时只接受唯一一台已授权 USB 设备。
 
 - 截图：`adb exec-out screencap`（不压 PNG，原始 RGBA，比 `-p` 快），头 12 字节（宽、高、格式；安卓 12 起多 4 字节
   色彩空间），转成 BGR 再拉伸到逻辑分辨率。
@@ -19,10 +20,12 @@ import re
 import shutil
 import struct
 import subprocess
+import time
+from dataclasses import dataclass
 
 import numpy as np
 
-from .base import DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
+from .base import DeviceGone, DeviceUnavailable, LogicalScreen, PORTRAIT, settled_frame
 
 PACKAGE = "com.bandainamcoent.idolmaster_gakuen"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -48,13 +51,49 @@ def parse_screencap(data: bytes) -> np.ndarray:
     return np.ascontiguousarray(rgba[:, :, 2::-1])  # RGBA → BGR
 
 
+@dataclass(frozen=True)
+class OverlayDisplay:
+    logical: str  # Android input and ActivityManager
+    surface: str  # SurfaceFlinger screencap
+
+
+def overlay_display(manager: str, compositor: str) -> OverlayDisplay:
+    # Match the two IDs by the runtime display name, including localized OEM names.
+    names = set(re.findall(r'DisplayDeviceInfo\{"([^"]+)": uniqueId="overlay:\d+"', manager))
+    primary = re.findall(
+        r"^  Display ([1-9]\d*):[^\n]*\n(?:    [^\n]*\n)*?    mPrimaryDisplayDevice=([^\r\n]+)",
+        manager, re.M,
+    )
+    displays = []
+    for logical, description in primary:
+        name, suffix = re.subn(r"\(overlay:\d+\)$", "", description)
+        if suffix or name in names:
+            displays.append((logical, name))
+    if len(displays) == 1:
+        logical, name = displays[0]
+        surface = re.findall(
+            rf'^Display (\d+) \(Virtual display\): displayName="{re.escape(name)}"\s*$', compositor, re.M
+        )
+        if len(surface) == 1:
+            return OverlayDisplay(logical, surface[0])
+    raise DeviceUnavailable("需要一块可配对截图与输入的 Android 虚拟屏；不会改用手机主屏")
+
+
+def display_focus(text: str, logical: str) -> str | None:
+    # Some OEMs print the next display header on the previous display's last line.
+    m = re.search(rf"\bDisplay: mDisplayId={logical}\b(.*?)(?=\bDisplay: mDisplayId=|\Z)", text, re.S)
+    return focus_package(m[1]) if m else None
+
+
 class AdbDevice:
     """设备统一接口：安卓设备 / 模拟器（adb）。"""
 
     name = "adb"
 
-    def __init__(self, serial: str | None = None, *, adb: str | None = None, package: str = PACKAGE, run=None):
-        self.serial = serial or os.environ.get("HIRO_ADB") or DEFAULT_SERIAL
+    def __init__(self, serial: str | None = None, *, adb: str | None = None, package: str = PACKAGE, virtual: bool = False, run=None):
+        self.serial = serial or os.environ.get("HIRO_ADB") or ("" if virtual else DEFAULT_SERIAL)
+        self.virtual = virtual
+        self.display: OverlayDisplay | None = None
         self.adb = adb or os.environ.get("HIRO_ADB_PATH") or shutil.which("adb") or "adb"
         self.package = package
         self._run = run or self._subprocess  # 测试注入：run(argv, timeout) -> (returncode, stdout, stderr)
@@ -83,6 +122,8 @@ class AdbDevice:
 
     def _cmd(self, *args: str, timeout: float = 15.0) -> bytes:
         """跑一条 adb 命令；掉线时（地址是 ip:port）先 adb connect 一次再试。"""
+        if not self.serial:
+            raise DeviceUnavailable("尚未选择 Android 设备")
         argv = [self.adb, "-s", self.serial, *args]
         for attempt in (0, 1):
             code, out, err = self._run(argv, timeout)
@@ -99,7 +140,13 @@ class AdbDevice:
         raise DeviceGone(f"adb 设备 {self.serial} 重连后还是不行")
 
     # -- 连接
-    def connect(self) -> None:
+    def _check_connection(self) -> None:
+        if not self.serial:
+            code, out, _ = self._run([self.adb, "-d", "get-serialno"], 10)
+            serial = out.decode("utf-8", "replace").strip()
+            if code or not serial or serial == "unknown":
+                raise DeviceUnavailable("请连接并授权一台 USB 安卓设备；多台时用 HIRO_ADB 指定序列号")
+            self.serial = serial
         if self._networked():
             code, out, err = self._run([self.adb, "connect", self.serial], 10)
             text = ((out or b"") + (err or b"")).decode("utf-8", "replace").lower()
@@ -111,6 +158,53 @@ class AdbDevice:
             raise DeviceUnavailable(
                 f"adb 设备 {self.serial} 状态 {state or (err or b'').decode('utf-8', 'replace').strip()}"
             )
+
+
+    def _discover_display(self) -> OverlayDisplay:
+        return overlay_display(self.shell("dumpsys display"), self.shell("dumpsys SurfaceFlinger --display-id"))
+
+    def _require_display(self) -> OverlayDisplay:
+        if self.display is None:
+            raise DeviceUnavailable("尚未连接 Android 虚拟屏")
+        return self.display
+
+    def connect(self) -> None:
+        self._check_connection()
+        if self.virtual:
+            self.display = self._discover_display()
+            if not self.alive():
+                raise DeviceUnavailable("游戏未在 Android 虚拟屏前台；请解锁并先运行 hiro-android-display")
+        self.screenshot()
+
+    def prepare_virtual_display(self) -> None:
+        """Create the overlay only on explicit setup, never from a connection check."""
+        self._check_connection()
+        if self.shell("settings get global overlay_display_devices").strip() == "null":
+            w, h = PORTRAIT
+            self.shell(f"settings put global overlay_display_devices {w}x{h}/320")
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    self.display = self._discover_display()
+                    break
+                except DeviceUnavailable:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.4)
+        else:
+            self.display = self._discover_display()
+        self.screenshot()  # validate geometry before starting an activity
+        if not self.alive():
+            lines = self.shell(f"cmd package resolve-activity --brief {self.package}").strip().splitlines()
+            activity = lines[-1] if lines else ""
+            if not re.fullmatch(re.escape(self.package) + r"/[\w.$]+", activity):
+                raise DeviceUnavailable("找不到游戏的启动 Activity")
+            self.shell(f"am start -W --display {self.display.logical} -n {activity}", timeout=30)
+            deadline = time.monotonic() + 15
+            while not self.alive():
+                if time.monotonic() >= deadline:
+                    raise DeviceUnavailable("游戏没出现在虚拟屏；请解锁并检查当前游戏界面")
+                time.sleep(0.4)
         self.screenshot()
 
     def close(self) -> None:
@@ -123,24 +217,32 @@ class AdbDevice:
 
     def alive(self) -> bool:
         try:
+            if self.virtual:
+                logical = self._require_display().logical
+                return display_focus(self.shell("dumpsys window displays"), logical) == self.package
             return focus_package(self.shell("dumpsys window | grep mCurrentFocus")) == self.package
         except (DeviceGone, DeviceUnavailable):
             return False
+
+    @property
+    def _input(self) -> str:
+        return f"input -d {self._require_display().logical}" if self.virtual else "input"
 
     # -- 打字（可选方法，只给编成改名用）。adb 的 input text 只认 ASCII；空格写成 %s。没在模拟器上实机试过
     def type_text(self, text: str) -> None:
         if any(not (ch.isascii() and (ch.isalnum() or ch in " ._-")) for ch in text):
             raise ValueError(f"只能打英文、数字、空格和 . _ -：{text!r}")
-        self._cmd("shell", "input text " + text.replace(" ", "%s"))
+        self._cmd("shell", f"{self._input} text " + text.replace(" ", "%s"))
 
     def backspace(self, n: int = 1) -> None:
         if n > 0:
-            self._cmd("shell", "input keyevent " + " ".join(["67"] * n))  # KEYCODE_DEL
+            self._cmd("shell", f"{self._input} keyevent " + " ".join(["67"] * n))  # KEYCODE_DEL
 
     # -- 截图 / 输入
     def screenshot(self) -> np.ndarray:
         """截图 → 逻辑分辨率；进 LIVE 横竖屏切换时重截（base.settled_frame）。"""
-        return settled_frame(lambda: parse_screencap(self._cmd("exec-out", "screencap")), self.screen)
+        target = ("-d", self._require_display().surface) if self.virtual else ()
+        return settled_frame(lambda: parse_screencap(self._cmd("exec-out", "screencap", *target)), self.screen)
 
     def _native(self, x: float, y: float) -> tuple[int, int]:
         if self.screen.native is None:
@@ -149,19 +251,19 @@ class AdbDevice:
 
     def tap(self, x: int, y: int) -> None:
         nx, ny = self._native(x, y)
-        self._cmd("shell", f"input tap {nx} {ny}")
+        self._cmd("shell", f"{self._input} tap {nx} {ny}")
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
         a1, b1 = self._native(x1, y1)
         a2, b2 = self.screen.to_native(x2, y2)
         duration = duration if duration and duration > 0 else 0.3
         if hold <= 0:
-            self._cmd("shell", f"input swipe {a1} {b1} {a2} {b2} {max(1, round(duration * 1000))}")
+            self._cmd("shell", f"{self._input} swipe {a1} {b1} {a2} {b2} {max(1, round(duration * 1000))}")
             return
         steps = max(2, min(8, round(duration / 0.1)))
-        parts = [f"input motionevent DOWN {a1} {b1}"]
+        parts = [f"{self._input} motionevent DOWN {a1} {b1}"]
         for i in range(1, steps + 1):
             t = i / steps
-            parts.append(f"input motionevent MOVE {round(a1 + (a2 - a1) * t)} {round(b1 + (b2 - b1) * t)}")
-        parts += [f"sleep {hold:.2f}", f"input motionevent MOVE {a2} {b2}", f"input motionevent UP {a2} {b2}"]
+            parts.append(f"{self._input} motionevent MOVE {round(a1 + (a2 - a1) * t)} {round(b1 + (b2 - b1) * t)}")
+        parts += [f"sleep {hold:.2f}", f"{self._input} motionevent MOVE {a2} {b2}", f"{self._input} motionevent UP {a2} {b2}"]
         self._cmd("shell", "; ".join(parts), timeout=15.0 + duration + hold)

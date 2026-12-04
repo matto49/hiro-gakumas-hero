@@ -133,6 +133,8 @@
 
 > 安卓设备 / 其他模拟器（ADB）代码和离线测试已有，但尚未实机打过整局，详情见 [AGENTS.md](AGENTS.md)。
 
+真机辅助显示后端（试用）：见 [Android 虚拟屏设置](docs/android-virtual-display.md)。
+
 ## 评测
 
 ### 内置考试策略评测（[gakumas.wiki](https://gakumas.wiki/sets/hif)）
