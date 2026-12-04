@@ -41,9 +41,11 @@ QUICK_WAIT_TAP_POS = {"day_countdown": "safe"}  # 倒计时下面就是选行动
 
 
 def _produce_finished(frame) -> bool:
-    from hiro.runtime import finish
+    from hiro.runtime import finish, nav
 
     texts = [t.text.strip() for t in frame.texts]
+    if frame.img is not None and frame.img.shape[1] > frame.img.shape[0] and nav.at_home(frame):
+        return False  # 首页任务横幅也有 TAP，但不能据此把进行中的培育报成完成
     return finish.is_settlement_frame(frame) or any(m in t for t in texts for m in END_MARKERS) or "完了する" in texts
 
 

@@ -129,6 +129,13 @@ def test_wide_home_is_recognized_from_the_center_portrait_ui(monkeypatch):
     assert nav.at_home(f) and seen == [(720, 405, 3)]
 
 
+def test_home_task_banner_is_not_a_finished_produce(monkeypatch):
+    f = frame({}, [_t("TAP", 540, 450, 570, 474)])
+    f.img = np.full((720, 1280, 3), 255, np.uint8)
+    monkeypatch.setattr(nav, "at_home", lambda current: True)
+    assert not play._produce_finished(f)
+
+
 def test_real_frame_confirm_wins():
     """实机帧（Windows DMM 11-30）：确认框认得出（SIMD 还会读到下层选照片页的标题，就是 N118 的成因；Vision 读不到那行）。"""
     from pathlib import Path
