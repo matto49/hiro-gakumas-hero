@@ -163,57 +163,42 @@ def _list_batched(d) -> list[dict]:
     from hiro.vision.support_screens import LIST_BOTTOM, LIST_TOP, support_list_cards, support_list_meta
 
     grid_roi = (42, LIST_TOP, 636, LIST_BOTTOM - LIST_TOP)
-    frames = []
+    entries = []
 
-    def capture(page: int):
+    def capture():
         for _ in range(CONTROL_RETRIES + 1):
             img = d.screenshot()
             meta = support_list_meta(img)
-            if meta and meta["page"] == page:
+            if meta:
                 return img, meta
             time.sleep(0.4)
         return None, None
 
-    img, meta = capture(1)
+    img, meta = capture()
     if img is None or meta is None:
         print("停下：不在支援卡「選択」列表", flush=True)
         return []
-    pages = meta["pages"]
     with ScanQueue() as queue:
-        for page in range(1, pages + 1):
-            prev_img = None
-            repeats = 0
-            entries = []
-            for _ in range(LIST_MAX_SCREENS):
-                if img is None or meta is None or meta["page"] != page:
+        prev_img = None
+        repeats = 0
+        for _ in range(LIST_MAX_SCREENS):
+            if prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0:
+                repeats += 1
+                if repeats >= 2:
                     break
-                if prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0:
-                    repeats += 1
-                    if repeats >= 2:
-                        break
-                else:
-                    repeats = 0
-                    entries.append((meta, queue.submit(support_list_cards, img)))
-                    print(f"支援卡扫描：已采集第 {page} 页第 {len(entries)} 屏", flush=True)
-                prev_img = img
-                d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
-                time.sleep(LIST_SETTLE)
-                img = d.screenshot()
-                meta = support_list_meta(img)
-
-            frames.extend({**item, "cards": job.result()} for item, job in entries)
-            if meta is None:
-                img, meta = capture(page)
-            if meta is None:
-                if page < pages:
-                    print(f"停下：第 {page} 页扫完了，但读不到翻页按钮「次へ」", flush=True)
-                return frames
-            if page < pages:
-                d.tap(*meta["controls"]["next"])
-                time.sleep(2.0)
-                img, meta = capture(page + 1)
             else:
-                d.tap(*meta["controls"]["cancel"])
+                repeats = 0
+                entries.append((meta, queue.submit(support_list_cards, img)))
+                print(f"支援卡扫描：已采集第 {len(entries)} 屏", flush=True)
+            prev_img = img
+            d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
+            time.sleep(LIST_SETTLE)
+            img, meta = capture()
+            if img is None or meta is None:
+                break
+        frames = [{**item, "cards": job.result()} for item, job in entries]
+        if meta is not None and (meta.get("controls") or {}).get("cancel"):
+            d.tap(*meta["controls"]["cancel"])
     return frames
 
 
