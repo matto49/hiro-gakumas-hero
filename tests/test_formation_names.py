@@ -190,8 +190,12 @@ def test_adb_type_text():
     from hiro.devices.adb import AdbDevice
 
     cmds = []
-    d = AdbDevice.__new__(AdbDevice)
-    d._cmd = lambda *a, **k: cmds.append(a) or b""
+
+    def run(argv, timeout):
+        cmds.append(tuple(argv[3:]))
+        return 0, b"", b""
+
+    d = AdbDevice("serial", adb="adb", run=run)
     d.type_text("Hiro HIF Da")
     d.backspace(3)
     assert cmds == [("shell", "input text Hiro%sHIF%sDa"), ("shell", "input keyevent 67 67 67")]

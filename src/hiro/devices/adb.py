@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .base import DeviceGone, DeviceUnavailable, LogicalScreen, PORTRAIT, settled_frame
+from .base import PORTRAIT, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 
 PACKAGE = "com.bandainamcoent.idolmaster_gakuen"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -62,7 +62,8 @@ def overlay_display(manager: str, compositor: str) -> OverlayDisplay:
     names = set(re.findall(r'DisplayDeviceInfo\{"([^"]+)": uniqueId="overlay:\d+"', manager))
     primary = re.findall(
         r"^  Display ([1-9]\d*):[^\n]*\n(?:    [^\n]*\n)*?    mPrimaryDisplayDevice=([^\r\n]+)",
-        manager, re.M,
+        manager,
+        re.M,
     )
     displays = []
     for logical, description in primary:
@@ -90,7 +91,15 @@ class AdbDevice:
 
     name = "adb"
 
-    def __init__(self, serial: str | None = None, *, adb: str | None = None, package: str = PACKAGE, virtual: bool = False, run=None):
+    def __init__(
+        self,
+        serial: str | None = None,
+        *,
+        adb: str | None = None,
+        package: str = PACKAGE,
+        virtual: bool = False,
+        run=None,
+    ):
         self.serial = serial or os.environ.get("HIRO_ADB") or ("" if virtual else DEFAULT_SERIAL)
         self.virtual = virtual
         self.display: OverlayDisplay | None = None
@@ -158,7 +167,6 @@ class AdbDevice:
             raise DeviceUnavailable(
                 f"adb 设备 {self.serial} 状态 {state or (err or b'').decode('utf-8', 'replace').strip()}"
             )
-
 
     def _discover_display(self) -> OverlayDisplay:
         return overlay_display(self.shell("dumpsys display"), self.shell("dumpsys SurfaceFlinger --display-id"))
@@ -265,5 +273,9 @@ class AdbDevice:
         for i in range(1, steps + 1):
             t = i / steps
             parts.append(f"{self._input} motionevent MOVE {round(a1 + (a2 - a1) * t)} {round(b1 + (b2 - b1) * t)}")
-        parts += [f"sleep {hold:.2f}", f"{self._input} motionevent MOVE {a2} {b2}", f"{self._input} motionevent UP {a2} {b2}"]
+        parts += [
+            f"sleep {hold:.2f}",
+            f"{self._input} motionevent MOVE {a2} {b2}",
+            f"{self._input} motionevent UP {a2} {b2}",
+        ]
         self._cmd("shell", "; ".join(parts), timeout=15.0 + duration + hold)

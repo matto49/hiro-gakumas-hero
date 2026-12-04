@@ -1,17 +1,18 @@
-import pytest
-
 from hiro.devices import DeviceUnavailable, open_device
 from hiro.devices.adb import PACKAGE, AdbDevice, OverlayDisplay, overlay_display
+
+import pytest
 from test_devices import raw_screencap
 
-
 SURFACE = 'Display 990 (Virtual display): displayName="叠加视图 #1"'
-FOCUS = f"Display: mDisplayId=0 (organized)\n  mCurrentFocus=Window{{a u0 launcher/.Home}}\n" \
-        f"  mInputMethodWindow=null  Display: mDisplayId=77 (organized)\n  mCurrentFocus=Window{{b u0 {PACKAGE}/.Game}}"
+FOCUS = (
+    f"Display: mDisplayId=0 (organized)\n  mCurrentFocus=Window{{a u0 launcher/.Home}}\n"
+    f"  mInputMethodWindow=null  Display: mDisplayId=77 (organized)\n  mCurrentFocus=Window{{b u0 {PACKAGE}/.Game}}"
+)
 MANAGER = (
     '  DisplayDeviceInfo{"叠加视图 #1": uniqueId="overlay:1", 720 x 1280}\n'
-    '  Display 0:\n    mPrimaryDisplayDevice=内置屏幕\n'
-    '  Display 77:\n    mPrimaryDisplayDevice=叠加视图 #1\n'
+    "  Display 0:\n    mPrimaryDisplayDevice=内置屏幕\n"
+    "  Display 77:\n    mPrimaryDisplayDevice=叠加视图 #1\n"
 )
 
 
@@ -49,7 +50,7 @@ def test_screenshot_and_all_input_are_bound_to_the_selected_overlay(monkeypatch)
     assert not calls
     d.connect()
     d.tap(360, 640)
-    d.swipe(360, 800, 360, 500, hold=.2)
+    d.swipe(360, 800, 360, 500, hold=0.2)
     d.type_text("Hiro 4")
     d.backspace(1)
     assert d.serial == "usb-unique"
