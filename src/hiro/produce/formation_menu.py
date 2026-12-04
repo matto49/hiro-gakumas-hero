@@ -255,6 +255,9 @@ def rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
 def _close_rename_dialog(dev: Device) -> None:
     """改名框还开着就点キャンセル（只点キャンセル，不点決定），等回到编成页。
     认改名框只要标题「名変更」和「キャンセル」：「決定」没读到也要能关（CodeRabbit #213）。"""
+    if dev.finish_text_input is not None:
+        dev.finish_text_input()
+        dev.sleep(WAIT_GAP)
     texts = _texts(dev.shoot(), dev.ocr)
     if _find(texts, "名変更") is not None and (cancel := _find(texts, "キャンセル", y_min=1000)) is not None:
         dev.click(*_center(cancel))
@@ -283,6 +286,8 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     dev.click(*NAME_PENCIL)
     for _ in range(WAIT_TRIES):
         dev.sleep(WAIT_GAP)
+        if dev.finish_text_input is not None:
+            dev.finish_text_input()
         img = dev.shoot()
         texts = _texts(img, dev.ocr)
         if _dialog_open(texts):
@@ -298,6 +303,8 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     dev.backspace(NAME_MAX + 4)  # 原名点了会全选，保险起见删干净
     dev.sleep(0.3)
     dev.type_text(name)
+    if dev.finish_text_input is not None:
+        dev.finish_text_input()
     dev.sleep(0.8)
     img = dev.shoot()
     texts = _texts(img, dev.ocr)
@@ -315,13 +322,9 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
         _close_rename_dialog(dev)
         return "改名框里没找到「決定」，编成名没改"
     dev.click(*_center(decide))
-    img, _m = menu.wait_menu(why="改名后回到编成页")
-    got = header_name(_texts(img, dev.ocr))
-    if same_name(got, name):
-        logger.info("编成名改成「%s」", name)
-        return "renamed"
-    dev.snap(img, "rename-after")
-    return f"改完读到的编成名是「{got or '?'}」"
+    menu.wait_menu(lambda _: same_name(header_name(menu.last_texts), name), why="改名后等编成名更新")
+    logger.info("编成名改成「%s」", name)
+    return "renamed"
 
 
 # ---------------------------------------------------------------- 导航
@@ -877,4 +880,5 @@ def tool_device(d) -> Device:
 
     return WriterDevice(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
                         ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=sleep,
-                        type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
+                        type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None),
+                        finish_text_input=getattr(d, "finish_text_input", None))  # fmt: skip

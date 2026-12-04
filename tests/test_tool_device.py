@@ -93,6 +93,16 @@ def test_swipe_passes_through_with_hold(dev):
     assert fake.calls[-1] == ("swipe", (360, 900, 360, 450), {"duration": 0.8, "hold": 0.3})
 
 
+def test_formation_writer_can_finish_android_text_input(dev):
+    from hiro.produce.formation_menu import tool_device
+
+    d, fake, _, _ = dev
+    fake.finish_text_input = lambda: fake.calls.append(("finish_text_input",))
+    writer = tool_device(d)
+    writer.finish_text_input()
+    assert fake.calls[-1] == ("finish_text_input",)
+
+
 MIGRATED = [
     "tools/tap.py",
     "tools/check_settings.py",

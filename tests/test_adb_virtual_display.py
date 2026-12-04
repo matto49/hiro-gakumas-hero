@@ -169,3 +169,24 @@ def test_completed_settlement_restarts_on_the_virtual_display(monkeypatch):
     monkeypatch.setattr(d, "prepare_virtual_display", lambda: calls.append("prepare virtual display"))
     d.restart_after_settlement()
     assert calls == [f"am force-stop {PACKAGE}", "prepare virtual display"]
+
+
+@pytest.mark.parametrize(
+    "shown,client_display,expected", [(True, "77", True), (False, "77", False), (True, "0", False)]
+)
+def test_finish_text_input_targets_only_its_active_editor(shown, client_display, expected):
+    calls = []
+    state = (
+        f"mCurTokenDisplayId=0\nmInputShown={str(shown).lower()}\n"
+        f"mCurClient=ClientState{{abc mUid=10297 mPid=123 mSelfReportedDisplayId={client_display}}}\n"
+    )
+
+    def run(argv, timeout):
+        args = tuple(argv[3:])
+        calls.append(args)
+        return 0, state.encode() if args == ("shell", "dumpsys input_method") else b"", b""
+
+    d = AdbDevice("phone", adb="adb", virtual=True, run=run)
+    d.display = OverlayDisplay("77", "990")
+    d.finish_text_input()
+    assert (("shell", "input -d 77 keyevent 66") in calls) is expected

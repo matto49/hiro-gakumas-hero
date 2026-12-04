@@ -85,7 +85,8 @@ def main() -> int:
 
     dev = Device(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
                  ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=time.sleep,
-                 calib=calib, type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
+                 calib=calib, type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None),
+                 finish_text_input=getattr(d, "finish_text_input", None))  # fmt: skip
 
     def make_picker():  # 回忆列表慢滑 + 终点停住，不带惯性（同开局第 3 步、hiro.memory_scan）
         return Picker(

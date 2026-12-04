@@ -85,6 +85,55 @@ def test_rename_cancels_when_text_reads_wrong(game):
     assert "没保存" in why and g.name == "メモリー編成 9" and g.where == "menu"  # 点了キャンセル
 
 
+@pytest.mark.parametrize("receives_text", [True, False])
+def test_android_editor_is_completed_before_readback_and_cancel(game, receives_text):
+    g, dev = game
+    click, finished = dev.click, []
+
+    def with_keyboard(x, y):
+        click(x, y)
+        if g.where == "dialog" and ((x, y) == fm.NAME_PENCIL or abs(y - 972) < 5):
+            g.where = "keyboard"
+
+    def ocr(img):
+        boxes = _ocr(img)
+        return [b for b in boxes if b[0] not in ("キャンセル", "決定")] if img["where"] == "keyboard" else boxes
+
+    def done():
+        if g.where == "keyboard":
+            finished.append(g.buf)
+            g.where = "dialog"
+
+    dev = dataclasses.replace(
+        dev,
+        click=with_keyboard,
+        ocr=ocr,
+        finish_text_input=done,
+        type_text=dev.type_text if receives_text else lambda text: None,
+    )
+    result = fm.rename(dev, "Saki HIF Vi")
+    assert g.where == "menu" and len(finished) == 2
+    if receives_text:
+        assert result == "renamed" and g.name == "Saki HIF Vi"
+    else:
+        assert "没保存" in result and g.name == "メモリー編成 9"
+
+
+def test_rename_waits_for_the_saved_header_to_update(game):
+    g, dev = game
+    shoot, old_name, pending = dev.shoot, g.name, [2]
+
+    def delayed_header():
+        img = shoot()
+        if img["where"] == "menu" and g.name == "Saki HIF Da" and pending[0]:
+            img["name"] = old_name
+            pending[0] -= 1
+        return img
+
+    assert fm.rename(dataclasses.replace(dev, shoot=delayed_header), "Saki HIF Da") == "renamed"
+    assert pending[0] == 0 and g.name == "Saki HIF Da"
+
+
 def test_rename_ignores_pencil_icon_in_field(game):
     """11-29 DMM：输入框右端的铅笔图标被 OCR 读成「CI」，打进去的「Mao HIF Vo」读成「MaoHIFVo CI」，判成打错没保存。"""
     g, dev = game

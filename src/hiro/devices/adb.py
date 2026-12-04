@@ -282,6 +282,15 @@ class AdbDevice:
         if n > 0:
             self._cmd("shell", f"{self._input} keyevent " + " ".join(["67"] * n))  # KEYCODE_DEL
 
+    def finish_text_input(self) -> None:
+        """提交当前显示上的安卓输入框，露出被输入法挡住的游戏按钮。"""
+        target = self._require_display().logical if self.virtual else "0"
+        state = self.shell("dumpsys input_method")
+        if re.search(r"\bmInputShown=true\b", state) and re.search(
+            rf"mCurClient=ClientState\{{[^\r\n]*\bmSelfReportedDisplayId={target}\b", state
+        ):
+            self._cmd("shell", f"{self._input} keyevent 66")  # KEYCODE_ENTER：完成原生编辑，不确认游戏改名
+
     # -- 截图 / 输入
     def screenshot(self) -> np.ndarray:
         """截图 → 逻辑分辨率；进 LIVE 横竖屏切换时重截（base.settled_frame）。"""
