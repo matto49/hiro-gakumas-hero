@@ -104,7 +104,7 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 				}
 				// 12-04 用户：修复卡按对话权限档走（全自动就直接开始）。防循环：出错的这个任务本身就是自动开始的修复时，等玩家点
 				c["analysisFix"] = true
-				if retry {
+				if retry || a.isAutoFixJob(id) { // 贴卡时再查一次：分析期间才到的回执也算（CodeRabbit #390）
 					c["manual"] = true
 				}
 			}

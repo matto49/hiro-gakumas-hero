@@ -630,3 +630,25 @@ func TestPlayerClickedFixNotRecorded(t *testing.T) {
 		t.Fatalf("玩家点开的修复不记成自动修复：%v %v", call.calls, a.autoFixJobs)
 	}
 }
+
+// CodeRabbit #390：分析进行中才得知出错的任务是自动修复（开始的回执晚到）——贴卡时再查一次，卡照样等玩家点
+func TestAutoFixMarkCheckedAgainWhenPostingCards(t *testing.T) {
+	call := liveCall("running")
+	var a *App
+	pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
+	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		a.autoFixJobs = map[string]bool{"j7": true} // 分析期间回执到了
+		return Reply{Text: "重扫：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
+	}
+	var run *SyncRunner
+	a, run = newTestApp(newMem(), call, ask, nil)
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return true }
+	a.d.Permission = func() string { return PermAll }
+	a.NewThread()
+	ownJob(a, "j7")
+	failJob(a, call, run)
+	if call.called("confirm p9") {
+		t.Fatalf("贴卡时已知是自动修复：卡要等玩家点：%v", call.calls)
+	}
+}
