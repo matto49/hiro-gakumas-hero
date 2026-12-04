@@ -5,7 +5,20 @@
 **兼容性：需要设备支持用 `screencap -d` 从虚拟屏取图。**
 
 - 三星 SM-S9480（Android 16）：虚拟屏成功抓取 720×1280 的设置页；未验证培育。
-- 三星 Galaxy Tab S8+（SM-X808U，Android 14）：当前不兼容。能在虚拟屏打开游戏，但指定该虚拟屏取图时返回 0 字节。
+- 无物理屏的三星 Galaxy Tab S8+（SM-X808U，Android 14）：能在虚拟屏打开游戏，但指定该虚拟屏取图时返回 0 字节。
+
+## 无头设备优先使用主屏模式
+
+没有物理屏的设备，如果 Android 主显示仍能正常出图，建议改用普通 ADB 主屏模式：
+
+```powershell
+$env:HIRO_DEVICE = 'adb'
+$env:HIRO_ADB = '<adb devices 查到的序列号>'
+```
+
+切换前等当前任务结束，退出助手并运行 `hiro service stop` 停止旧后台服务。关闭先前为该设备创建的虚拟屏，把游戏留在 Android 主显示；从同一终端打开助手，再用「检测连接」确认能抓到主屏画面。主屏模式的截图和输入都用主显示，无须运行 `prepare_android`。虚拟屏模式取图失败时不会自行切到主屏。
+
+## 配置虚拟屏
 
 1. 手机上打开开发者选项和 USB 调试。用数据线连接电脑，解锁并允许 USB 调试。电脑需要 Android SDK Platform Tools 的 `adb`。
 2. 在初星助手的 Python 环境运行下面的命令。只有一台 USB 设备可省略 `HIRO_ADB`；多台时把序列号填进去，可从 `adb devices -l` 查到。
