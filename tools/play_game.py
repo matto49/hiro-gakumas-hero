@@ -205,10 +205,22 @@ def _probe_main(kind: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import os
+
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--probe"] and len(argv) == 2:
         return _probe_main(argv[1])
     code = 1
+    if (os.environ.get("HIRO_DEVICE") or "").strip().lower() == "scrcpy":
+        sys.path.insert(0, str(ROOT / "src"))
+        from hiro.devices.scrcpy_session import scrcpy_session
+
+        with scrcpy_session():
+            try:
+                code = _main(argv)
+                return code
+            finally:
+                close_game_at_exit(code)
     try:
         code = _main(argv)
         return code

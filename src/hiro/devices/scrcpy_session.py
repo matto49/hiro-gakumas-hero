@@ -1,0 +1,769 @@
+"""scrcpy 单会话复用管理：同进程 / 跨子进程共享同一个虚拟屏与已启动的应用。
+
+生命周期：
+1. 启动时：先由后台会话进程打开 scrcpy 虚拟屏（或附着主屏），再在虚拟屏内拉起游戏；
+2. 运行中：同一任务链（collect-all / prepare_start / play_game / 服务 Job）及同进程内多次 open_device()
+   复用同一个本地回环会话，中间步骤 close() 只断开客户端连接，不销毁虚拟屏；
+3. 结束时：先强停应用（am force-stop），再关闭 scrcpy-server 释放虚拟屏。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Mapping
+from contextlib import contextmanager
+from pathlib import Path
+
+from .base import DeviceError, DeviceGone, DeviceUnavailable
+
+logger = logging.getLogger(__name__)
+
+SESSION_ENV = "HIRO_SCRCPY_SESSION"
+SESSION_OWNER_ENV = "HIRO_SCRCPY_SESSION_OWNER"
+_FRAME_HDR = struct.Struct(">II")
+
+
+def is_scrcpy_device(env: Mapping[str, str] | None = None) -> bool:
+    src = os.environ if env is None else env
+    return (src.get("HIRO_DEVICE") or "").strip().lower() == "scrcpy"
+
+
+def session_dir() -> Path:
+    d = Path(tempfile.gettempdir()) / "hiro-scrcpy"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def session_key(*, serial: str, display_mode: str, new_display: str, codec: str, package: str) -> str:
+    raw = "|".join([serial.strip(), display_mode.strip().lower(), new_display.strip(), codec.strip().lower(), package])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def default_session_file(
+    *,
+    serial: str = "",
+    display_mode: str = "virtual",
+    new_display: str = "720x1280/320",
+    codec: str = "h265",
+    package: str = "com.bandainamcoent.idolmaster_gakuen",
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    src = os.environ if env is None else env
+    if explicit := (src.get(SESSION_ENV) or "").strip():
+        return Path(explicit)
+    key = session_key(
+        serial=serial or (src.get("HIRO_ADB") or ""),
+        display_mode=display_mode or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual"),
+        new_display=new_display or (src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320"),
+        codec=codec or (src.get("HIRO_SCRCPY_CODEC") or "h265"),
+        package=package,
+    )
+    return session_dir() / f"session-{key}.json"
+
+
+def _send_msg(sock: socket.socket, meta: dict, blob: bytes = b"") -> None:
+    head = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    sock.sendall(_FRAME_HDR.pack(len(head), len(blob)) + head + blob)
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("scrcpy 会话连接已断开")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _recv_msg(sock: socket.socket) -> tuple[dict, bytes]:
+    meta_len, blob_len = _FRAME_HDR.unpack(_recv_exact(sock, _FRAME_HDR.size))
+    meta = json.loads(_recv_exact(sock, meta_len).decode("utf-8"))
+    blob = _recv_exact(sock, blob_len) if blob_len else b""
+    return meta, blob
+
+
+def _read_session_info(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("port") or not data.get("token"):
+        return None
+    return data
+
+
+def _write_session_info(path: Path, info: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _pid_alive(pid: int | None) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        SYNCHRONIZE = 0x00100000
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _rpc_once(info: dict, req: dict, *, timeout: float = 5.0) -> dict:
+    sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        _send_msg(sock, {"op": "hello", "token": info["token"]})
+        hello, _ = _recv_msg(sock)
+        if not hello.get("ok"):
+            raise DeviceUnavailable(hello.get("error") or "scrcpy 会话鉴权失败")
+        _send_msg(sock, req)
+        resp, _ = _recv_msg(sock)
+        return resp
+    finally:
+        with contextlib.suppress(OSError):
+            sock.close()
+
+
+def ping_session(path: Path, *, timeout: float = 1.5) -> dict | None:
+    info = _read_session_info(path)
+    if info is None:
+        return None
+    try:
+        resp = _rpc_once(info, {"op": "ping"}, timeout=timeout)
+    except (OSError, EOFError, ValueError, DeviceError):
+        return None
+    if not resp.get("ok"):
+        return None
+    return {**info, **resp}
+
+
+def find_active_session(
+    *,
+    env: Mapping[str, str] | None = None,
+    serial: str = "",
+    display_mode: str = "",
+    codec: str = "",
+    package: str = "",
+) -> tuple[Path, dict] | None:
+    src = os.environ if env is None else env
+    candidates: list[Path] = []
+    if explicit := (src.get(SESSION_ENV) or "").strip():
+        candidates.append(Path(explicit))
+    default_path = default_session_file(
+        serial=serial,
+        display_mode=display_mode or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual"),
+        new_display=src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320",
+        codec=codec or (src.get("HIRO_SCRCPY_CODEC") or "h265"),
+        package=package or "com.bandainamcoent.idolmaster_gakuen",
+        env={k: v for k, v in src.items() if k != SESSION_ENV},
+    )
+    if default_path not in candidates:
+        candidates.append(default_path)
+    for p in sorted(session_dir().glob("session-*.json")):
+        if p not in candidates:
+            candidates.append(p)
+
+    want_serial = (serial or src.get("HIRO_ADB") or "").strip()
+    want_display = (display_mode or src.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower()
+    want_codec = (codec or src.get("HIRO_SCRCPY_CODEC") or "").strip().lower()
+    for p in candidates:
+        if not p.is_file():
+            continue
+        live = ping_session(p)
+        if live is None:
+            if not _pid_alive((_read_session_info(p) or {}).get("pid")):
+                with contextlib.suppress(OSError):
+                    p.unlink()
+            continue
+        if want_serial and live.get("serial") and live["serial"] != want_serial:
+            continue
+        if want_display and live.get("display_mode") and live["display_mode"] != want_display:
+            continue
+        if want_codec and live.get("codec") and live["codec"] != want_codec:
+            continue
+        if package and live.get("package") and live["package"] != package:
+            continue
+        return p, live
+    return None
+
+
+@contextmanager
+def _session_lock(path: Path):
+    from hiro.cli.lock import FileLock
+
+    lock_path = path.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(lock_path)
+    lock.acquire(blocking=True)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+class ScrcpySessionClient:
+    """连接到后台 ScrcpySessionHub 的客户端句柄。"""
+
+    def __init__(self, session_file: Path, info: dict):
+        self.session_file = session_file
+        self.info = info
+        self._lock = threading.Lock()
+        self._sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout=15.0)
+        self._sock.settimeout(30.0)
+        _send_msg(self._sock, {"op": "hello", "token": info["token"], "attach": True})
+        resp, _ = _recv_msg(self._sock)
+        if not resp.get("ok"):
+            self._sock.close()
+            raise DeviceUnavailable(resp.get("error") or "连接 scrcpy 会话失败")
+        self.serial: str = resp.get("serial") or info.get("serial") or ""
+        self.display_mode: str = resp.get("display_mode") or info.get("display_mode") or "virtual"
+        self.codec: str = resp.get("codec") or info.get("codec") or "h265"
+        self.frame_seq: int = 0
+
+    def _call(self, req: dict, *, timeout: float = 30.0) -> tuple[dict, bytes]:
+        with self._lock:
+            if self._sock is None:
+                raise DeviceUnavailable("scrcpy 会话客户端已关闭")
+            self._sock.settimeout(timeout)
+            try:
+                _send_msg(self._sock, req)
+                resp, blob = _recv_msg(self._sock)
+            except (OSError, EOFError, ValueError) as exc:
+                raise DeviceGone(f"scrcpy 会话通道断开：{exc}") from exc
+        if not resp.get("ok"):
+            err_kind = resp.get("error_type")
+            msg = resp.get("error") or "scrcpy 会话调用失败"
+            if err_kind == "gone":
+                raise DeviceGone(msg)
+            if err_kind == "value":
+                raise ValueError(msg)
+            raise DeviceUnavailable(msg)
+        return resp, blob
+
+    def shot(self) -> tuple[int, int, bytes]:
+        resp, blob = self._call({"op": "shot"})
+        self.frame_seq = int(resp.get("seq") or 0)
+        return int(resp["height"]), int(resp["width"]), blob
+
+    def tap(self, x: int, y: int) -> None:
+        self._call({"op": "tap", "x": int(x), "y": int(y)})
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
+        timeout = max(30.0, float(duration or 0.3) + float(hold or 0.0) + 15.0)
+        self._call(
+            {
+                "op": "swipe",
+                "x1": int(x1),
+                "y1": int(y1),
+                "x2": int(x2),
+                "y2": int(y2),
+                "duration": duration,
+                "hold": hold,
+            },
+            timeout=timeout,
+        )
+
+    def type_text(self, text: str) -> None:
+        self._call({"op": "type_text", "text": text})
+
+    def backspace(self, n: int = 1) -> None:
+        self._call({"op": "backspace", "n": int(n)})
+
+    def finish_text_input(self) -> None:
+        self._call({"op": "finish_text_input"})
+
+    def alive(self) -> bool:
+        try:
+            resp, _ = self._call({"op": "ping"}, timeout=3.0)
+            return bool(resp.get("alive"))
+        except DeviceError:
+            return False
+
+    def close(self) -> None:
+        with self._lock:
+            sock = self._sock
+            self._sock = None
+        if sock is None:
+            return
+        try:
+            sock.settimeout(15.0)
+            _send_msg(sock, {"op": "bye"})
+            _recv_msg(sock)
+        except (OSError, EOFError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                sock.close()
+
+
+def _hub_popen_kwargs() -> dict:
+    kw: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+    }
+    if sys.platform == "win32":
+        DETACHED_PROCESS = 0x00000008
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        CREATE_NO_WINDOW = 0x08000000
+        kw["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    return kw
+
+
+def _spawn_hub(
+    session_file: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    serial: str = "",
+    adb: str = "",
+    server_path: str | Path | None = None,
+    display: str = "",
+    new_display: str = "",
+    codec: str = "",
+    bitrate: int | None = None,
+    max_fps: int | None = None,
+    package: str = "",
+    wake: bool | None = None,
+    start_app: bool | None = None,
+    pin: bool = False,
+    owner_pid: int | None = None,
+    persistent: bool = False,
+    timeout: float = 25.0,
+) -> dict:
+    src = dict(os.environ if env is None else env)
+    if serial:
+        src["HIRO_ADB"] = serial
+    if adb:
+        src["HIRO_ADB_PATH"] = adb
+    if server_path is not None:
+        src["HIRO_SCRCPY_SERVER"] = str(server_path)
+    if display:
+        src["HIRO_SCRCPY_DISPLAY"] = display
+    if new_display:
+        src["HIRO_SCRCPY_NEW_DISPLAY"] = new_display
+    if codec:
+        src["HIRO_SCRCPY_CODEC"] = codec
+    if bitrate is not None:
+        src["HIRO_SCRCPY_BITRATE"] = str(bitrate)
+    if max_fps is not None:
+        src["HIRO_SCRCPY_FPS"] = str(max_fps)
+    if wake is not None:
+        src["HIRO_SCRCPY_WAKE"] = "1" if wake else "0"
+    if start_app is not None:
+        src["HIRO_SCRCPY_START_APP"] = "1" if start_app else "0"
+
+    repo_src = str(Path(__file__).resolve().parents[2])
+    old_pp = src.get("PYTHONPATH", "")
+    if repo_src not in old_pp.split(os.pathsep):
+        src["PYTHONPATH"] = repo_src + (os.pathsep + old_pp if old_pp else "")
+
+    with contextlib.suppress(OSError):
+        session_file.unlink()
+    cmd = [sys.executable, "-m", "hiro.devices.scrcpy", "--serve", "--session-file", str(session_file)]
+    if package:
+        cmd += ["--package", package]
+    if pin:
+        cmd.append("--pin")
+    if owner_pid:
+        cmd += ["--owner-pid", str(owner_pid)]
+    if persistent:
+        cmd.append("--persistent")
+
+    proc = subprocess.Popen(cmd, env=src, **_hub_popen_kwargs())
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if (live := ping_session(session_file, timeout=1.0)) is not None:
+            if proc.stdout is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdout.close()
+            return live
+        if proc.poll() is not None:
+            out = ""
+            if proc.stdout is not None:
+                out = proc.stdout.read().decode("utf-8", "replace").strip()
+            raise DeviceUnavailable(out or f"scrcpy 会话进程启动失败（退出码 {proc.returncode}）")
+        time.sleep(0.05)
+
+    with contextlib.suppress(Exception):
+        proc.terminate()
+    raise DeviceUnavailable(f"scrcpy 会话进程启动超时（{timeout:.0f}s）")
+
+
+def ensure_session(
+    *,
+    env: Mapping[str, str] | None = None,
+    session_file: Path | None = None,
+    serial: str = "",
+    adb: str = "",
+    server_path: str | Path | None = None,
+    display: str = "",
+    new_display: str = "",
+    codec: str = "",
+    bitrate: int | None = None,
+    max_fps: int | None = None,
+    package: str = "",
+    wake: bool | None = None,
+    start_app: bool | None = None,
+    pin: bool = False,
+    owner_pid: int | None = None,
+    persistent: bool = False,
+) -> tuple[Path, dict]:
+    src = os.environ if env is None else env
+    target = session_file or default_session_file(
+        serial=serial,
+        display_mode=display or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual"),
+        new_display=new_display or (src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320"),
+        codec=codec or (src.get("HIRO_SCRCPY_CODEC") or "h265"),
+        package=package or "com.bandainamcoent.idolmaster_gakuen",
+        env=src,
+    )
+    with _session_lock(target):
+        if found := find_active_session(env=src, serial=serial, display_mode=display, codec=codec, package=package):
+            path, info = found
+            if pin:
+                _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
+            return path, info
+        info = _spawn_hub(
+            target,
+            env=src,
+            serial=serial,
+            adb=adb,
+            server_path=server_path,
+            display=display,
+            new_display=new_display,
+            codec=codec,
+            bitrate=bitrate,
+            max_fps=max_fps,
+            package=package,
+            wake=wake,
+            start_app=start_app,
+            pin=pin,
+            owner_pid=owner_pid,
+            persistent=persistent,
+        )
+        return target, info
+
+
+def connect_client(**kwargs) -> ScrcpySessionClient:
+    path, info = ensure_session(**kwargs)
+    return ScrcpySessionClient(path, info)
+
+
+def close_session(
+    session_file: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    close_app: bool | None = None,
+    timeout: float = 15.0,
+) -> bool:
+    src = os.environ if env is None else env
+    target: Path | None = session_file
+    info: dict | None = None
+    if target is not None:
+        info = ping_session(target, timeout=1.5)
+    else:
+        found = find_active_session(env=src)
+        if found is not None:
+            target, info = found
+    if target is None:
+        return False
+    if info is None:
+        raw = _read_session_info(target)
+        with contextlib.suppress(OSError):
+            target.unlink()
+        return raw is not None
+    try:
+        resp = _rpc_once(info, {"op": "shutdown", "close_app": close_app}, timeout=timeout)
+        ok = bool(resp.get("ok"))
+    except (OSError, EOFError, ValueError, DeviceError) as exc:
+        logger.warning("关闭 scrcpy 会话失败：%s", exc)
+        ok = False
+    pid = info.get("pid")
+    if pid and int(pid) != os.getpid():
+        deadline = time.monotonic() + 3.0
+        while _pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if _pid_alive(pid):
+            with contextlib.suppress(OSError):
+                os.kill(int(pid), 9 if sys.platform != "win32" else 15)
+    with contextlib.suppress(OSError):
+        target.unlink()
+    return ok
+
+
+@contextmanager
+def scrcpy_session(env: dict[str, str] | None = None):
+    """在顶层任务期间固定单条 scrcpy 会话：启动时先开虚拟屏再拉起软件，结束时先关应用再关虚拟屏。"""
+    target_env = os.environ if env is None else env
+    if not is_scrcpy_device(target_env):
+        yield None
+        return
+    if (existing := (target_env.get(SESSION_ENV) or "").strip()) and ping_session(Path(existing)) is not None:
+        yield None
+        return
+    path, _info = ensure_session(env=target_env, pin=True, owner_pid=os.getpid())
+    had = SESSION_ENV in target_env
+    prev = target_env.get(SESSION_ENV)
+    had_owner = SESSION_OWNER_ENV in target_env
+    prev_owner = target_env.get(SESSION_OWNER_ENV)
+    target_env[SESSION_ENV] = str(path)
+    target_env[SESSION_OWNER_ENV] = str(os.getpid())
+    try:
+        yield path
+    finally:
+        if had:
+            assert prev is not None
+            target_env[SESSION_ENV] = prev
+        else:
+            target_env.pop(SESSION_ENV, None)
+        if had_owner:
+            assert prev_owner is not None
+            target_env[SESSION_OWNER_ENV] = prev_owner
+        else:
+            target_env.pop(SESSION_OWNER_ENV, None)
+        close_session(path, env=target_env, close_app=None)
+
+
+class ScrcpySessionHub:
+    """在单进程内持有唯一 ScrcpyDevice 并向本机多客户端提供低延迟复用服务。"""
+
+    def __init__(
+        self,
+        dev,
+        session_file: Path,
+        *,
+        pin: bool = False,
+        owner_pid: int | None = None,
+        persistent: bool = False,
+    ):
+        self.dev = dev
+        self.session_file = session_file
+        self.token = secrets.token_hex(16)
+        self._lock = threading.Lock()
+        self._clients = 0
+        self._pinned = pin
+        self._persistent = persistent
+        self._owner_pid = owner_pid
+        self._closing = False
+        self._done = threading.Event()
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self.port = self._srv.getsockname()[1]
+        self._srv.listen(16)
+        self._srv.settimeout(0.5)
+
+    def info(self) -> dict:
+        return {
+            "pid": os.getpid(),
+            "port": self.port,
+            "token": self.token,
+            "serial": self.dev.serial,
+            "display_mode": self.dev.display_mode,
+            "new_display": self.dev.new_display,
+            "codec": self.dev.codec,
+            "package": self.dev.package,
+            "adb": self.dev.adb,
+            "virtual": self.dev.virtual,
+        }
+
+    def start(self) -> None:
+        self.dev.connect()
+        _write_session_info(self.session_file, self.info())
+        threading.Thread(target=self._accept_loop, name="scrcpy-hub-accept", daemon=True).start()
+        if self._owner_pid:
+            threading.Thread(target=self._watch_owner, name="scrcpy-hub-owner", daemon=True).start()
+
+    def serve_forever(self) -> None:
+        self._done.wait()
+
+    def _watch_owner(self) -> None:
+        while not self._done.is_set():
+            time.sleep(1.0)
+            with self._lock:
+                pid = self._owner_pid
+                pinned = self._pinned and not self._persistent
+            if pinned and pid and not _pid_alive(pid):
+                self.shutdown(close_app=self.dev.virtual)
+                return
+
+    def _accept_loop(self) -> None:
+        while not self._done.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        counted = False
+        try:
+            conn.settimeout(5.0)
+            hello, _ = _recv_msg(conn)
+            if hello.get("op") != "hello" or not hmac.compare_digest(str(hello.get("token") or ""), self.token):
+                _send_msg(conn, {"ok": False, "error": "鉴权失败"})
+                return
+            if hello.get("attach"):
+                with self._lock:
+                    self._clients += 1
+                counted = True
+            conn.settimeout(None)
+            _send_msg(
+                conn,
+                {
+                    "ok": True,
+                    "serial": self.dev.serial,
+                    "display_mode": self.dev.display_mode,
+                    "codec": self.dev.codec,
+                    "virtual": self.dev.virtual,
+                },
+            )
+            while not self._done.is_set():
+                req, _ = _recv_msg(conn)
+                op = req.get("op")
+                if op == "ping":
+                    _send_msg(
+                        conn,
+                        {
+                            "ok": True,
+                            "alive": self.dev.alive(),
+                            "serial": self.dev.serial,
+                            "display_mode": self.dev.display_mode,
+                            "codec": self.dev.codec,
+                            "virtual": self.dev.virtual,
+                        },
+                    )
+                    continue
+                if op == "pin":
+                    with self._lock:
+                        self._pinned = True
+                        if req.get("owner_pid"):
+                            self._owner_pid = int(req["owner_pid"])
+                        if req.get("persistent"):
+                            self._persistent = True
+                    _send_msg(conn, {"ok": True})
+                    continue
+                if op == "shutdown":
+                    raw_close = req.get("close_app")
+                    self.shutdown(close_app=self.dev.virtual if raw_close is None else bool(raw_close))
+                    _send_msg(conn, {"ok": True})
+                    return
+                if op == "bye":
+                    should_close = False
+                    with self._lock:
+                        if counted:
+                            self._clients = max(0, self._clients - 1)
+                            counted = False
+                        should_close = self._clients == 0 and not self._pinned
+                    if should_close:
+                        self.shutdown(close_app=self.dev.virtual)
+                    _send_msg(conn, {"ok": True})
+                    return
+
+                try:
+                    if op == "shot":
+                        img = self.dev.screenshot()
+                        h, w = int(img.shape[0]), int(img.shape[1])
+                        _send_msg(
+                            conn,
+                            {"ok": True, "height": h, "width": w, "seq": getattr(self.dev, "_frame_seq", 0)},
+                            img.tobytes(),
+                        )
+                    elif op == "tap":
+                        self.dev.tap(int(req["x"]), int(req["y"]))
+                        _send_msg(conn, {"ok": True})
+                    elif op == "swipe":
+                        self.dev.swipe(
+                            int(req["x1"]),
+                            int(req["y1"]),
+                            int(req["x2"]),
+                            int(req["y2"]),
+                            duration=float(req.get("duration", 0.3)),
+                            hold=float(req.get("hold", 0.0)),
+                        )
+                        _send_msg(conn, {"ok": True})
+                    elif op == "type_text":
+                        self.dev.type_text(str(req["text"]))
+                        _send_msg(conn, {"ok": True})
+                    elif op == "backspace":
+                        self.dev.backspace(int(req.get("n", 1)))
+                        _send_msg(conn, {"ok": True})
+                    elif op == "finish_text_input":
+                        self.dev.finish_text_input()
+                        _send_msg(conn, {"ok": True})
+                    else:
+                        _send_msg(conn, {"ok": False, "error": f"未知操作：{op}"})
+                except DeviceGone as exc:
+                    _send_msg(conn, {"ok": False, "error_type": "gone", "error": str(exc)})
+                except ValueError as exc:
+                    _send_msg(conn, {"ok": False, "error_type": "value", "error": str(exc)})
+                except DeviceError as exc:
+                    _send_msg(conn, {"ok": False, "error_type": "unavailable", "error": str(exc)})
+        except (OSError, EOFError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
+            if counted:
+                should_close = False
+                with self._lock:
+                    self._clients = max(0, self._clients - 1)
+                    should_close = self._clients == 0 and not self._pinned
+                if should_close:
+                    self.shutdown(close_app=self.dev.virtual)
+
+    def shutdown(self, *, close_app: bool = True) -> None:
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+        try:
+            # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发
+            if close_app:
+                with contextlib.suppress(Exception):
+                    self.dev.close_app()
+        finally:
+            with contextlib.suppress(Exception):
+                self.dev.close()
+            with contextlib.suppress(OSError):
+                self._srv.close()
+            with contextlib.suppress(OSError):
+                self.session_file.unlink()
+            self._done.set()

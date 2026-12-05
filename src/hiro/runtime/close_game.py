@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -97,8 +98,15 @@ def commands(
         logger.warning("找不到 MuMuManager.exe（可设 HIRO_MUMU_MANAGER）：只用 adb 关游戏，模拟器不关")
         return [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]
     if kind == "scrcpy":
-        logger.warning("scrcpy 后端暂不支持自动关闭游戏，请手动关闭")
-        return []
+        from hiro.devices.scrcpy_session import find_active_session
+
+        found = find_active_session(env=env)
+        serial = env.get("HIRO_ADB") or (found[1].get("serial") if found else "") or "127.0.0.1:5555"
+        # 先关闭应用，再关闭 scrcpy 虚拟屏（没有运行中的会话时第二条会安全跳过）
+        return [
+            [adb, "-s", serial, "shell", "am", "force-stop", PACKAGE],
+            [sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"],
+        ]
     if kind in ("adb", "leidian"):
         serial = env.get("HIRO_ADB") or "127.0.0.1:5555"
         cmds = [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]

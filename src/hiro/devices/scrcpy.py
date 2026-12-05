@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .base import PORTRAIT, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
+from .base import PORTRAIT, DeviceError, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +187,7 @@ class ScrcpyDevice:
         start_app: bool | None = None,
         run=None,
         popen=None,
+        _direct: bool = False,
     ):
         env = os.environ
         self.serial = (serial or env.get("HIRO_ADB") or "").strip()
@@ -203,8 +204,10 @@ class ScrcpyDevice:
         self.auto_start_app = (env.get("HIRO_SCRCPY_START_APP", "1").strip() != "0") if start_app is None else start_app
         self._run = run or self._subprocess
         self._popen = popen or subprocess.Popen
+        self._direct = _direct or (run is not None) or (popen is not None)
         self.screen = LogicalScreen()
 
+        self._client = None
         self._proc: subprocess.Popen | None = None
         self._local_port: int | None = None
         self._video_sock: socket.socket | None = None
@@ -215,6 +218,7 @@ class ScrcpyDevice:
         self._frame_seq = 0
         self._video_size: tuple[int, int] | None = None
         self._stream_error: BaseException | None = None
+        self._session_ready = threading.Event()
         self._stop = threading.Event()
         self._reader_thread: threading.Thread | None = None
 
@@ -311,8 +315,49 @@ class ScrcpyDevice:
         with contextlib.suppress(DeviceUnavailable, DeviceGone):
             self._adb("shell", "input", "keyevent", str(_KEYCODE_WAKEUP), timeout=8.0)
 
+    def _app_running(self) -> bool:
+        if not self.serial or not self.package:
+            return False
+        try:
+            code, out, _ = self._run([self.adb, "-s", self.serial, "shell", "pidof", self.package], 5.0)
+        except DeviceError:
+            return False
+        return code == 0 and bool((out or b"").strip())
+
+    def close_app(self) -> None:
+        """关闭目标应用（am force-stop），通常在关闭虚拟屏前调用。"""
+        if self.serial and self.package:
+            with contextlib.suppress(DeviceUnavailable, DeviceGone):
+                self._adb("shell", "am", "force-stop", self.package, timeout=10.0)
+
     def connect(self) -> None:
-        if self._video_sock is not None:
+        if self._client is not None or self._video_sock is not None:
+            return
+        if not self._direct:
+            from .scrcpy_session import connect_client
+
+            client = connect_client(
+                serial=self.serial,
+                adb=self.adb,
+                server_path=self._server_path_arg,
+                display=self.display_mode,
+                new_display=self.new_display,
+                codec=self.codec,
+                bitrate=self.bitrate,
+                max_fps=self.max_fps,
+                package=self.package,
+                wake=self.wake,
+                start_app=self.auto_start_app,
+            )
+            self._client = client
+            self.serial = client.serial
+            self.display_mode = client.display_mode
+            self.codec = client.codec
+            try:
+                self.screenshot()
+            except Exception:
+                self.close()
+                raise
             return
         codec = _normalize_codec(self.codec)
         self.codec = codec
@@ -338,14 +383,19 @@ class ScrcpyDevice:
             self._video_sock, self._control_sock = self._open_sockets(self._local_port)
             if self.wake:
                 self._send_control(pack_display_power(True))
-            if self.virtual and self.auto_start_app and self.package:
-                self._send_control(pack_start_app(self.package))
             self._stop.clear()
+            self._session_ready.clear()
             self._stream_error = None
             self._reader_thread = threading.Thread(
                 target=self._video_loop, args=(av, decoder), name="scrcpy-video", daemon=True
             )
             self._reader_thread.start()
+            # 先确认虚拟屏流已建立，再确保无旧屏残留进程后拉起游戏进入该虚拟屏
+            self._session_ready.wait(timeout=5.0)
+            if self.virtual and self.auto_start_app and self.package:
+                if self._app_running():
+                    self.close_app()
+                self._send_control(pack_start_app(self.package))
             self._wait_first_frame(timeout=15.0)
             self.screenshot()
         except Exception:
@@ -401,9 +451,11 @@ class ScrcpyDevice:
                     _flags, width, height = struct.unpack(">III", header)
                     with self._frame_cond:
                         self._video_size = (width, height)
+                    self._session_ready.set()
                     decoder = _create_decoder(av, pyav_codec)
                     pending_config = b""
                     continue
+                self._session_ready.set()
                 payload = _recv_exact(sock, size)
                 if pts_and_flags & _PACKET_FLAG_CONFIG:
                     pending_config += payload
@@ -420,6 +472,7 @@ class ScrcpyDevice:
                     self._frame_seq += 1
                     self._frame_cond.notify_all()
         except BaseException as exc:  # noqa: BLE001
+            self._session_ready.set()
             if not self._stop.is_set():
                 with self._frame_cond:
                     self._stream_error = exc
@@ -447,6 +500,10 @@ class ScrcpyDevice:
             raise DeviceGone(f"scrcpy 控制通道断开：{exc}") from exc
 
     def _grab_raw(self) -> np.ndarray:
+        if self._client is not None:
+            h, w, blob = self._client.shot()
+            self._frame_seq = self._client.frame_seq
+            return np.frombuffer(blob, np.uint8).reshape(h, w, 3).copy()
         with self._frame_cond:
             if self._stream_error is not None:
                 raise DeviceGone(f"scrcpy 视频流已断开：{self._stream_error}") from self._stream_error
@@ -467,12 +524,18 @@ class ScrcpyDevice:
         return nx, ny, size[0], size[1]
 
     def tap(self, x: int, y: int) -> None:
+        if self._client is not None:
+            self._client.tap(x, y)
+            return
         nx, ny, w, h = self._target_coords(x, y)
         self._send_control(pack_touch(_ACTION_DOWN, nx, ny, w, h))
         time.sleep(0.02)
         self._send_control(pack_touch(_ACTION_UP, nx, ny, w, h))
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
+        if self._client is not None:
+            self._client.swipe(x1, y1, x2, y2, duration=duration, hold=hold)
+            return
         a1, b1, w, h = self._target_coords(x1, y1)
         a2, b2 = self.screen.to_native(x2, y2)
         duration = duration if duration and duration > 0 else 0.3
@@ -495,26 +558,42 @@ class ScrcpyDevice:
             self._send_control(pack_touch(_ACTION_UP, a2, b2, w, h))
 
     def type_text(self, text: str) -> None:
+        if self._client is not None:
+            self._client.type_text(text)
+            return
         if any(not (ch.isascii() and (ch.isalnum() or ch in " ._-")) for ch in text):
             raise ValueError(f"只能打英文、数字、空格和 . _ -：{text!r}")
         self._send_control(pack_text(text))
 
     def backspace(self, n: int = 1) -> None:
+        if self._client is not None:
+            self._client.backspace(n)
+            return
         for _ in range(max(0, n)):
             self._send_control(pack_keycode(_ACTION_DOWN, _KEYCODE_DEL))
             self._send_control(pack_keycode(_ACTION_UP, _KEYCODE_DEL))
 
     def finish_text_input(self) -> None:
+        if self._client is not None:
+            self._client.finish_text_input()
+            return
         self._send_control(pack_keycode(_ACTION_DOWN, _KEYCODE_ENTER))
         self._send_control(pack_keycode(_ACTION_UP, _KEYCODE_ENTER))
 
     def alive(self) -> bool:
+        if self._client is not None:
+            return self._client.alive()
         if self._stream_error is not None or self._video_sock is None:
             return False
         return self._proc is None or self._proc.poll() is None
 
     def close(self) -> None:
+        if self._client is not None:
+            client, self._client = self._client, None
+            client.close()
+            return
         self._stop.set()
+        self._session_ready.set()
         for sock_attr in ("_control_sock", "_video_sock"):
             sock = getattr(self, sock_attr)
             if sock is not None:
@@ -548,13 +627,70 @@ class ScrcpyDevice:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="测试 scrcpy 虚拟屏连接、唤醒与截图耗时")
+    ap = argparse.ArgumentParser(description="测试 scrcpy 虚拟屏连接、唤醒、单会话复用与截图耗时")
     ap.add_argument("--probe", action="store_true", help="连接、抓 5 帧测速并退出")
     ap.add_argument("--out", type=Path, default=None, help="可选：保存最后一张逻辑帧 PNG")
     ap.add_argument("--display", default=None, help="virtual / main / <display_id>")
     ap.add_argument("--codec", default=None, help="h265（缺省）/ h264")
     ap.add_argument("--wait", type=float, default=0.0, help="连接后等待秒数再采样与存图（虚拟屏首次启动游戏建议 8-15）")
+    ap.add_argument("--session", choices=("start", "stop", "status"), default=None, help="显式管理持久化 scrcpy 单会话")
+    ap.add_argument("--close-session", action="store_true", help="关闭当前活跃的 scrcpy 会话（默认先关应用再关虚拟屏）")
+    ap.add_argument("--no-close-app", action="store_true", help="与 --close-session 配合：跳过关应用，仅关闭虚拟屏")
+    ap.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--session-file", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--package", default=PACKAGE, help=argparse.SUPPRESS)
+    ap.add_argument("--pin", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--owner-pid", type=int, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--persistent", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+
+    if args.serve:
+        from .scrcpy_session import ScrcpySessionHub, default_session_file
+
+        dev = ScrcpyDevice(display=args.display, codec=args.codec, package=args.package, _direct=True)
+        sf = args.session_file or default_session_file(
+            display_mode=dev.display_mode, new_display=dev.new_display, codec=dev.codec, package=dev.package
+        )
+        hub = ScrcpySessionHub(dev, sf, pin=args.pin, owner_pid=args.owner_pid, persistent=args.persistent)
+        try:
+            hub.start()
+            hub.serve_forever()
+        except Exception as exc:  # noqa: BLE001
+            print(f"scrcpy 会话启动失败：{exc}", file=sys.stderr)
+            hub.shutdown(close_app=False)
+            return 1
+        return 0
+
+    if args.close_session or args.session == "stop":
+        from .scrcpy_session import close_session
+
+        closed = close_session(close_app=not args.no_close_app)
+        if args.session == "stop":
+            print("scrcpy 会话已关闭（已先关闭应用并释放虚拟屏）" if closed else "当前没有运行中的 scrcpy 会话")
+        return 0
+
+    if args.session == "start":
+        from .scrcpy_session import ensure_session
+
+        sf, info = ensure_session(display=args.display or "", codec=args.codec or "", pin=True, persistent=True)
+        print(
+            f"scrcpy 会话已启动：{info.get('serial')}（模式 {info.get('display_mode')}，编码 {info.get('codec')}，文件 {sf}）"
+        )
+        return 0
+
+    if args.session == "status":
+        from .scrcpy_session import find_active_session
+
+        found = find_active_session(display_mode=args.display or "", codec=args.codec or "")
+        if found is None:
+            print("scrcpy 会话：未运行")
+            return 1
+        sf, info = found
+        print(
+            f"scrcpy 会话运行中：{info.get('serial')}（模式 {info.get('display_mode')}，编码 {info.get('codec')}，文件 {sf}）"
+        )
+        return 0
+
     if not args.probe:
         ap.print_help()
         return 0

@@ -420,3 +420,115 @@ def test_probe_wait_and_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
 
     assert mod.main(["--probe", "--out", str(out_png)]) == 0
     assert "--wait 10" in capsys.readouterr().out
+
+
+def _make_hub_rig(tmp_path: Path, *, pin: bool = False):
+    from hiro.devices.scrcpy_session import ScrcpySessionHub
+
+    srv_file = tmp_path / "scrcpy-server-v5.0.1"
+    srv_file.write_bytes(b"fake-server")
+    cfg, vcl = _split_annexb_config(_encode_frame(720, 1280, (40, 160, 80), "h265"), "h265")
+    fake = _FakeScrcpyServer(CODEC_H265, 720, 1280, cfg, vcl)
+    events: list[str] = []
+
+    def fake_run(argv: list[str], timeout: float):
+        if "get-state" in argv:
+            return 0, b"device\n", b""
+        if "forward" in argv and "--remove" in argv:
+            events.append("forward_remove")
+            return 0, b"", b""
+        if "forward" in argv:
+            return 0, f"{fake.port}\n".encode(), b""
+        if "force-stop" in argv:
+            events.append("force_stop")
+            return 0, b"", b""
+        return 0, b"", b""
+
+    def fake_popen(cmd: list[str], **_kwargs):
+        proc = _FakeProc(cmd)
+        orig_term = proc.terminate
+
+        def tracked_term():
+            events.append("server_terminate")
+            orig_term()
+
+        proc.terminate = tracked_term  # type: ignore[method-assign]
+        return proc
+
+    dev = ScrcpyDevice(
+        serial="R52W300HUB", adb="adb", server_path=srv_file, run=fake_run, popen=fake_popen, _direct=True
+    )
+    session_file = tmp_path / "session.json"
+    hub = ScrcpySessionHub(dev, session_file, pin=pin)
+    hub.start()
+    return hub, session_file, fake, events
+
+
+def test_scrcpy_session_hub_reuse_and_shutdown_order(tmp_path: Path):
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, ping_session
+
+    hub, session_file, fake, events = _make_hub_rig(tmp_path, pin=False)
+    try:
+        info = ping_session(session_file)
+        assert info is not None and info["serial"] == "R52W300HUB"
+        c1 = ScrcpySessionClient(session_file, info)
+        c2 = ScrcpySessionClient(session_file, info)
+        h, w, blob = c1.shot()
+        assert (h, w) == (1280, 720) and len(blob) == 1280 * 720 * 3
+        c2.tap(120, 340)
+
+        # 关闭第二个客户端后，第一个仍在运行，不应提前关应用或虚拟屏
+        c2.close()
+        assert "force_stop" not in events
+        assert hub._done.is_set() is False
+
+        # 关闭最后一个非固定客户端后，先关应用再关虚拟屏
+        c1.close()
+        assert hub._done.wait(timeout=3.0)
+        assert "force_stop" in events
+        assert "server_terminate" in events
+        assert events.index("force_stop") < events.index("server_terminate")
+        assert not session_file.exists()
+    finally:
+        hub.shutdown(close_app=False)
+        fake.close()
+
+
+def test_scrcpy_pinned_session_survives_sequential_clients(tmp_path: Path):
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, close_session, ping_session, scrcpy_session
+
+    hub, session_file, fake, events = _make_hub_rig(tmp_path, pin=True)
+    try:
+        info = ping_session(session_file)
+        assert info is not None
+
+        # 模拟跨子进程连续调用（先断开 c1，再连 c2）
+        c1 = ScrcpySessionClient(session_file, info)
+        assert c1.shot()[:2] == (1280, 720)
+        c1.close()
+        assert hub._done.is_set() is False
+        assert "force_stop" not in events
+
+        # 嵌套 scrcpy_session 继承已有会话时不应销毁外层会话
+        with scrcpy_session({"HIRO_DEVICE": "scrcpy", "HIRO_SCRCPY_SESSION": str(session_file)}) as nested:
+            assert nested is None
+            c2 = ScrcpySessionClient(session_file, info)
+            assert c2.shot()[:2] == (1280, 720)
+            c2.close()
+
+        assert hub._done.is_set() is False
+        assert "force_stop" not in events
+
+        assert close_session(session_file) is True
+        assert hub._done.wait(timeout=3.0)
+        assert events.index("force_stop") < events.index("server_terminate")
+    finally:
+        hub.shutdown(close_app=False)
+        fake.close()
+
+
+def test_scrcpy_session_noop_for_other_devices():
+    from hiro.devices.scrcpy_session import scrcpy_session
+
+    with scrcpy_session({"HIRO_DEVICE": "dmm"}) as sf:
+        assert sf is None

@@ -1077,6 +1077,15 @@ class Job:
 
     def start(self) -> None:
         env = self.child_env()
+        self._scrcpy_session: Path | None = None
+        self._scrcpy_env: dict | None = None
+        from hiro.devices.scrcpy_session import SESSION_ENV, close_session, ensure_session, is_scrcpy_device
+
+        if is_scrcpy_device(env) and not env.get(SESSION_ENV):
+            sf, _ = ensure_session(env=env, pin=True, owner_pid=os.getpid())
+            env[SESSION_ENV] = str(sf)
+            self._scrcpy_session = sf
+            self._scrcpy_env = dict(env)
         argv = self.kind.argv(self.params, self.dir)
         kw = {}
         if (
@@ -1130,6 +1139,9 @@ class Job:
                 if (awake := self._awake) is not None:
                     self._awake = None
                     awake.release()
+                if (sf := getattr(self, "_scrcpy_session", None)) is not None:
+                    self._scrcpy_session = None
+                    close_session(sf, env=self._scrcpy_env, close_app=None)
             raise
 
     def _read_steps(self) -> None:
@@ -1202,6 +1214,11 @@ class Job:
             if (awake := getattr(self, "_awake", None)) is not None:
                 self._awake = None
                 awake.release()
+            if (sf := getattr(self, "_scrcpy_session", None)) is not None:
+                self._scrcpy_session = None
+                from hiro.devices.scrcpy_session import close_session
+
+                close_session(sf, env=getattr(self, "_scrcpy_env", None), close_app=None)
         # 游戏窗口卡成「応答なし」时把窗口挪回中间（SetWindowPos）也会跟着卡：放线程里、最多等几秒，不让任务停在「运行中」（CodeRabbit #337）
         _center_dmm_once(getattr(self, "_dmm_start", None))
         try:

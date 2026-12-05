@@ -4,8 +4,21 @@
 
 - **默认创建独立虚拟屏**（`new_display=720x1280/320`），无需开启开发者选项「模拟辅助显示设备」，也不依赖 `screencap -d`；
 - **免安装 APK**（推单个 `scrcpy-server` 到 `/data/local/tmp/` 用 `app_process` 运行）；
-- **自动唤醒设备**（发送 `KEYCODE_WAKEUP`、`power_on=true`、`stay_awake=true` 与 `SET_DISPLAY_POWER`）并自动在虚拟屏启动游戏；
+- **自动唤醒与单会话复用**：
+  - 启动时先建立虚拟屏（`KEYCODE_WAKEUP`、`power_on=true`、`stay_awake=true`、`SET_DISPLAY_POWER`），再在虚拟屏内拉起游戏；
+  - 同一任务链（`collect-all`、`prepare_start`、`play_game`、`hiro service` 任务或同进程多次 `open_device()`）自动复用同一后台会话，不会重复起虚拟屏；
+  - 结束时按序先强停应用（`am force-stop`），再关闭 `scrcpy-server` 释放虚拟屏（`hiro game close` 同样支持）。
 - `screenshot()` 直接读内存最新解码帧（< 1 ms），`tap()` / `swipe()` 走持久控制 socket（~5–15 ms）。
+
+## 显式管理持久化会话（可选）
+
+如果需要在多条独立命令行之间手工复用同一个虚拟屏（而不是每次自动启动与关闭）：
+
+```bash
+python -m hiro.devices.scrcpy --session start
+python -m hiro.devices.scrcpy --session status
+python -m hiro.devices.scrcpy --session stop   # 先关闭应用，再关闭虚拟屏
+```
 
 ## 安装依赖
 

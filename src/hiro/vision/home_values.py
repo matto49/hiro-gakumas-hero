@@ -62,7 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.live:
         from hiro.tool_device import open_tool_device
 
-        img = open_tool_device().screenshot()
+        d = open_tool_device()
+        try:
+            img = d.screenshot()
+        finally:
+            d.close()
     else:
         import cv2
 

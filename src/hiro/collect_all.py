@@ -29,6 +29,13 @@ KEEP_SCENE_EXIT = 5  # 同 hiro.memory_scan：选择页中途关了、编成可�
 def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) -> int:
     """only：只做这几步（FirstScan 只补没扫过的）。按步隔离（低等级账号设计 3 / 5.4）：一步出错不挡后面的，全部跑完再汇总；
     返回退出码：0 = 每步完成或只是跳过了没开放的部分；非 0 = 第一个出错的那一步的退出码。退出码 5（保留现场）立即停下。"""
+    from hiro.devices.scrcpy_session import scrcpy_session
+
+    with scrcpy_session():
+        return _run_steps(job_dir, only, runner=runner, importer=importer)
+
+
+def _run_steps(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) -> int:
     if importer is None:
         from hiro.cli.cmd_info import import_inventory as importer
     runner = runner or (lambda argv, env=None: subprocess.run(argv, env=env, check=False))

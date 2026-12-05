@@ -130,9 +130,11 @@ class Manager:
             job = Job(self.home, KINDS[kind], params, on_exit=self._exited, llm_env=llm_env)
             self.jobs[job.id] = job
             self.current = job
+            from hiro.devices.base import DeviceError
+
             try:
                 job.start()
-            except OSError as e:
+            except (OSError, DeviceError) as e:
                 job.state = "failed"
                 job.reason = f"任务没能启动：{e}"
                 job.emit("failed", job.reason, reason=job.reason)
