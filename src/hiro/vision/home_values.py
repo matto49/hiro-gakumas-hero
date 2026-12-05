@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             img = d.screenshot()
         finally:
-            d.close()
+            if hasattr(d, "close"):
+                d.close()
     else:
         import cv2
 

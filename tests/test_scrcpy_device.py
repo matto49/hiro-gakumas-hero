@@ -352,18 +352,21 @@ def test_h264_main_display_no_start_app_and_stream_drop(tmp_path: Path):
         fake.close()
 
 
-def test_validation_errors(tmp_path: Path):
+def test_validation_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
     srv_file.write_bytes(b"fake-server")
 
-    dev_bad_codec = ScrcpyDevice(serial="S1", server_path=srv_file, codec="vp9")
+    # 模拟未安装 PyAV 的 .[dev] CI 环境，确认参数与多设备校验仍先于 PyAV 报错
+    monkeypatch.setattr("hiro.devices.scrcpy._import_av", lambda: (_ for _ in ()).throw(DeviceUnavailable("no-av")))
+
+    dev_bad_codec = ScrcpyDevice(serial="S1", server_path=srv_file, codec="vp9", _direct=True)
     with pytest.raises(DeviceUnavailable, match="HIRO_SCRCPY_CODEC"):
         dev_bad_codec.connect()
 
     def two_devices(argv: list[str], timeout: float):
         return 0, b"List of devices attached\nA\tdevice\nB\tdevice\n", b""
 
-    dev_multi = ScrcpyDevice(server_path=srv_file, run=two_devices)
+    dev_multi = ScrcpyDevice(server_path=srv_file, run=two_devices, _direct=True)
     with pytest.raises(DeviceUnavailable, match="HIRO_ADB"):
         dev_multi.connect()
 

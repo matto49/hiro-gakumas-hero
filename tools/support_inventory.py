@@ -156,7 +156,13 @@ def list_scan() -> list[dict]:
             d.tap(*r["controls"]["cancel"])  # 只读：不点決定
         return screens
     finally:
-        d.close()
+        _close_device(d)
+
+
+def _close_device(d) -> None:
+    close = getattr(d, "close", None)
+    if callable(close):
+        close()
 
 
 def offline(paths: list[str]) -> list[dict]:
@@ -197,7 +203,7 @@ def live(n: int) -> list[dict]:
             time.sleep(1.5)
         return out
     finally:
-        d.close()
+        _close_device(d)
 
 
 def main() -> None:
@@ -239,7 +245,7 @@ def main() -> None:
                             read_formation=read_support_formation,
                         )
                     finally:
-                        d_pick.close()
+                        _close_device(d_pick)
                 screens = (
                     list_scan()
                     if a.list
@@ -254,7 +260,7 @@ def main() -> None:
                     try:
                         nav.back_home(d_home)
                     finally:
-                        d_home.close()
+                        _close_device(d_home)
             inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
         else:
             formations = offline(a.offline) if a.offline else live(a.formations)

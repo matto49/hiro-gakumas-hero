@@ -361,19 +361,20 @@ class ScrcpyDevice:
             return
         codec = _normalize_codec(self.codec)
         self.codec = codec
-        av = _import_av()
-        decoder = _create_decoder(av, _CODECS[codec][1])
         server_path = resolve_server_path(self._server_path_arg)
         self._select_device()
+        scid = f"{secrets.randbits(31):08x}"
+        server_args = self._server_args(scid)
+        av = _import_av()
+        decoder = _create_decoder(av, _CODECS[codec][1])
         if self.wake:
             self.wake_device()
         self._adb("push", str(server_path), REMOTE_SERVER, timeout=30.0)
-        scid = f"{secrets.randbits(31):08x}"
         try:
             self._local_port = int(
                 self._adb("forward", "tcp:0", f"localabstract:scrcpy_{scid}").decode("ascii").strip()
             )
-            cmd = [self.adb, "-s", self.serial, "shell", *self._server_args(scid)]
+            cmd = [self.adb, "-s", self.serial, "shell", *server_args]
             self._proc = self._popen(
                 cmd,
                 stdout=subprocess.PIPE,
