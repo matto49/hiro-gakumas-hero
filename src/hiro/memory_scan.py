@@ -120,17 +120,19 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
     eligible = list(rows)
     tried = False
     original = None
-    picked: list[tuple[str, int] | None] = [None]
+    picked: list[tuple[str, int]] = []
 
     def choose(mode):
+        picked.clear()
         choice = pick_empty_set(eligible, mode, arch)
-        picked[0] = choice
-        if choice is None and tried:
+        if choice is not None:
+            picked.append(choice)
+        elif tried:
             raise RuntimeError("记录中的空回忆编成均未通过现场核对，未建立带偏移的增量基线；请留出空编成后重扫")
         return choice
 
     while True:
-        picked[0] = None
+        picked.clear()
         where: dict | None = formation_menu.open_picker(
             formation_menu.tool_device(d),
             "memory",
@@ -141,16 +143,16 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
             return None
         if original is None:
             original = where["mode"], where["set"]
-        choice = picked[0]
-        if not sliced or where.get("empty") or choice is None:
+        if not sliced or where.get("empty") or not picked:
             where.update(mode=original[0], set=original[1])
             return where
+        target = picked[0]
         logging.getLogger(__name__).warning(
-            "候选空回忆编成 %s %s 号未通过现场全空核对，尝试下一个；不清空或改写编成", *choice
+            "候选空回忆编成 %s %s 号未通过现场全空核对，尝试下一个；不清空或改写编成", *target
         )
         if not picker.cancel():
             raise RuntimeError("切换空编成前未能退出回忆选择页，保留现场")
-        eligible = [r for r in eligible if (r.get("mode"), r.get("set"), r.get("kind")) != (*choice, "memory")]
+        eligible = [r for r in eligible if (r.get("mode"), r.get("set"), r.get("kind")) != (*target, "memory")]
         tried = True
 
 
