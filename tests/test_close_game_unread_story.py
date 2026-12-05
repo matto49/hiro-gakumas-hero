@@ -42,6 +42,14 @@ def test_dmm_and_adb_commands():
     ]
     assert cg.commands("maatools", "emulator", {}) == []
 
+    import sys
+
+    scrcpy_cmds = cg.commands("scrcpy", "game", {"HIRO_DEVICE": "scrcpy", "HIRO_ADB": "R52W00TEST"})
+    assert scrcpy_cmds == [
+        ["adb", "-s", "R52W00TEST", "shell", "am", "force-stop", cg.PACKAGE],
+        [sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"],
+    ]
+
 
 def test_close_at_exit_respects_switch_and_parent():
     ran = []

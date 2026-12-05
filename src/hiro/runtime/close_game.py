@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -96,6 +97,26 @@ def commands(
         serial = env.get("HIRO_ADB") or f"127.0.0.1:{MUMU_BASE_PORT + MUMU_PORT_STEP * inst}"
         logger.warning("找不到 MuMuManager.exe（可设 HIRO_MUMU_MANAGER）：只用 adb 关游戏，模拟器不关")
         return [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]
+    if kind == "scrcpy":
+        from hiro.devices.scrcpy import parse_online_devices
+        from hiro.devices.scrcpy_session import find_active_session
+
+        found = find_active_session(env=env, include_dead=True)
+        serial = env.get("HIRO_ADB") or (found[1].get("serial") if found else "")
+        if not serial:
+            try:
+                proc = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=5, check=False)
+                online = parse_online_devices(proc.stdout or "") if proc.returncode == 0 else []
+                if len(online) == 1:
+                    serial = online[0]
+            except (OSError, subprocess.TimeoutExpired):
+                serial = ""
+        serial = serial or "127.0.0.1:5555"
+        # 先关闭应用，再关闭 scrcpy 虚拟屏（没有运行中的会话时第二条会安全跳过）
+        return [
+            [adb, "-s", serial, "shell", "am", "force-stop", PACKAGE],
+            [sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"],
+        ]
     if kind in ("adb", "leidian"):
         serial = env.get("HIRO_ADB") or "127.0.0.1:5555"
         cmds = [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]

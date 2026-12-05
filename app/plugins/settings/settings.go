@@ -397,13 +397,13 @@ func (s *S) footer(c *ui.Context, h plugin.Host) {
 		ui.Row(c).Key("close-game-after").Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S0, 0).Children(func() {
 			ui.Switch(c, &closeOn)
 			ui.Text(c, "跑完关游戏").FontSize(kit.FNote).TextColor(kit.Ink2)
-		}).Tooltip("任务结束（完成或出错）后自动关闭游戏；下次启动前需手动打开游戏")
+		}).Tooltip("任务正常完成后自动关闭游戏；出错、暂停、停止或中断时保留现场")
 	}
 	if s.d.Quit != nil {
 		ui.Row(c).Key("close-self-after").Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S0, 0).Children(func() {
 			ui.Switch(c, &selfOn)
 			ui.Text(c, "跑完关助手").FontSize(kit.FNote).TextColor(kit.Ink2)
-		}).Tooltip("任务结束（完成或出错）后自动关闭助手（手动停止时不关闭）")
+		}).Tooltip("任务正常完成后自动关闭助手（出错、暂停或停止时不关闭）")
 	}
 	if closeOn != st.CloseGameAfter || selfOn != st.CloseSelfAfter {
 		st.CloseGameAfter, st.CloseSelfAfter = closeOn, selfOn
@@ -487,7 +487,8 @@ var closeWait = 5 * time.Second
 // closeRetries 是助手忙 / 有确认卡在等时最多再看几次（每次隔 closeWait，约 2 分钟）。
 var closeRetries = 24
 
-// closeGameAfter：「跑完关游戏」开着时，任务做完（完成 / 出错，不含被你停下的）后关游戏。
+// closeGameAfter：「跑完关游戏」开着时，仅在任务正常完成（done）后关游戏；
+// 出错、暂停、手动停止或进程中断均保留现场，不关游戏也不关助手。
 // 等 5 秒再看：「全部开始」排着的下一项这时已经开始了，就不关（不然下一项连不上游戏）。
 // 「跑完关助手」也在这里：游戏要关的先关游戏，关成了再关助手（没关成留着窗口，让你看到原因）。
 func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
@@ -495,7 +496,7 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 		st := s.d.Settings()
 		return st.CloseGameAfter && CloseGameSupported, st.CloseSelfAfter && s.d.Quit != nil
 	}
-	if g, me := want(); v == nil || (v.State != "done" && v.State != "failed") || (!g && !me) {
+	if g, me := want(); v == nil || v.State != "done" || (!g && !me) {
 		return
 	}
 	if v.Job != nil && v.Job.Kind == "fit-window" {

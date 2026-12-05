@@ -105,55 +105,64 @@ def list_scan() -> list[dict]:
 
     d = open_tool_device()
     screens, seen = [], set()
+    try:
 
-    def read():
-        """读一屏；读出来缺「次へ / キャンセル」按钮（文字识别那一帧读空，比如 Vision 刚坏、正在换 RapidOCR）就重截重读几次。
-        N40（G2 11-26 Mac rc.7）：翻页时这一帧读空，controls 是 None，直接 r["controls"]["next"] 崩了。"""
-        got = read_support_list(d.screenshot())
-        for _ in range(CONTROL_RETRIES):
-            if got is not None and got.get("controls"):
-                break  # 读空的帧可能整屏认不出（None），也重截重读（#170 review）
-            time.sleep(1.0)
+        def read():
+            """读一屏；读出来缺「次へ / キャンセル」按钮（文字识别那一帧读空，比如 Vision 刚坏、正在换 RapidOCR）就重截重读几次。
+            N40（G2 11-26 Mac rc.7）：翻页时这一帧读空，controls 是 None，直接 r["controls"]["next"] 崩了。"""
             got = read_support_list(d.screenshot())
-        return got
+            for _ in range(CONTROL_RETRIES):
+                if got is not None and got.get("controls"):
+                    break  # 读空的帧可能整屏认不出（None），也重截重读（#170 review）
+                time.sleep(1.0)
+                got = read_support_list(d.screenshot())
+            return got
 
-    r = read()
-    if r is None:
-        print("停下：不在支援卡「選択」列表", flush=True)
-        return screens
-    pages = r["pages"]
-    for page in range(1, pages + 1):
-        idle = 0
-        for _ in range(LIST_MAX_SCREENS):
-            r = read()
-            if r is None:
-                break
-            screens.append(r)
-            new = {c["support_card_id"] for c in r["cards"] if c.get("support_card_id")} - seen
-            seen |= new
-            # 进度：桌面版的进度栏显示最后一行日志，原来这里直接打印卡表（G3 11-26：「1 4 +6 [('すっかり秋色ですね！', 50, 2), …]」）
-            print(
-                f"支援卡扫描：第 {page} 页第 {len(screens)} 屏，这屏新认出 {len(new)} 张，一共 {len(seen)} 张",
-                flush=True,
-            )
-            logger.debug("读数 %s", [(c["name"], c["level"], c["breaks"]) for c in r["cards"] if not c["partial"]])
-            idle = idle + 1 if not new else 0
-            if idle >= 2:
-                break
-            d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)  # 终点停住再松手：不带惯性
-            time.sleep(LIST_SETTLE)
-        if page < pages:
-            if r is None or not (r.get("controls") or {}).get("next"):
+        r = read()
+        if r is None:
+            print("停下：不在支援卡「選択」列表", flush=True)
+            return screens
+        pages = r["pages"]
+        for page in range(1, pages + 1):
+            idle = 0
+            for _ in range(LIST_MAX_SCREENS):
+                r = read()
+                if r is None:
+                    break
+                screens.append(r)
+                new = {c["support_card_id"] for c in r["cards"] if c.get("support_card_id")} - seen
+                seen |= new
+                # 进度：桌面版的进度栏显示最后一行日志，原来这里直接打印卡表（G3 11-26：「1 4 +6 [('すっかり秋色ですね！', 50, 2), …]」）
                 print(
-                    f"停下：第 {page} 页扫完了，但读不到翻页按钮「次へ」（文字识别可能出了问题）；已认出的 {len(seen)} 张照样入库，可以再扫一次",
+                    f"支援卡扫描：第 {page} 页第 {len(screens)} 屏，这屏新认出 {len(new)} 张，一共 {len(seen)} 张",
                     flush=True,
                 )
-                return screens
-            d.tap(*r["controls"]["next"])
-            time.sleep(2.0)
-    if r is not None and (r.get("controls") or {}).get("cancel"):
-        d.tap(*r["controls"]["cancel"])  # 只读：不点決定
-    return screens
+                logger.debug("读数 %s", [(c["name"], c["level"], c["breaks"]) for c in r["cards"] if not c["partial"]])
+                idle = idle + 1 if not new else 0
+                if idle >= 2:
+                    break
+                d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)  # 终点停住再松手：不带惯性
+                time.sleep(LIST_SETTLE)
+            if page < pages:
+                if r is None or not (r.get("controls") or {}).get("next"):
+                    print(
+                        f"停下：第 {page} 页扫完了，但读不到翻页按钮「次へ」（文字识别可能出了问题）；已认出的 {len(seen)} 张照样入库，可以再扫一次",
+                        flush=True,
+                    )
+                    return screens
+                d.tap(*r["controls"]["next"])
+                time.sleep(2.0)
+        if r is not None and (r.get("controls") or {}).get("cancel"):
+            d.tap(*r["controls"]["cancel"])  # 只读：不点決定
+        return screens
+    finally:
+        _close_device(d)
+
+
+def _close_device(d) -> None:
+    close = getattr(d, "close", None)
+    if callable(close):
+        close()
 
 
 def offline(paths: list[str]) -> list[dict]:
@@ -173,23 +182,28 @@ def live(n: int) -> list[dict]:
 
     d = open_tool_device()
     out, seen = [], set()
-    for _ in range(n):
-        r = read_support_formation(d.screenshot())
-        if r is None:
-            print("不在支援卡编成页，停止", flush=True)
-            break
-        if r["number"] in seen:
-            break  # 翻了一圈回到起点
-        seen.add(r["number"])
-        out.append(r)
-        from hiro.produce.formation_survey import support_row
+    try:
+        for _ in range(n):
+            r = read_support_formation(d.screenshot())
+            if r is None:
+                print("不在支援卡编成页，停止", flush=True)
+                break
+            if r["number"] in seen:
+                break  # 翻了一圈回到起点
+            seen.add(r["number"])
+            out.append(r)
+            from hiro.produce.formation_survey import support_row
 
-        filled = support_row(r)[0]  # 同编成位调查：认出卡或读得到等级就算有卡（认不出的卡 name 是 None，#145 review）
-        print(f"支援卡编成 {r['number']} 号（{r['name']}）：{filled} 格有卡", flush=True)
-        logger.debug("读数 %s", [(s["name"], s["level"], s["breaks"]) for s in r["slots"]])
-        d.tap(*r["arrows"]["next"])
-        time.sleep(1.5)
-    return out
+            filled = support_row(r)[
+                0
+            ]  # 同编成位调查：认出卡或读得到等级就算有卡（认不出的卡 name 是 None，#145 review）
+            print(f"支援卡编成 {r['number']} 号（{r['name']}）：{filled} 格有卡", flush=True)
+            logger.debug("读数 %s", [(s["name"], s["level"], s["breaks"]) for s in r["slots"]])
+            d.tap(*r["arrows"]["next"])
+            time.sleep(1.5)
+        return out
+    finally:
+        _close_device(d)
 
 
 def main() -> None:
@@ -207,35 +221,57 @@ def main() -> None:
         help="和 --list 一起用：从首页 / 编成菜单开始，先进支援卡编成页、点第 1 格打开「選択」列表",
     )
     a = ap.parse_args()
-    if a.list or a.list_offline:
-        from hiro.vision.support_screens import read_support_list
+    from contextlib import nullcontext
 
-        try:
-            if a.list and a.from_home:
-                from hiro.produce import formation_menu
-                from hiro.tool_device import open_tool_device
-                from hiro.vision.support_screens import read_support_formation
+    from hiro.devices.scrcpy_session import scrcpy_session
 
-                formation_menu.open_picker(formation_menu.tool_device(open_tool_device()), "support",
-                                           ready=lambda img: read_support_list(img) is not None, read_formation=read_support_formation)  # fmt: skip
-            screens = (
-                list_scan() if a.list else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
-            )
-        finally:
-            if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
-                from hiro.runtime import nav
-                from hiro.tool_device import open_tool_device
+    completed = False
+    scope = nullcontext() if (a.offline or a.list_offline) else scrcpy_session(preserve_if=lambda: not completed)
+    with scope:
+        if a.list or a.list_offline:
+            from hiro.vision.support_screens import read_support_list
 
-                nav.back_home(open_tool_device())
-        inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
-    else:
-        formations = offline(a.offline) if a.offline else live(a.formations)
-        inv = {
-            "generated": time.time(),
-            "source": "formations",
-            "note": "只含编成里出现过的卡；全量用 --list",
-            **aggregate(formations),
-        }
+            try:
+                if a.list and a.from_home:
+                    from hiro.produce import formation_menu
+                    from hiro.tool_device import open_tool_device
+                    from hiro.vision.support_screens import read_support_formation
+
+                    d_pick = open_tool_device()
+                    try:
+                        formation_menu.open_picker(
+                            formation_menu.tool_device(d_pick),
+                            "support",
+                            ready=lambda img: read_support_list(img) is not None,
+                            read_formation=read_support_formation,
+                        )
+                    finally:
+                        _close_device(d_pick)
+                screens = (
+                    list_scan()
+                    if a.list
+                    else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
+                )
+            finally:
+                if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
+                    from hiro.runtime import nav
+                    from hiro.tool_device import open_tool_device
+
+                    d_home = open_tool_device()
+                    try:
+                        nav.back_home(d_home)
+                    finally:
+                        _close_device(d_home)
+            inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
+        else:
+            formations = offline(a.offline) if a.offline else live(a.formations)
+            inv = {
+                "generated": time.time(),
+                "source": "formations",
+                "note": "只含编成里出现过的卡；全量用 --list",
+                **aggregate(formations),
+            }
+        completed = True
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"支援卡扫描完成：{len(inv['cards'])} 张", flush=True)
