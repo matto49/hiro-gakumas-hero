@@ -236,6 +236,7 @@ def find_active_session(
     new_display: str = "",
     codec: str = "",
     package: str = "",
+    include_dead: bool = False,
 ) -> tuple[Path, dict] | None:
     src = os.environ if env is None else env
     candidates: list[Path] = []
@@ -268,12 +269,11 @@ def find_active_session(
                     p.unlink()
             continue
         if live.get("alive") is False:
-            # 设备断线导致视频流已死：关闭旧 Hub 并清理会话文件，让后续新建干净会话
-            with contextlib.suppress(OSError, EOFError, ValueError, DeviceError):
-                _rpc_once(live, {"op": "shutdown", "close_app": False}, timeout=2.0)
-            with contextlib.suppress(OSError):
-                p.unlink()
-            continue
+            if not _session_matches(live, want):
+                continue
+            if include_dead:
+                return p, live
+            raise DeviceUnavailable("scrcpy 视频已断开，游戏现场已保留；不会自动关闭应用或虚拟屏，请显式处理串流")
         if not _session_matches(live, want):
             continue
         return p, live
@@ -314,7 +314,7 @@ class ScrcpySessionClient:
         self.codec: str = resp.get("codec") or info.get("codec") or "h265"
         self.frame_seq: int = 0
 
-    def _call(self, req: dict, *, timeout: float = 30.0) -> tuple[dict, bytes]:
+    def _call(self, req: dict, *, timeout: float | None = 30.0) -> tuple[dict, bytes]:
         with self._lock:
             if self._sock is None:
                 raise DeviceUnavailable("scrcpy 会话客户端已关闭")
@@ -340,10 +340,9 @@ class ScrcpySessionClient:
         return int(resp["height"]), int(resp["width"]), blob
 
     def tap(self, x: int, y: int) -> None:
-        self._call({"op": "tap", "x": int(x), "y": int(y)})
+        self._call({"op": "tap", "x": int(x), "y": int(y)}, timeout=None)
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
-        timeout = max(30.0, float(duration or 0.3) + float(hold or 0.0) + 15.0)
         self._call(
             {
                 "op": "swipe",
@@ -354,7 +353,7 @@ class ScrcpySessionClient:
                 "duration": duration,
                 "hold": hold,
             },
-            timeout=timeout,
+            timeout=None,
         )
 
     def type_text(self, text: str) -> None:
@@ -581,7 +580,7 @@ def close_session(
     if target is not None:
         info = ping_session(target, timeout=1.5)
     else:
-        found = find_active_session(env=src)
+        found = find_active_session(env=src, include_dead=True)
         if found is not None:
             target, info = found
     if target is None:
@@ -633,8 +632,12 @@ def scrcpy_session(
     prev_owner = target_env.get(SESSION_OWNER_ENV)
     target_env[SESSION_ENV] = str(path)
     target_env[SESSION_OWNER_ENV] = str(os.getpid())
+    aborted = False
     try:
         yield path
+    except BaseException:
+        aborted = True
+        raise
     finally:
         if had:
             assert prev is not None
@@ -646,7 +649,7 @@ def scrcpy_session(
             target_env[SESSION_OWNER_ENV] = prev_owner
         else:
             target_env.pop(SESSION_OWNER_ENV, None)
-        keep = preserve_if is not None and preserve_if()
+        keep = aborted or (preserve_if is not None and preserve_if())
         if created and not info.get("persistent") and not keep:
             close_session(path, env=target_env, close_app=None)
 
@@ -668,6 +671,8 @@ class ScrcpySessionHub:
         self.token = secrets.token_hex(16)
         self._lock = threading.Lock()
         self._clients = 0
+        self._input = threading.Condition()
+        self._manual = False
         self._pinned = pin
         self._persistent = persistent
         self._owner_pid = owner_pid
@@ -743,6 +748,7 @@ class ScrcpySessionHub:
                     self._clients += 1
                 counted = True
             conn.settimeout(None)
+            frame_size = None  # 每个客户端独立记录定位帧，预览刷新不能覆盖自动操作的坐标依据。
             _send_msg(
                 conn,
                 {
@@ -799,27 +805,49 @@ class ScrcpySessionHub:
                     return
 
                 try:
-                    if op == "shot":
-                        img = self.dev.screenshot()
+                    if op == "control_mode":
+                        with self._input:
+                            self._manual = bool(req["manual"])
+                            self._input.notify_all()
+                        _send_msg(conn, {"ok": True})
+                    elif op in ("tap", "swipe", "manual_tap", "manual_swipe"):
+                        manual = op.startswith("manual_")
+                        with self._input:
+                            while not manual and self._manual and not self._closing:
+                                self._input.wait()
+                            if self._closing:
+                                raise DeviceGone("scrcpy 会话已关闭")
+                            if manual and not self._manual:
+                                raise ValueError("接管已经结束")
+                            expected = (
+                                (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
+                            )
+                            if expected is not None:
+                                current = self.dev.screenshot()
+                                if (current.shape[1], current.shape[0]) != expected:
+                                    raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
+                            if op.endswith("tap"):
+                                self.dev.tap(int(req["x"]), int(req["y"]))
+                            else:
+                                self.dev.swipe(
+                                    int(req["x1"] if "x1" in req else req["x"]),
+                                    int(req["y1"] if "y1" in req else req["y"]),
+                                    int(req["x2"]),
+                                    int(req["y2"]),
+                                    duration=float(req.get("duration", 0.3)),
+                                    hold=float(req.get("hold", 0.0)),
+                                )
+                        _send_msg(conn, {"ok": True})
+                    elif op == "shot":
+                        with self._input:
+                            img = self.dev.screenshot()
                         h, w = int(img.shape[0]), int(img.shape[1])
+                        frame_size = (w, h)
                         _send_msg(
                             conn,
                             {"ok": True, "height": h, "width": w, "seq": getattr(self.dev, "_frame_seq", 0)},
                             img.tobytes(),
                         )
-                    elif op == "tap":
-                        self.dev.tap(int(req["x"]), int(req["y"]))
-                        _send_msg(conn, {"ok": True})
-                    elif op == "swipe":
-                        self.dev.swipe(
-                            int(req["x1"]),
-                            int(req["y1"]),
-                            int(req["x2"]),
-                            int(req["y2"]),
-                            duration=float(req.get("duration", 0.3)),
-                            hold=float(req.get("hold", 0.0)),
-                        )
-                        _send_msg(conn, {"ok": True})
                     elif op == "type_text":
                         self.dev.type_text(str(req["text"]))
                         _send_msg(conn, {"ok": True})
@@ -855,6 +883,8 @@ class ScrcpySessionHub:
             if self._closing:
                 return
             self._closing = True
+        with self._input:
+            self._input.notify_all()
         try:
             # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发
             if close_app:

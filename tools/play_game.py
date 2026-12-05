@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(ROOT / "src"))
         from hiro.devices.scrcpy_session import scrcpy_session
 
-        with scrcpy_session():
+        with scrcpy_session(preserve_if=lambda: code != 0):
             try:
                 code = _run_game(args, passthrough)
                 return code
@@ -235,9 +235,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def close_game_at_exit(code: int) -> None:
-    """整局（选拔 + 本战）结束后按 HIRO_CLOSE_GAME 关游戏 / 模拟器（hiro.runtime.close_game；不管成败）。放子进程里跑，包装进程不导入 hiro。"""
+    """整局（选拔 + 本战）正常结束后按 HIRO_CLOSE_GAME 关游戏 / 模拟器（hiro.runtime.close_game；出错 / 未完成时保留现场）。放子进程里跑，包装进程不导入 hiro。"""
     import os
 
+    if code != 0:
+        return
     if (os.environ.get("HIRO_CLOSE_GAME") or "off").strip().lower() in ("", "0", "off", "no", "false"):
         return
     env = {k: v for k, v in child_env().items() if k != "HIRO_CLOSE_GAME_BY_PARENT"}

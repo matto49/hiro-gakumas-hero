@@ -88,7 +88,15 @@ class _Flow:
         self._go.set()
 
     def wait(self) -> None:
-        self._go.wait()
+        if self._go.is_set() or not pause_flag.FLAG.exists():
+            self._go.wait()
+            return
+        ready = pause_flag.FLAG.with_suffix(".flag.ready")
+        ready.touch()
+        try:
+            self._go.wait()
+        finally:
+            ready.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

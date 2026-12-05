@@ -529,7 +529,8 @@ class ScrcpyDevice:
         with self._frame_cond:
             live_size = self._video_size
         if live_size is not None and (live_size[0] > live_size[1]) != (native[0] > native[1]):
-            raise DeviceUnavailable("设备横竖屏刚刚切换，请重新截图定位后再操作")
+            # 连接仍正常，只是旧帧的坐标已失效；让主循环重新截图，不按设备断线结束任务。
+            raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
         nx, ny = self.screen.to_native(x, y)
         return nx, ny, native[0], native[1]
 
@@ -674,7 +675,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.close_session or args.session == "stop":
         from .scrcpy_session import close_session, find_active_session
 
-        had_session = find_active_session(display_mode=args.display or "", codec=args.codec or "") is not None
+        had_session = (
+            find_active_session(display_mode=args.display or "", codec=args.codec or "", include_dead=True) is not None
+        )
         closed = close_session(close_app=not args.no_close_app)
         if had_session and not closed:
             print("scrcpy 会话关闭失败（未能确认停止）", file=sys.stderr)
@@ -699,11 +702,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.session == "status":
         from .scrcpy_session import find_active_session
 
-        found = find_active_session(display_mode=args.display or "", codec=args.codec or "")
+        found = find_active_session(display_mode=args.display or "", codec=args.codec or "", include_dead=True)
         if found is None:
             print("scrcpy 会话：未运行")
             return 1
         sf, info = found
+        if info.get("alive") is False:
+            print(
+                f"scrcpy 会话：视频已断开（游戏现场已保留；{info.get('serial')}，可用 --session stop 显式关闭，文件 {sf}）"
+            )
+            return 1
         print(
             f"scrcpy 会话运行中：{info.get('serial')}（模式 {info.get('display_mode')}，编码 {info.get('codec')}，文件 {sf}）"
         )

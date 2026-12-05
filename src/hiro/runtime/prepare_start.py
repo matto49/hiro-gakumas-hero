@@ -244,8 +244,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
     from hiro.devices.scrcpy_session import scrcpy_session
 
-    with scrcpy_session():
-        return _main_with_opts(opts, inner)
+    rc = 1
+    with scrcpy_session(preserve_if=lambda: rc != 0):
+        rc = _main_with_opts(opts, inner)
+    return rc
 
 
 def _main_with_opts(opts, inner: list[str]) -> int:

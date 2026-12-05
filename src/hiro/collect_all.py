@@ -32,8 +32,10 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
     from hiro.devices.scrcpy_session import scrcpy_session
 
     keep = [False]
-    with scrcpy_session(preserve_if=lambda: keep[0]):
-        return _run_steps(job_dir, only, runner=runner, importer=importer, keep=keep)
+    rc = 1
+    with scrcpy_session(preserve_if=lambda: keep[0] or rc != 0):
+        rc = _run_steps(job_dir, only, runner=runner, importer=importer, keep=keep)
+    return rc
 
 
 def _run_steps(

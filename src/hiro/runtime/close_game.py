@@ -101,7 +101,7 @@ def commands(
         from hiro.devices.scrcpy import parse_online_devices
         from hiro.devices.scrcpy_session import find_active_session
 
-        found = find_active_session(env=env)
+        found = find_active_session(env=env, include_dead=True)
         serial = env.get("HIRO_ADB") or (found[1].get("serial") if found else "")
         if not serial:
             try:

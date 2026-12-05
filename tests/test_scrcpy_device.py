@@ -271,6 +271,13 @@ def test_h265_virtual_display_end_to_end_rotation_and_controls(tmp_path: Path):
         fake.send_packet(_PACKET_FLAG_KEY_FRAME | 2, land_vcl)
 
         deadline = time.monotonic() + 3.0
+        while dev._video_size != (1280, 720) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert dev._video_size == (1280, 720)
+        with pytest.raises(ValueError, match="横竖屏"):
+            dev.tap(100, 200)  # 新视频已横屏，但最后一张定位帧仍是竖屏：不能点，也不能当断线停机。
+
+        deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             cur = dev.screenshot()
             if cur.shape == (720, 1280, 3):
@@ -545,7 +552,9 @@ def test_scrcpy_session_noop_for_other_devices():
         assert sf is None
 
 
-def test_find_active_session_drops_dead_hub_and_matches_new_display(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_find_active_session_preserves_dead_hub_and_matches_new_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from hiro.devices import scrcpy_session as ss
 
     monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
@@ -569,14 +578,38 @@ def test_find_active_session_drops_dead_hub_and_matches_new_display(tmp_path: Pa
             is not None
         )
 
-        # 2) 视频流断开（alive=False）时清理死 Hub，不继续复用
+        # 2) 非正常断线时保留现场，不擅自结束应用或虚拟屏；但显式停止 / 查状态仍可定位该会话。
         monkeypatch.setattr(hub.dev, "alive", lambda: False)
-        assert ss.find_active_session(env={"HIRO_SCRCPY_SESSION": str(session_file)}) is None
+        with pytest.raises(DeviceUnavailable, match="现场已保留"):
+            ss.find_active_session(env={"HIRO_SCRCPY_SESSION": str(session_file)})
+        assert ss.find_active_session(env={"HIRO_SCRCPY_SESSION": str(session_file)}, include_dead=True) is not None
+        assert not hub._done.is_set()
+        assert session_file.exists()
+
+        # 显式关闭即使视频流已断开也能回收 Hub，不卡死 --session stop
+        assert ss.close_session(env={"HIRO_SCRCPY_SESSION": str(session_file)}, close_app=False) is True
         assert hub._done.wait(timeout=3.0)
         assert not session_file.exists()
     finally:
         hub.shutdown(close_app=False)
         fake.close()
+
+
+def test_scrcpy_session_preserves_scene_on_unhandled_exception(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hiro.devices import scrcpy_session as ss
+
+    sf = tmp_path / "session-err.json"
+    closed: list[Path | None] = []
+    monkeypatch.setattr(ss, "acquire_session", lambda **_kw: (sf, {"persistent": False}, True))
+    monkeypatch.setattr(ss, "close_session", lambda path=None, **_kw: closed.append(path) or True)
+
+    with pytest.raises(RuntimeError, match="boom"), ss.scrcpy_session({"HIRO_DEVICE": "scrcpy"}):
+        raise RuntimeError("boom")
+    assert closed == []
+
+    with ss.scrcpy_session({"HIRO_DEVICE": "scrcpy"}):
+        pass
+    assert closed == [sf]
 
 
 def test_scrcpy_session_keeps_persistent_or_preserved_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -688,5 +721,73 @@ def test_acquire_session_refuses_mismatched_live_hub_on_explicit_path(tmp_path: 
                 new_display="1080x1920/420",
             )
     finally:
+        hub.shutdown(close_app=False)
+        fake.close()
+
+
+def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path: Path):
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, _rpc_once, ping_session
+
+    hub, path, fake, _ = _make_hub_rig(tmp_path, pin=True)
+    client = None
+    done = threading.Event()
+    try:
+        info = ping_session(path)
+        assert info is not None
+        client = ScrcpySessionClient(path, info)
+        assert _rpc_once(info, {"op": "control_mode", "manual": True})["ok"]
+        assert _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
+        assert client.shot()[:2] == (1280, 720)
+        worker = threading.Thread(target=lambda: (client.tap(100, 200), done.set()), daemon=True)
+        worker.start()
+        assert not done.wait(0.05)
+        assert _rpc_once(info, {"op": "control_mode", "manual": False})["ok"]
+        assert done.wait(2)
+        worker.join(2)
+        assert not _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
+    finally:
+        hub.shutdown(close_app=False)
+        if client is not None:
+            client.close()
+        fake.close()
+
+
+def test_preview_cannot_replace_automation_orientation_basis(tmp_path, monkeypatch):
+    import json
+
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, ping_session
+
+    import numpy as np
+
+    case = json.loads(
+        (Path(__file__).parents[1] / "examples/cases/scrcpy-rotation-preserves-session.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    hub, sf, fake, _events = _make_hub_rig(tmp_path, pin=True)
+    auto = viewer = None
+    try:
+        info = ping_session(sf)
+        auto, viewer = ScrcpySessionClient(sf, info), ScrcpySessionClient(sf, info)
+        auto.shot()
+        monkeypatch.setattr(
+            hub.dev,
+            "screenshot",
+            lambda: np.zeros((case["after"]["height"], case["after"]["width"], 3), dtype=np.uint8),
+        )
+        viewer.shot()  # 预览已读到横屏，自动操作仍拿着上一张竖屏定位帧。
+        taps = []
+        monkeypatch.setattr(hub.dev, "tap", lambda x, y: taps.append((x, y)))
+        with pytest.raises(ValueError, match="横竖屏"):
+            auto.tap(100, 200)
+        assert taps == [] and not hub._done.is_set()
+        auto.shot()
+        auto.tap(100, 200)
+        assert taps == [(100, 200)]
+    finally:
+        if auto is not None:
+            auto.close()
+        if viewer is not None:
+            viewer.close()
         hub.shutdown(close_app=False)
         fake.close()

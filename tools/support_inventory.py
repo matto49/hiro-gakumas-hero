@@ -225,7 +225,8 @@ def main() -> None:
 
     from hiro.devices.scrcpy_session import scrcpy_session
 
-    scope = nullcontext() if (a.offline or a.list_offline) else scrcpy_session()
+    completed = False
+    scope = nullcontext() if (a.offline or a.list_offline) else scrcpy_session(preserve_if=lambda: not completed)
     with scope:
         if a.list or a.list_offline:
             from hiro.vision.support_screens import read_support_list
@@ -270,6 +271,7 @@ def main() -> None:
                 "note": "只含编成里出现过的卡；全量用 --list",
                 **aggregate(formations),
             }
+        completed = True
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"支援卡扫描完成：{len(inv['cards'])} 张", flush=True)

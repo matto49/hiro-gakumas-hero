@@ -1078,17 +1078,14 @@ class Job:
     def start(self) -> None:
         env = self.child_env()
         self._awake = None
-        self._scrcpy_session: Path | None = None
-        self._scrcpy_env: dict | None = None
-        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, close_session, is_scrcpy_device
+        from hiro.devices.scrcpy_session import SESSION_ENV, _rpc_once, acquire_session, is_scrcpy_device
 
         if is_scrcpy_device(env) and not env.get(SESSION_ENV):
-            sf, info, created = acquire_session(env=env, pin=True, owner_pid=os.getpid())
+            # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
+            sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
+            _rpc_once(info, {"op": "control_mode", "manual": False})
             env[SESSION_ENV] = str(sf)
-            if created and not info.get("persistent"):
-                self._scrcpy_session = sf
-                self._scrcpy_env = dict(env)
-        pumping = False  # _pump 起来以后由它的 finally 释放防睡眠与 scrcpy 会话
+        pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
         try:
             argv = self.kind.argv(self.params, self.dir)
             kw = {}
@@ -1131,7 +1128,7 @@ class Job:
             threading.Thread(target=self._tail_trace, daemon=True).start()
         except BaseException:
             # Popen / 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
-            # 再释放防睡眠与 scrcpy 会话，不然子进程成孤儿、虚拟屏一直占着（#216 review / CodeRabbit）
+            # 再释放防睡眠，不留自动点击的孤儿进程（#216 review / CodeRabbit）。scrcpy 归服务所有，保留现场。
             if not pumping:
                 if self.proc is not None:
                     try:
@@ -1142,9 +1139,6 @@ class Job:
                 if (awake := getattr(self, "_awake", None)) is not None:
                     self._awake = None
                     awake.release()
-                if (sf := getattr(self, "_scrcpy_session", None)) is not None:
-                    self._scrcpy_session = None
-                    close_session(sf, env=self._scrcpy_env, close_app=None)
             raise
 
     def _read_steps(self) -> None:
@@ -1217,11 +1211,6 @@ class Job:
             if (awake := getattr(self, "_awake", None)) is not None:
                 self._awake = None
                 awake.release()
-            if (sf := getattr(self, "_scrcpy_session", None)) is not None:
-                self._scrcpy_session = None
-                from hiro.devices.scrcpy_session import close_session
-
-                close_session(sf, env=getattr(self, "_scrcpy_env", None), close_app=None)
         # 游戏窗口卡成「応答なし」时把窗口挪回中间（SetWindowPos）也会跟着卡：放线程里、最多等几秒，不让任务停在「运行中」（CodeRabbit #337）
         _center_dmm_once(getattr(self, "_dmm_start", None))
         try:
