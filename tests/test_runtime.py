@@ -425,12 +425,18 @@ def test_download_page_with_moving_percent_is_progress():
         return frame([T("データダウンロード中", 123, 1208), T(f"{p}%", 371, 1208)])
 
     rt, clock = runtime([dl("10.00"), dl("27.27"), dl("55.10"), dl("80.00")])
-    for now in (0.0, 120.0, 240.0, 360.0):
+    for i, now in enumerate((0.0, 120.0, 240.0, 360.0)):
         clock.now = now
         rt._comm_retry = (0.0, now, 9)  # 中间一直有 E209 リトライ
         rt._comm_unknown = (0.0, now)  # 也有读不到按钮的通信エラー
-        rt.step()  # 每拍百分比都变了：不停，リトライ 计数、读不到按钮的计时都清零
-        assert rt._comm_retry is None and rt._comm_unknown is None
+        rt.step()  # 每拍百分比都变了：不停，リトライ 计数清零；读不到按钮的计时从第二拍（真涨了）起清零
+        assert rt._comm_retry is None and (rt._comm_unknown is None) == (i > 0)
+    rt3, clock3 = runtime([dl("50.00"), dl("40.00")])
+    rt3.step()
+    rt3._comm_unknown = (0.0, 0.0)
+    clock3.now = 30.0
+    rt3.step()  # 百分比变小（读数抖动）：读不到按钮的计时不清
+    assert rt3._comm_unknown == (0.0, 0.0)
     rt2, clock2 = runtime([dl("27.27")])
     for now in (0.0, 90.0, 179.0):
         clock2.now = now
