@@ -614,8 +614,15 @@ def entry_key(e: dict) -> str:
 
 
 def grid_still(a: np.ndarray, b: np.ndarray) -> bool:
-    """回忆格区两帧几乎一样（滑动没让列表动）。"""
-    return roi_diff(a, b, (GRID_X[0], GRID_Y[0], GRID_X[1] - GRID_X[0], GRID_Y[1] - GRID_Y[0])) < 2.0
+    """列表是否没移动；SSR 卡面的闪光不能当成滚动。"""
+    if roi_diff(a, b, (GRID_X[0], GRID_Y[0], GRID_X[1] - GRID_X[0], GRID_Y[1] - GRID_Y[0])) < 2.0:
+        return True
+    prev, cur = page_rows(a), page_rows(b)
+    return (
+        bool(prev)
+        and len(prev) == len(cur)
+        and all(abs(x[0]["rect"][1] - y[0]["rect"][1]) <= 2 and same_row(x, y) for x, y in zip(prev, cur))
+    )
 
 
 def content_key(e: dict) -> str:
