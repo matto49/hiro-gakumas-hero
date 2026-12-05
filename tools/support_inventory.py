@@ -156,6 +156,52 @@ def list_scan() -> list[dict]:
     return screens
 
 
+def _list_batched(d) -> list[dict]:
+    from hiro.produce.ops import roi_diff
+    from hiro.produce.scan_pipeline import ScanQueue
+    from hiro.tool_device import LIST_HOLD_S
+    from hiro.vision.support_screens import LIST_BOTTOM, LIST_TOP, support_list_cards, support_list_meta
+
+    grid_roi = (42, LIST_TOP, 636, LIST_BOTTOM - LIST_TOP)
+    entries = []
+
+    def capture():
+        for _ in range(CONTROL_RETRIES + 1):
+            img = d.screenshot()
+            meta = support_list_meta(img)
+            if meta:
+                return img, meta
+            time.sleep(0.4)
+        return None, None
+
+    img, meta = capture()
+    if img is None or meta is None:
+        print("停下：不在支援卡「選択」列表", flush=True)
+        return []
+    with ScanQueue() as queue:
+        prev_img = None
+        repeats = 0
+        for _ in range(LIST_MAX_SCREENS):
+            if prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0:
+                repeats += 1
+                if repeats >= 2:
+                    break
+            else:
+                repeats = 0
+                entries.append((meta, queue.submit(support_list_cards, img)))
+                print(f"支援卡扫描：已采集第 {len(entries)} 屏", flush=True)
+            prev_img = img
+            d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
+            time.sleep(LIST_SETTLE)
+            img, meta = capture()
+            if img is None or meta is None:
+                break
+        frames = [{**item, "cards": job.result()} for item, job in entries]
+        if meta is not None and (meta.get("controls") or {}).get("cancel"):
+            d.tap(*meta["controls"]["cancel"])
+    return frames
+
+
 def offline(paths: list[str]) -> list[dict]:
     from hiro.vision.support_screens import read_support_formation
 
@@ -208,6 +254,7 @@ def main() -> None:
     )
     a = ap.parse_args()
     if a.list or a.list_offline:
+        from hiro.produce.scan_pipeline import enabled
         from hiro.vision.support_screens import read_support_list
 
         try:
@@ -218,9 +265,16 @@ def main() -> None:
 
                 formation_menu.open_picker(formation_menu.tool_device(open_tool_device()), "support",
                                            ready=lambda img: read_support_list(img) is not None, read_formation=read_support_formation)  # fmt: skip
-            screens = (
-                list_scan() if a.list else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
-            )
+            if a.list and enabled():
+                from hiro.tool_device import open_tool_device
+
+                screens = _list_batched(open_tool_device())
+            else:
+                screens = (
+                    list_scan()
+                    if a.list
+                    else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
+                )
         finally:
             if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
                 from hiro.runtime import nav
