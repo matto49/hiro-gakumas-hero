@@ -215,10 +215,12 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
     seen: dict[tuple[str, str], dict] = {}
     futures = []
 
-    def check(img=None) -> None:
-        if not on_list(shoot() if img is None else img):
+    def check(img=None):
+        frame = shoot() if img is None else img
+        if not on_list(frame):
             raise ListLost({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                             "complete": False, "idols": list(seen.values())})  # fmt: skip
+        return frame
 
     def collect() -> int:
         added = 0
@@ -231,27 +233,22 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
 
     complete = False
     with ScanQueue() as queue:
+        cur_img = check()
         for n in range(max_screens):
             for y in ROW_Y:
                 for x in COL_X:
-                    check()
                     tap(x, y)
                     sleep(0.8)
-                    img = shoot()
-                    check(img)
-                    futures.append(queue.submit(lambda im: read_header(ocr(im)), img))
+                    cur_img = check()
+                    futures.append(queue.submit(lambda im: read_header(ocr(im)), cur_img))
                     collect()
             logger.info("偶像卡：第 %d 屏采集完成（已认出 %d 张）", n + 1, len(seen))
-            check()
-            before = _grid(shoot())
-            for attempt in range(SWIPE_RETRIES + 1):
-                if attempt > 0:
-                    check()
+            before = _grid(cur_img)
+            for _ in range(SWIPE_RETRIES + 1):
                 swipe(*SWIPE)
                 sleep(1.2)
-                after = shoot()
-                check(after)
-                if _moved(before, _grid(after)):
+                cur_img = check()
+                if _moved(before, _grid(cur_img)):
                     break
             else:
                 complete = True
@@ -261,7 +258,6 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
         head = future.result()
         if head and card_key(head) not in seen:
             seen[card_key(head)] = head
-    check()
     tap(*BACK)
     sleep(1.0)
     return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete, "idols": list(seen.values())}

@@ -151,3 +151,99 @@ def test_idol_scan_async_collects_cards_and_exits(monkeypatch):
     assert res["complete"] is True
     assert len(res["idols"]) == 1 and res["idols"][0]["character"] == "篠澤広"
     assert taps[-1] == idol_scan.BACK
+
+
+def test_memory_reads_calibrates_and_tracks_page_across_slices(monkeypatch):
+    p1, p2 = object(), object()
+    p1_boxes = [
+        ("1/2", 1.0, (340, 520, 380, 545)),
+        ("開始時に獲得", 1.0, (120, 190, 260, 210)),
+        ("テストカード", 1.0, (120, 230, 300, 250)),
+    ]
+    p2_boxes = [("2/2", 1.0, (340, 520, 380, 545)), ("Vo+12", 1.0, (60, 200, 200, 220))]
+    monkeypatch.setattr("hiro.vision.deck.card_from_name", lambda name: {"card_id": "c1", "name": name, "upgrade": 0})
+    monkeypatch.setattr(mp, "stats_with_fallback", lambda *_a, **_kw: {"Vo": 1, "Da": 2, "Vi": 3, "hp": 4})
+
+    class FakePicker:
+        def __init__(self, start_page: int):
+            self.page = start_page
+            self.clicks: list[tuple[int, int]] = []
+            self._page = None  # 新片尚未写入 picker._page，测首格自校准
+
+        def select_checked(self, _cell):
+            return True, p1 if self.page == 1 else p2
+
+        def ensure_open(self, img=None):
+            return []
+
+        def _detail_ocr(self, img):
+            return p1_boxes if img is p1 else p2_boxes
+
+        def ocr(self, _img):
+            return []
+
+        def click(self, x, y):
+            self.clicks.append((x, y))
+            if (x, y) == mp.PAGE_NEXT and self.page == 1:
+                self.page = 2
+            elif (x, y) == mp.PAGE_PREV and self.page == 2:
+                self.page = 1
+
+        def _wait_change(self, before, _roi):
+            cur = p1 if self.page == 1 else p2
+            return cur is not before, cur
+
+    # 模拟上一片奇数格结束时 UI 停在第 2 页：首格自校准后直接点 PAGE_PREV（一次命中、不触发 3s 超时），且后续不反相
+    picker = FakePicker(start_page=2)
+    reader1 = MemoryReads(picker)
+    reader1.queue.start()
+    reader1.capture({"col": 0}, {"slot": 0})
+    assert picker.clicks == [mp.PAGE_PREV]
+    assert reader1._page == 1 and picker._page == 1
+
+    # 如果被外部状态意外拨回第 2 页但 _page 误记为 1：alt_btn(PAGE_PREV) 命中后必须更新为 1（而非 3-1=2 导致死锁）
+    picker.page = 2
+    reader1._page = 1
+    picker.clicks.clear()
+    reader1.capture({"col": 1}, {"slot": 1})
+    assert picker.clicks == [mp.PAGE_NEXT, mp.PAGE_PREV]
+    assert reader1._page == 1 and picker._page == 1
+
+    # 下一格应直接点 PAGE_NEXT（无需 alt_btn），并停在第 2 页；下一片新建 MemoryReads 直接继承 picker._page == 2
+    picker.clicks.clear()
+    reader1.capture({"col": 2}, {"slot": 2})
+    assert picker.clicks == [mp.PAGE_NEXT]
+    assert reader1._page == 2 and picker._page == 2
+    assert len(reader1.records(drain=True)) == 3
+
+    reader2 = MemoryReads(picker)
+    picker.clicks.clear()
+    reader2.queue.start()
+    reader2.capture({"col": 0}, {"slot": 0})
+    assert picker.clicks == [mp.PAGE_PREV]
+    assert len(reader2.records(drain=True)) == 1
+
+
+def test_select_checked_stops_waiting_once_target_cell_selected():
+    from tests.test_memory_picker import _bracketed
+
+    rect_a = [35, 585, 210, 120]
+    rect_b = [255, 585, 210, 120]
+    img_a = _bracketed(rect_a)
+    img_b = _bracketed(rect_b)
+    # 两帧 DETAIL_ROI 像素完全相同（roi_diff=0 <= 6），但橙框已从 rect_a 切到 rect_b
+    frames = iter([img_a, img_b, img_b])
+    sleeps = []
+    taps = []
+    p = mp.Picker(
+        lambda: next(frames),
+        lambda x, y: taps.append((x, y)),
+        lambda *_: None,
+        ocr=lambda _im: [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))],
+        clock=iter([0.0, 0.1, 0.2, 5.0, 5.1, 10.0]).__next__,
+        sleep=sleeps.append,
+    )
+    changed, got = p.select_checked({"rect": rect_b, "center": [360, 645], "row": 0})
+    assert changed is False and got is img_b and taps == [(360, 645)]
+    # 橙框一确认就仅睡 0.35s 渐入后返回，不触发 0.8s 重试与二次 3s 超时
+    assert sleeps == [0.35]

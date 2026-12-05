@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from concurrent.futures import Future
 
@@ -18,7 +19,8 @@ class MemoryReads:
         self.picker = picker
         self.queue = ScanQueue()
         self.pending: dict[int, tuple[dict, dict, Future | None]] = {}
-        self._page = 1
+        page = getattr(picker, "_page", None)
+        self._page: int | None = page if page in (1, 2) else None
 
     def capture(self, cell: dict, meta: dict) -> None:
         picker = self.picker
@@ -26,26 +28,38 @@ class MemoryReads:
         changed, first = picker.select_checked(cell)
         picker.ensure_open(img=first)
 
-        # 详情栏保持上次停在的页码：先按预期方向翻页，未变化时换另一方向重试一次，不依赖像素模板猜页码
+        first_boxes = None
+        if self._page not in (1, 2):
+            # 跨分片或首次进选择页时，详情栏可能停在上一片留下的第 2 页：先用一次详情 OCR 校准，避免整片反相超时
+            first_boxes = picker._detail_ocr(first)
+            cur = mp.detail_page(first_boxes)
+            self._page = cur if cur in (1, 2) else 1
+
+        # 详情栏保持上次停在的页码：先按预期方向翻页，未变化时换另一方向重试一次，并按实际按下的方向更新页码
         first_btn, alt_btn = (mp.PAGE_NEXT, mp.PAGE_PREV) if self._page == 1 else (mp.PAGE_PREV, mp.PAGE_NEXT)
         picker.click(*first_btn)
         flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
+        used_btn = first_btn
         if not flipped:
             picker.click(*alt_btn)
             flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
+            used_btn = alt_btn
         picker.ensure_open(img=second)
         if not flipped:
             return
-        self._page = 3 - self._page
+        self._page = 2 if used_btn == mp.PAGE_NEXT else 1
+        with contextlib.suppress(AttributeError):
+            picker._page = self._page
         self.pending[meta["slot"]] = (
             cell,
             {**meta, "refreshed": changed},
-            self.queue.submit(self._read, first, second),
+            self.queue.submit(self._read, first, second, first_boxes),
         )
 
-    def _read(self, first, second) -> dict:
+    def _read(self, first, second, first_boxes=None) -> dict:
         picker = self.picker
-        one, two = picker._detail_ocr(first), picker._detail_ocr(second)
+        one = picker._detail_ocr(first) if first_boxes is None else first_boxes
+        two = picker._detail_ocr(second)
         pages = {mp.detail_page(one): (first, one), mp.detail_page(two): (second, two)}
         if 1 not in pages or 2 not in pages:
             return {}

@@ -395,6 +395,25 @@ class Picker:
                 return boxes
         raise PickerClosed("回忆选择页不见了（可能点成了「決定」，编成可能被改了）")
 
+    def _wait_select(self, before, cell: dict, timeout=TAP_TIMEOUT) -> tuple[bool, bool, np.ndarray]:
+        """等点击目标格生效：详情栏变了或橙色选中框切到目标格即结束等待；若详情差值 <= 6，等文字渐入后如实返回 refreshed=False。"""
+        if not cell.get("rect"):
+            changed, img = self._wait_change(before, DETAIL_ROI, timeout=timeout)
+            return changed, changed, img
+        t0 = self.clock()
+        while True:
+            img = self.shoot()
+            if roi_diff(before, img, DETAIL_ROI) > 6:
+                self.sleep(0.3)
+                return True, True, self.shoot()
+            if cell_selected(img, cell):
+                self.sleep(0.35)
+                settled = self.shoot()
+                return True, roi_diff(before, settled, DETAIL_ROI) > 6, settled
+            if self.clock() - t0 >= timeout:
+                return False, False, img
+            self.sleep(0.15)
+
     def select_checked(self, cell: dict) -> tuple[bool, np.ndarray]:
         """点一格（只点一次），返回 (详情栏变了没有, 画面)。点之前核对还在选择页。
         详情栏没变也不再点同一格：再点已选中的格子可能被游戏当成「決定」（11-16 账号 2：扫描中选择页关了、编成第 1 格被换成
@@ -407,10 +426,10 @@ class Picker:
             self._selected_img = before
             return True, before
         self.click(*cell["center"])
-        changed, img = self._wait_change(before, DETAIL_ROI)
-        if not changed:
+        confirmed, changed, img = self._wait_select(before, cell)
+        if not confirmed:
             self.sleep(0.8)
-            changed, img = self._wait_change(before, DETAIL_ROI)
+            _, changed, img = self._wait_select(before, cell)
         self._selected_img = img
         return changed, img
 
