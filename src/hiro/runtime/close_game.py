@@ -98,10 +98,20 @@ def commands(
         logger.warning("找不到 MuMuManager.exe（可设 HIRO_MUMU_MANAGER）：只用 adb 关游戏，模拟器不关")
         return [[adb, "-s", serial, "shell", "am", "force-stop", PACKAGE]]
     if kind == "scrcpy":
+        from hiro.devices.scrcpy import parse_online_devices
         from hiro.devices.scrcpy_session import find_active_session
 
         found = find_active_session(env=env)
-        serial = env.get("HIRO_ADB") or (found[1].get("serial") if found else "") or "127.0.0.1:5555"
+        serial = env.get("HIRO_ADB") or (found[1].get("serial") if found else "")
+        if not serial:
+            try:
+                proc = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=5, check=False)
+                online = parse_online_devices(proc.stdout or "") if proc.returncode == 0 else []
+                if len(online) == 1:
+                    serial = online[0]
+            except (OSError, subprocess.TimeoutExpired):
+                serial = ""
+        serial = serial or "127.0.0.1:5555"
         # 先关闭应用，再关闭 scrcpy 虚拟屏（没有运行中的会话时第二条会安全跳过）
         return [
             [adb, "-s", serial, "shell", "am", "force-stop", PACKAGE],

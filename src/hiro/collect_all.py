@@ -31,8 +31,11 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
     返回退出码：0 = 每步完成或只是跳过了没开放的部分；非 0 = 第一个出错的那一步的退出码。退出码 5（保留现场）立即停下。"""
     from hiro.devices.scrcpy_session import scrcpy_session
 
-    with scrcpy_session():
-        return _run_steps(job_dir, only, runner=runner, importer=importer)
+    keep_scene = False
+    with scrcpy_session(preserve_if=lambda: keep_scene):
+        rc = _run_steps(job_dir, only, runner=runner, importer=importer)
+        keep_scene = rc == KEEP_SCENE_EXIT
+        return rc
 
 
 def _run_steps(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) -> int:

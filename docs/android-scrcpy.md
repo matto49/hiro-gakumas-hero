@@ -6,7 +6,7 @@
 - **免安装 APK**（推单个 `scrcpy-server` 到 `/data/local/tmp/` 用 `app_process` 运行）；
 - **自动唤醒与单会话复用**：
   - 启动时先建立虚拟屏（`KEYCODE_WAKEUP`、`power_on=true`、`stay_awake=true`、`SET_DISPLAY_POWER`），再在虚拟屏内拉起游戏；
-  - 同一任务链（`collect-all`、`prepare_start`、`play_game`、`hiro service` 任务或同进程多次 `open_device()`）自动复用同一后台会话，不会重复起虚拟屏；
+  - 同一任务链（`collect-all`、`prepare_start`、`play_game`、`hiro service` 任务）或包在 `scrcpy_session()` 内的同进程多次 `open_device()` 自动复用同一后台会话，不会重复起虚拟屏；
   - 结束时按序先强停应用（`am force-stop`），再关闭 `scrcpy-server` 释放虚拟屏（`hiro game close` 同样支持）。
 - `screenshot()` 直接读内存最新解码帧（< 1 ms），`tap()` / `swipe()` 走持久控制 socket（~5–15 ms）。
 
@@ -23,8 +23,8 @@ python -m hiro.devices.scrcpy --session stop   # 先关闭应用，再关闭虚�
 ## 安装依赖
 
 ```bash
-pip install ".[scrcpy]"
-# 或：uv pip install av
+pip install -e ".[scrcpy]"
+# 或（普通安装时可用 HIRO_SCRCPY_SERVER 指向下载好的绝对路径）：uv pip install av
 python tools/assets/scrcpy_server.py
 ```
 

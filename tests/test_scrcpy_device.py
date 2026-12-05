@@ -10,7 +10,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-from hiro.devices import Device, DeviceGone, DeviceUnavailable, open_device
+from hiro.devices import Device, DeviceError, DeviceGone, DeviceUnavailable, open_device
 from hiro.devices.scrcpy import (
     CODEC_H264,
     CODEC_H265,
@@ -175,7 +175,9 @@ class _FakeProc:
         return self.returncode
 
 
-def test_open_device_scrcpy_protocol():
+def test_open_device_scrcpy_protocol(monkeypatch: pytest.MonkeyPatch):
+    for key in ("HIRO_SCRCPY_CODEC", "HIRO_SCRCPY_DISPLAY", "HIRO_SCRCPY_NEW_DISPLAY", "HIRO_ADB"):
+        monkeypatch.delenv(key, raising=False)
     dev = open_device("scrcpy")
     assert isinstance(dev, ScrcpyDevice)
     assert isinstance(dev, Device)
@@ -277,10 +279,14 @@ def test_h265_virtual_display_end_to_end_rotation_and_controls(tmp_path: Path):
         assert dev.screenshot().shape == (720, 1280, 3)
         assert dev.orientation == "landscape"
 
-        # 等待控制字节落盘到桩服务
+        # 等待所有控制字节落盘到桩服务
         expected_prefix = pack_display_power(True) + pack_start_app(PACKAGE)
+        expected_tail = pack_keycode(0, 66)
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and len(fake.read_control()) < len(expected_prefix) + 50:
+        while time.monotonic() < deadline:
+            cur_ctrl = fake.read_control()
+            if cur_ctrl.startswith(expected_prefix) and expected_tail in cur_ctrl:
+                break
             time.sleep(0.02)
         ctrl = fake.read_control()
         assert ctrl.startswith(expected_prefix)
@@ -353,6 +359,8 @@ def test_h264_main_display_no_start_app_and_stream_drop(tmp_path: Path):
 
 
 def test_validation_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("HIRO_ADB", raising=False)
+    monkeypatch.delenv("HIRO_SCRCPY_CODEC", raising=False)
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
     srv_file.write_bytes(b"fake-server")
 
@@ -425,7 +433,7 @@ def test_probe_wait_and_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     assert "--wait 10" in capsys.readouterr().out
 
 
-def _make_hub_rig(tmp_path: Path, *, pin: bool = False):
+def _make_hub_rig(tmp_path: Path, *, pin: bool = False, filename: str = "session.json"):
     from hiro.devices.scrcpy_session import ScrcpySessionHub
 
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
@@ -461,7 +469,7 @@ def _make_hub_rig(tmp_path: Path, *, pin: bool = False):
     dev = ScrcpyDevice(
         serial="R52W300HUB", adb="adb", server_path=srv_file, run=fake_run, popen=fake_popen, _direct=True
     )
-    session_file = tmp_path / "session.json"
+    session_file = tmp_path / filename
     hub = ScrcpySessionHub(dev, session_file, pin=pin)
     hub.start()
     return hub, session_file, fake, events
@@ -535,3 +543,133 @@ def test_scrcpy_session_noop_for_other_devices():
 
     with scrcpy_session({"HIRO_DEVICE": "dmm"}) as sf:
         assert sf is None
+
+
+def test_find_active_session_drops_dead_hub_and_matches_new_display(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hiro.devices import scrcpy_session as ss
+
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    hub, session_file, fake, _events = _make_hub_rig(tmp_path, pin=True)
+    try:
+        # 1) 虚拟屏规格不匹配时不复用
+        assert (
+            ss.find_active_session(
+                env={"HIRO_SCRCPY_SESSION": str(session_file)},
+                display_mode="virtual",
+                new_display="1080x1920/420",
+            )
+            is None
+        )
+        assert (
+            ss.find_active_session(
+                env={"HIRO_SCRCPY_SESSION": str(session_file)},
+                display_mode="virtual",
+                new_display="720x1280/320",
+            )
+            is not None
+        )
+
+        # 2) 视频流断开（alive=False）时清理死 Hub，不继续复用
+        monkeypatch.setattr(hub.dev, "alive", lambda: False)
+        assert ss.find_active_session(env={"HIRO_SCRCPY_SESSION": str(session_file)}) is None
+        assert hub._done.wait(timeout=3.0)
+        assert not session_file.exists()
+    finally:
+        hub.shutdown(close_app=False)
+        fake.close()
+
+
+def test_scrcpy_session_keeps_persistent_or_preserved_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hiro.devices import scrcpy_session as ss
+
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    hub, session_file, fake, events = _make_hub_rig(tmp_path, pin=True, filename="session-hub.json")
+    try:
+        hub._persistent = True
+        env = {"HIRO_DEVICE": "scrcpy"}
+        with ss.scrcpy_session(env) as sf:
+            assert sf == session_file
+        assert hub._done.is_set() is False
+        assert "force_stop" not in events
+
+        hub._persistent = False
+        with ss.scrcpy_session(env, preserve_if=lambda: True) as sf2:
+            assert sf2 == session_file
+        assert hub._done.is_set() is False
+        assert "force_stop" not in events
+    finally:
+        hub.shutdown(close_app=False)
+        fake.close()
+
+
+def test_close_session_keeps_file_when_ping_times_out_for_live_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+    import os
+
+    from hiro.devices import scrcpy_session as ss
+
+    sf = tmp_path / "session-live.json"
+    sf.write_text(json.dumps({"pid": os.getpid(), "port": 1, "token": "tok"}), encoding="utf-8")
+    monkeypatch.setattr(ss, "ping_session", lambda *_a, **_kw: None)
+    assert ss.close_session(sf) is False
+    assert sf.exists()
+
+
+def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
+    srv_file = tmp_path / "scrcpy-server-v5.0.1"
+    srv_file.write_bytes(b"fake-server")
+    adb_calls: list[list[str]] = []
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    stop = threading.Event()
+
+    def accept_and_drop():
+        accepted: list[socket.socket] = []
+        while not stop.is_set():
+            try:
+                srv.settimeout(0.2)
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            if not accepted:
+                conn.sendall(b"\x00")  # dummy byte，然后未发 SESSION 即断流
+            accepted.append(conn)
+            if len(accepted) == 2:
+                for c in accepted:
+                    with contextlib.suppress(OSError):
+                        c.close()
+
+    t = threading.Thread(target=accept_and_drop, daemon=True)
+    t.start()
+
+    def fake_run(argv: list[str], timeout: float):
+        adb_calls.append(argv)
+        if "get-state" in argv:
+            return 0, b"device\n", b""
+        if "forward" in argv and "--remove" not in argv:
+            return 0, f"{port}\n".encode(), b""
+        return 0, b"", b""
+
+    dev = ScrcpyDevice(
+        serial="R52W300FAIL",
+        adb="adb",
+        server_path=srv_file,
+        run=fake_run,
+        popen=lambda cmd, **_kw: _FakeProc(cmd),
+        _direct=True,
+    )
+    try:
+        with pytest.raises(DeviceError):
+            dev.connect()
+        assert not any("force-stop" in argv for argv in adb_calls)
+    finally:
+        stop.set()
+        with contextlib.suppress(OSError):
+            srv.close()
+        t.join(timeout=2.0)
+        dev.close()

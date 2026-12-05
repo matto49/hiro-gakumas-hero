@@ -1079,46 +1079,47 @@ class Job:
         env = self.child_env()
         self._scrcpy_session: Path | None = None
         self._scrcpy_env: dict | None = None
-        from hiro.devices.scrcpy_session import SESSION_ENV, close_session, ensure_session, is_scrcpy_device
+        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, close_session, is_scrcpy_device
 
         if is_scrcpy_device(env) and not env.get(SESSION_ENV):
-            sf, _ = ensure_session(env=env, pin=True, owner_pid=os.getpid())
+            sf, info, created = acquire_session(env=env, pin=True, owner_pid=os.getpid())
             env[SESSION_ENV] = str(sf)
-            self._scrcpy_session = sf
-            self._scrcpy_env = dict(env)
-        argv = self.kind.argv(self.params, self.dir)
-        kw = {}
-        if (
-            sys.platform == "win32"
-        ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
-            kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        else:
-            kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
-        self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
-        self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
+            if created and not info.get("persistent"):
+                self._scrcpy_session = sf
+                self._scrcpy_env = dict(env)
+        pumping = False  # _pump 起来以后由它的 finally 释放防睡眠与 scrcpy 会话
         try:
-            self.strategy_warnings()
-        except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
-            self.emit("log", f"插件配置检查出错：{e}")
-        self.proc = subprocess.Popen(
-            argv,
-            cwd=self.work,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **kw,
-        )
-        from hiro.cli import keep_awake
+            argv = self.kind.argv(self.params, self.dir)
+            kw = {}
+            if (
+                sys.platform == "win32"
+            ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
+                kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            else:
+                kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
+            self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
+            self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
+            try:
+                self.strategy_warnings()
+            except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
+                self.emit("log", f"插件配置检查出错：{e}")
+            self.proc = subprocess.Popen(
+                argv,
+                cwd=self.work,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **kw,
+            )
+            from hiro.cli import keep_awake
 
-        self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
-        if self._awake is not None:
-            self._awake.acquire()
-        pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
-        try:
+            self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
+            if self._awake is not None:
+                self._awake.acquire()
             self._save()
             self._tail_pos = 0
             self._frame_pos: dict[str, int] = {}  # frames/ 和 live/ 两个索引各读到哪
@@ -1128,14 +1129,15 @@ class Job:
             pumping = True
             threading.Thread(target=self._tail_trace, daemon=True).start()
         except BaseException:
-            # 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
-            # 再释放防睡眠，不然子进程成孤儿接着点游戏、机器一直不睡（#216 review / CodeRabbit）
+            # Popen / 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
+            # 再释放防睡眠与 scrcpy 会话，不然子进程成孤儿、虚拟屏一直占着（#216 review / CodeRabbit）
             if not pumping:
-                try:
-                    _signal_tree(self.proc, kill=True)
-                    self.proc.wait(STOP_GRACE)
-                except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
-                    pass
+                if self.proc is not None:
+                    try:
+                        _signal_tree(self.proc, kill=True)
+                        self.proc.wait(STOP_GRACE)
+                    except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
+                        pass
                 if (awake := self._awake) is not None:
                     self._awake = None
                     awake.release()

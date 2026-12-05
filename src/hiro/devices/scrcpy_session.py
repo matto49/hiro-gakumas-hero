@@ -2,8 +2,8 @@
 
 生命周期：
 1. 启动时：先由后台会话进程打开 scrcpy 虚拟屏（或附着主屏），再在虚拟屏内拉起游戏；
-2. 运行中：同一任务链（collect-all / prepare_start / play_game / 服务 Job）及同进程内多次 open_device()
-   复用同一个本地回环会话，中间步骤 close() 只断开客户端连接，不销毁虚拟屏；
+2. 运行中：同一任务链（collect-all / prepare_start / play_game / 服务 Job）或包在 scrcpy_session()
+   内的同进程多次 open_device() 复用同一个本地回环会话，中间步骤 close() 只断开客户端连接，不销毁虚拟屏；
 3. 结束时：先强停应用（am force-stop），再关闭 scrcpy-server 释放虚拟屏。
 """
 
@@ -17,13 +17,14 @@ import logging
 import os
 import secrets
 import socket
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -42,8 +43,22 @@ def is_scrcpy_device(env: Mapping[str, str] | None = None) -> bool:
 
 
 def session_dir() -> Path:
-    d = Path(tempfile.gettempdir()) / "hiro-scrcpy"
-    d.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        d = Path(tempfile.gettempdir()) / "hiro-scrcpy"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    uid = os.getuid()
+    runtime = (os.environ.get("XDG_RUNTIME_DIR") or "").strip()
+    d = Path(runtime) / "hiro-scrcpy" if runtime else Path(tempfile.gettempdir()) / f"hiro-scrcpy-{uid}"
+    if d.exists():
+        if d.is_symlink() or not d.is_dir():
+            raise DeviceUnavailable(f"不安全的 scrcpy 会话目录：{d}")
+        st = d.stat()
+        if st.st_uid != uid or (stat.S_IMODE(st.st_mode) & 0o077):
+            raise DeviceUnavailable(f"scrcpy 会话目录权限过宽或属主不匹配：{d}")
+    else:
+        d.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
     return d
 
 
@@ -108,9 +123,17 @@ def _read_session_info(path: Path) -> dict | None:
 
 def _write_session_info(path: Path, info: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        if os.name != "nt":
+            os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(json.dumps(info, ensure_ascii=False))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _pid_alive(pid: int | None) -> bool:
@@ -175,6 +198,7 @@ def find_active_session(
     env: Mapping[str, str] | None = None,
     serial: str = "",
     display_mode: str = "",
+    new_display: str = "",
     codec: str = "",
     package: str = "",
 ) -> tuple[Path, dict] | None:
@@ -182,11 +206,14 @@ def find_active_session(
     candidates: list[Path] = []
     if explicit := (src.get(SESSION_ENV) or "").strip():
         candidates.append(Path(explicit))
+    want_display = (display_mode or src.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower()
+    want_new_display = (new_display or src.get("HIRO_SCRCPY_NEW_DISPLAY") or "").strip()
+    want_codec = (codec or src.get("HIRO_SCRCPY_CODEC") or "").strip().lower()
     default_path = default_session_file(
         serial=serial,
-        display_mode=display_mode or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual"),
-        new_display=src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320",
-        codec=codec or (src.get("HIRO_SCRCPY_CODEC") or "h265"),
+        display_mode=want_display or "virtual",
+        new_display=want_new_display or "720x1280/320",
+        codec=want_codec or "h265",
         package=package or "com.bandainamcoent.idolmaster_gakuen",
         env={k: v for k, v in src.items() if k != SESSION_ENV},
     )
@@ -197,8 +224,6 @@ def find_active_session(
             candidates.append(p)
 
     want_serial = (serial or src.get("HIRO_ADB") or "").strip()
-    want_display = (display_mode or src.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower()
-    want_codec = (codec or src.get("HIRO_SCRCPY_CODEC") or "").strip().lower()
     for p in candidates:
         if not p.is_file():
             continue
@@ -208,9 +233,23 @@ def find_active_session(
                 with contextlib.suppress(OSError):
                     p.unlink()
             continue
+        if live.get("alive") is False:
+            # 设备断线导致视频流已死：关闭旧 Hub 并清理会话文件，让后续新建干净会话
+            with contextlib.suppress(OSError, EOFError, ValueError, DeviceError):
+                _rpc_once(live, {"op": "shutdown", "close_app": False}, timeout=2.0)
+            with contextlib.suppress(OSError):
+                p.unlink()
+            continue
         if want_serial and live.get("serial") and live["serial"] != want_serial:
             continue
         if want_display and live.get("display_mode") and live["display_mode"] != want_display:
+            continue
+        if (
+            (want_display == "virtual" or (not want_display and live.get("display_mode") == "virtual"))
+            and want_new_display
+            and live.get("new_display")
+            and live["new_display"] != want_new_display
+        ):
             continue
         if want_codec and live.get("codec") and live["codec"] != want_codec:
             continue
@@ -227,7 +266,8 @@ def _session_lock(path: Path):
     lock_path = path.with_suffix(".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(lock_path)
-    lock.acquire(blocking=True)
+    if not lock.acquire(blocking=True):
+        raise DeviceUnavailable(f"等待 scrcpy 会话锁超时：{lock_path}")
     try:
         yield
     finally:
@@ -424,7 +464,7 @@ def _spawn_hub(
     raise DeviceUnavailable(f"scrcpy 会话进程启动超时（{timeout:.0f}s）")
 
 
-def ensure_session(
+def acquire_session(
     *,
     env: Mapping[str, str] | None = None,
     session_file: Path | None = None,
@@ -442,7 +482,7 @@ def ensure_session(
     pin: bool = False,
     owner_pid: int | None = None,
     persistent: bool = False,
-) -> tuple[Path, dict]:
+) -> tuple[Path, dict, bool]:
     src = os.environ if env is None else env
     target = session_file or default_session_file(
         serial=serial,
@@ -453,11 +493,13 @@ def ensure_session(
         env=src,
     )
     with _session_lock(target):
-        if found := find_active_session(env=src, serial=serial, display_mode=display, codec=codec, package=package):
+        if found := find_active_session(
+            env=src, serial=serial, display_mode=display, new_display=new_display, codec=codec, package=package
+        ):
             path, info = found
-            if pin:
+            if pin and not info.get("persistent"):
                 _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
-            return path, info
+            return path, info, False
         info = _spawn_hub(
             target,
             env=src,
@@ -476,7 +518,12 @@ def ensure_session(
             owner_pid=owner_pid,
             persistent=persistent,
         )
-        return target, info
+        return target, info, True
+
+
+def ensure_session(**kwargs) -> tuple[Path, dict]:
+    path, info, _created = acquire_session(**kwargs)
+    return path, info
 
 
 def connect_client(**kwargs) -> ScrcpySessionClient:
@@ -504,9 +551,11 @@ def close_session(
         return False
     if info is None:
         raw = _read_session_info(target)
+        if raw is not None and _pid_alive(raw.get("pid")):
+            return False
         with contextlib.suppress(OSError):
             target.unlink()
-        return raw is not None
+        return False
     try:
         resp = _rpc_once(info, {"op": "shutdown", "close_app": close_app}, timeout=timeout)
         ok = bool(resp.get("ok"))
@@ -527,8 +576,12 @@ def close_session(
 
 
 @contextmanager
-def scrcpy_session(env: dict[str, str] | None = None):
-    """在顶层任务期间固定单条 scrcpy 会话：启动时先开虚拟屏再拉起软件，结束时先关应用再关虚拟屏。"""
+def scrcpy_session(
+    env: dict[str, str] | None = None,
+    *,
+    preserve_if: Callable[[], bool] | None = None,
+):
+    """在顶层任务期间固定单条 scrcpy 会话：启动时先开虚拟屏再拉起软件，结束时先关应用再关虚拟屏；借用已存在的持久会话时退出不关。"""
     target_env = os.environ if env is None else env
     if not is_scrcpy_device(target_env):
         yield None
@@ -536,7 +589,7 @@ def scrcpy_session(env: dict[str, str] | None = None):
     if (existing := (target_env.get(SESSION_ENV) or "").strip()) and ping_session(Path(existing)) is not None:
         yield None
         return
-    path, _info = ensure_session(env=target_env, pin=True, owner_pid=os.getpid())
+    path, info, created = acquire_session(env=target_env, pin=True, owner_pid=os.getpid())
     had = SESSION_ENV in target_env
     prev = target_env.get(SESSION_ENV)
     had_owner = SESSION_OWNER_ENV in target_env
@@ -556,7 +609,9 @@ def scrcpy_session(env: dict[str, str] | None = None):
             target_env[SESSION_OWNER_ENV] = prev_owner
         else:
             target_env.pop(SESSION_OWNER_ENV, None)
-        close_session(path, env=target_env, close_app=None)
+        keep = preserve_if is not None and preserve_if()
+        if created and not info.get("persistent") and not keep:
+            close_session(path, env=target_env, close_app=None)
 
 
 class ScrcpySessionHub:
@@ -579,6 +634,7 @@ class ScrcpySessionHub:
         self._pinned = pin
         self._persistent = persistent
         self._owner_pid = owner_pid
+        self._watcher_started = False
         self._closing = False
         self._done = threading.Event()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -600,14 +656,19 @@ class ScrcpySessionHub:
             "package": self.dev.package,
             "adb": self.dev.adb,
             "virtual": self.dev.virtual,
+            "persistent": self._persistent,
         }
+
+    def _ensure_owner_watcher(self) -> None:
+        if self._owner_pid and not self._persistent and not self._watcher_started:
+            self._watcher_started = True
+            threading.Thread(target=self._watch_owner, name="scrcpy-hub-owner", daemon=True).start()
 
     def start(self) -> None:
         self.dev.connect()
         _write_session_info(self.session_file, self.info())
         threading.Thread(target=self._accept_loop, name="scrcpy-hub-accept", daemon=True).start()
-        if self._owner_pid:
-            threading.Thread(target=self._watch_owner, name="scrcpy-hub-owner", daemon=True).start()
+        self._ensure_owner_watcher()
 
     def serve_forever(self) -> None:
         self._done.wait()
@@ -666,8 +727,10 @@ class ScrcpySessionHub:
                             "alive": self.dev.alive(),
                             "serial": self.dev.serial,
                             "display_mode": self.dev.display_mode,
+                            "new_display": self.dev.new_display,
                             "codec": self.dev.codec,
                             "virtual": self.dev.virtual,
+                            "persistent": self._persistent,
                         },
                     )
                     continue
@@ -678,6 +741,7 @@ class ScrcpySessionHub:
                             self._owner_pid = int(req["owner_pid"])
                         if req.get("persistent"):
                             self._persistent = True
+                        self._ensure_owner_watcher()
                     _send_msg(conn, {"ok": True})
                     continue
                 if op == "shutdown":

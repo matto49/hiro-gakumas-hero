@@ -392,7 +392,12 @@ class ScrcpyDevice:
             )
             self._reader_thread.start()
             # 先确认虚拟屏流已建立，再确保无旧屏残留进程后拉起游戏进入该虚拟屏
-            self._session_ready.wait(timeout=5.0)
+            ready = self._session_ready.wait(timeout=5.0)
+            if self._stream_error is not None:
+                err = self._stream_error
+                raise err if isinstance(err, DeviceError) else DeviceUnavailable(f"scrcpy 视频流启动失败：{err}")
+            if not ready:
+                raise DeviceUnavailable("scrcpy 虚拟屏视频流启动超时（未收到首个 SESSION）")
             if self.virtual and self.auto_start_app and self.package:
                 if self._app_running():
                     self.close_app()
@@ -519,10 +524,14 @@ class ScrcpyDevice:
     def _target_coords(self, x: float, y: float) -> tuple[int, int, int, int]:
         if self.screen.native is None:
             self.screenshot()
+        native = self.screen.native
+        assert native is not None
+        with self._frame_cond:
+            live_size = self._video_size
+        if live_size is not None and (live_size[0] > live_size[1]) != (native[0] > native[1]):
+            raise DeviceUnavailable("设备横竖屏刚刚切换，请重新截图定位后再操作")
         nx, ny = self.screen.to_native(x, y)
-        size = self._video_size or self.screen.native
-        assert size is not None
-        return nx, ny, size[0], size[1]
+        return nx, ny, native[0], native[1]
 
     def tap(self, x: int, y: int) -> None:
         if self._client is not None:
@@ -663,11 +672,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.close_session or args.session == "stop":
-        from .scrcpy_session import close_session
+        from .scrcpy_session import close_session, find_active_session
 
+        had_session = find_active_session(display_mode=args.display or "", codec=args.codec or "") is not None
         closed = close_session(close_app=not args.no_close_app)
+        if had_session and not closed:
+            print("scrcpy 会话关闭失败（未能确认停止）", file=sys.stderr)
+            return 1
         if args.session == "stop":
-            print("scrcpy 会话已关闭（已先关闭应用并释放虚拟屏）" if closed else "当前没有运行中的 scrcpy 会话")
+            if closed:
+                tail = "（仅释放虚拟屏）" if args.no_close_app else "（已先关闭应用并释放虚拟屏）"
+                print(f"scrcpy 会话已关闭{tail}")
+            else:
+                print("当前没有运行中的 scrcpy 会话")
         return 0
 
     if args.session == "start":

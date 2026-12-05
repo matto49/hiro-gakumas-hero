@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import os
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -29,17 +30,21 @@ def ensure_server(dest_dir: Path = DEFAULT_DIR, *, force: bool = False) -> Path:
     target = dest_dir / SERVER_NAME
     if not force and target.is_file() and sha256_file(target) == SERVER_SHA256:
         return target
-    tmp = target.with_suffix(".part")
     req = urllib.request.Request(SERVER_URL, headers={"User-Agent": "hiro-gakumas-hero"})
-    with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:  # noqa: S310
-        while chunk := resp.read(1 << 16):
-            out.write(chunk)
-    digest = sha256_file(tmp)
-    if digest != SERVER_SHA256:
+    fd, tmp_name = tempfile.mkstemp(dir=dest_dir, prefix=f".{SERVER_NAME}.", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+            while chunk := resp.read(1 << 16):
+                out.write(chunk)
+        digest = sha256_file(tmp)
+        if digest != SERVER_SHA256:
+            raise RuntimeError(f"{SERVER_NAME} SHA256 不匹配：期望 {SERVER_SHA256}，实际 {digest}")
+        os.replace(tmp, target)
+        return target
+    except BaseException:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"{SERVER_NAME} SHA256 不匹配：期望 {SERVER_SHA256}，实际 {digest}")
-    os.replace(tmp, target)
-    return target
+        raise
 
 
 def main() -> int:
