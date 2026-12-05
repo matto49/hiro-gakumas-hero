@@ -362,6 +362,8 @@ def _sim_test_defaults(request, monkeypatch):
     标了 sim_master 的用例要真跑模拟，没构建主数据（vendor/gakumas-player/scripts/fetch_master.py）时跳过。"""
     # 决策点补全的 LLM 路径缺省全开（用户 11-14）；别的用例给了 MockLLM 也只验原来的规则 / LLM 调用，这里统一关，要测的用例自己 setenv
     monkeypatch.setenv("HIRO_PRODUCE_LLM", "off")
+    # 开局前核账号（N218）缺省开：会在对局命令外面多包一层 hiro.account_guard。测命令形状的用例统一关，要测的用例自己 delenv / setenv
+    monkeypatch.setenv("HIRO_ACCOUNT_CHECK", "0")
     try:
         from hiro.brain import deciders, drinks
         from hiro.sim import interval as iv
@@ -388,6 +390,20 @@ def _no_real_hiro_home(monkeypatch):
     要用数据目录的用例自己 setenv（tests/cli 的 hiro_home 夹具会设）。"""
     monkeypatch.delenv("HIRO_HOME", raising=False)
     monkeypatch.delenv("HIRO_JOB_ID", raising=False)
+    # 没设 HIRO_HOME 时 hiro_home() 回落到开发机真的数据目录：续跑找 trace / 写 run.json 会读到开发机的当前账号（N205），
+    # 测试里没显式给目录、也没 setenv HIRO_HOME 就当作不知道账号；用例 setenv 了 HIRO_HOME 或传 home 就照常读那个库
+    import os
+
+    from hiro.state import idol_locks
+
+    real = idol_locks.current_account_info
+
+    def guarded(home=None):
+        if home is None and not os.environ.get("HIRO_HOME"):
+            return None, None
+        return real(home)
+
+    monkeypatch.setattr(idol_locks, "current_account_info", guarded)
 
 
 @pytest.fixture(autouse=True)

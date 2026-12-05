@@ -97,7 +97,22 @@ def _skipped(kind: str, out: Path) -> list[str]:
 def _one(
     job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None
 ) -> int:
-    """做一步：跑扫描任务、入库（回忆按片扫描失败时改整表扫描）。返回这一步的退出码。"""
+    """做一步：跑扫描任务、入库（回忆按片扫描失败时改整表扫描）。返回这一步的退出码。
+    N218：一键全收集开始前账号已核过一次，子任务不再每步包 hiro.account_guard 重复读账号——argv 在调用时读开关，所以算 argv 之前先关，做完恢复。"""
+    old = os.environ.get("HIRO_ACCOUNT_CHECK")
+    os.environ["HIRO_ACCOUNT_CHECK"] = "0"
+    try:
+        return _one_step(job_dir, i, kind, job_kind, label, runner, importer, flag)
+    finally:
+        if old is None:
+            os.environ.pop("HIRO_ACCOUNT_CHECK", None)
+        else:
+            os.environ["HIRO_ACCOUNT_CHECK"] = old
+
+
+def _one_step(
+    job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None
+) -> int:
     from hiro.cli.jobs import KINDS
 
     k = KINDS[job_kind]
@@ -171,7 +186,18 @@ def _one(
               "请在游戏回忆选择页点击「ソート・フィルタ」→「フィルタをリセット」后重试", flush=True)  # fmt: skip
     if r.returncode != 0:
         return r.returncode or 1
+    if kind == "memories" and (left := _pending(out)):
+        # 退出码 0 但还有片没扫完（选择页中途被关、重开后接着扫，N218，#380 CodeRabbit）：不算完成，重试会补这几片
+        print(f"一键全收集：第 {i} 步（{label}）还有 {len(left)} 片没扫完：{'、'.join(left)}，重试会补", flush=True)
+        return 1
     return 0
+
+
+def _pending(out: Path) -> list[str]:
+    try:
+        return list(json.loads(out.read_text(encoding="utf-8")).get("pending") or [])
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 SLICE_FILTER_EXIT = 6  # 同 hiro.memory_scan.SLICE_FILTER_EXIT（这里不导入 memory_scan：它会拉起设备、视觉等模块）
