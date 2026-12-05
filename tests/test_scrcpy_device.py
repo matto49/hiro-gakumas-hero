@@ -673,3 +673,20 @@ def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
             srv.close()
         t.join(timeout=2.0)
         dev.close()
+
+
+def test_acquire_session_refuses_mismatched_live_hub_on_explicit_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hiro.devices import scrcpy_session as ss
+
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    hub, session_file, fake, _events = _make_hub_rig(tmp_path, pin=True, filename="session-explicit.json")
+    try:
+        with pytest.raises(DeviceUnavailable, match="不匹配"):
+            ss.acquire_session(
+                env={"HIRO_DEVICE": "scrcpy", "HIRO_SCRCPY_SESSION": str(session_file)},
+                serial="OTHER_SERIAL",
+                new_display="1080x1920/420",
+            )
+    finally:
+        hub.shutdown(close_app=False)
+        fake.close()

@@ -344,3 +344,17 @@ def test_keep_scene_preserved_even_after_earlier_step_failure(tmp_path, monkeypa
     rc = collect_all.run(tmp_path, ["supports", "memories"], runner=runner, importer=lambda *_a, **_kw: {"count": 0})
     assert rc == 1
     assert preserved == [True]
+
+
+def test_memory_step_with_pending_slices_is_not_complete(tmp_path, capsys):
+    """#380 CodeRabbit：回忆这步退出码 0 但还有片没扫完（选择页中途被关、重开后接着扫）：不算完成，写明哪几片，重试会补。"""
+
+    def runner(argv, env=None):
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"slices": [{"key": "logic:hajime"}], "pending": ["logic:hajime"]}, f)
+        return R(0)
+
+    rc = collect_all.run(tmp_path, ["memories"], runner=runner, importer=lambda k, inv, source: {"count": 1})
+    out = capsys.readouterr().out
+    assert rc != 0 and "logic:hajime" in out and "运行出错" in out and "失败 1 步（回忆）" in out

@@ -193,6 +193,41 @@ def ping_session(path: Path, *, timeout: float = 1.5) -> dict | None:
     return {**info, **resp}
 
 
+def _want_filters(
+    *,
+    env: Mapping[str, str],
+    serial: str = "",
+    display_mode: str = "",
+    new_display: str = "",
+    codec: str = "",
+    package: str = "",
+) -> dict[str, str]:
+    return {
+        "serial": (serial or env.get("HIRO_ADB") or "").strip(),
+        "display_mode": (display_mode or env.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower(),
+        "new_display": (new_display or env.get("HIRO_SCRCPY_NEW_DISPLAY") or "").strip(),
+        "codec": (codec or env.get("HIRO_SCRCPY_CODEC") or "").strip().lower(),
+        "package": package,
+    }
+
+
+def _session_matches(live: Mapping[str, object], want: Mapping[str, str]) -> bool:
+    if want["serial"] and live.get("serial") and live["serial"] != want["serial"]:
+        return False
+    if want["display_mode"] and live.get("display_mode") and live["display_mode"] != want["display_mode"]:
+        return False
+    if (
+        (want["display_mode"] == "virtual" or (not want["display_mode"] and live.get("display_mode") == "virtual"))
+        and want["new_display"]
+        and live.get("new_display")
+        and live["new_display"] != want["new_display"]
+    ):
+        return False
+    if want["codec"] and live.get("codec") and live["codec"] != want["codec"]:
+        return False
+    return not (want["package"] and live.get("package") and live["package"] != want["package"])
+
+
 def find_active_session(
     *,
     env: Mapping[str, str] | None = None,
@@ -206,14 +241,14 @@ def find_active_session(
     candidates: list[Path] = []
     if explicit := (src.get(SESSION_ENV) or "").strip():
         candidates.append(Path(explicit))
-    want_display = (display_mode or src.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower()
-    want_new_display = (new_display or src.get("HIRO_SCRCPY_NEW_DISPLAY") or "").strip()
-    want_codec = (codec or src.get("HIRO_SCRCPY_CODEC") or "").strip().lower()
+    want = _want_filters(
+        env=src, serial=serial, display_mode=display_mode, new_display=new_display, codec=codec, package=package
+    )
     default_path = default_session_file(
         serial=serial,
-        display_mode=want_display or "virtual",
-        new_display=want_new_display or "720x1280/320",
-        codec=want_codec or "h265",
+        display_mode=want["display_mode"] or "virtual",
+        new_display=want["new_display"] or "720x1280/320",
+        codec=want["codec"] or "h265",
         package=package or "com.bandainamcoent.idolmaster_gakuen",
         env={k: v for k, v in src.items() if k != SESSION_ENV},
     )
@@ -223,7 +258,6 @@ def find_active_session(
         if p not in candidates:
             candidates.append(p)
 
-    want_serial = (serial or src.get("HIRO_ADB") or "").strip()
     for p in candidates:
         if not p.is_file():
             continue
@@ -240,20 +274,7 @@ def find_active_session(
             with contextlib.suppress(OSError):
                 p.unlink()
             continue
-        if want_serial and live.get("serial") and live["serial"] != want_serial:
-            continue
-        if want_display and live.get("display_mode") and live["display_mode"] != want_display:
-            continue
-        if (
-            (want_display == "virtual" or (not want_display and live.get("display_mode") == "virtual"))
-            and want_new_display
-            and live.get("new_display")
-            and live["new_display"] != want_new_display
-        ):
-            continue
-        if want_codec and live.get("codec") and live["codec"] != want_codec:
-            continue
-        if package and live.get("package") and live["package"] != package:
+        if not _session_matches(live, want):
             continue
         return p, live
     return None
@@ -501,9 +522,17 @@ def acquire_session(
                 _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
             return path, info, False
         if target.is_file() and (raw := _read_session_info(target)) is not None and _pid_alive(raw.get("pid")):
-            # 进程还活着但刚才 ping 超时：再确认一次，避免覆盖仍在占用设备的旧 Hub
+            # 进程还活着但刚才 ping 超时：再确认一次，且仍须校对配置与设备匹配，不跨设备/跨分辨率误复用
+            want = _want_filters(
+                env=src, serial=serial, display_mode=display, new_display=new_display, codec=codec, package=package
+            )
             live = ping_session(target, timeout=2.0)
             if live is not None and live.get("alive") is not False:
+                if not _session_matches(live, want):
+                    raise DeviceUnavailable(
+                        f"scrcpy 会话（{live.get('serial')}/{live.get('display_mode')}/{live.get('new_display')}）"
+                        "与当前请求配置不匹配，请取消 HIRO_SCRCPY_SESSION 或先执行 --session stop"
+                    )
                 if pin and not live.get("persistent"):
                     _rpc_once(live, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
                 return target, live, False
