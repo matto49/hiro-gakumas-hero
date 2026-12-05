@@ -60,6 +60,39 @@ def test_checkpoint_ack_exists_only_while_automation_is_waiting(tmp_path, monkey
     assert not flag.with_suffix(".flag.ready").exists()
 
 
+def test_opening_checkpoint_pauses_without_run_watcher(tmp_path, monkeypatch):
+    import threading
+
+    flag = tmp_path / "pause.flag"
+    flag.touch()
+    monkeypatch.setattr(loop.pause_flag, "FLAG", flag)
+    monkeypatch.setattr(loop.pause_flag, "ENABLED", True)
+    monkeypatch.setattr(loop.pause_flag, "POLL", 0.01)
+    monkeypatch.setattr(loop.pause_flag, "_state", {"since": None, "total": 0.0})
+    rt = loop.Runtime(NS(name="test"), lambda img: None)
+    ready = flag.with_suffix(".flag.ready")
+    entered, passed = threading.Event(), threading.Event()
+    touch = type(flag).touch
+
+    def acknowledge(path, *args, **kwargs):
+        touch(path, *args, **kwargs)
+        if path == ready:
+            entered.set()
+
+    monkeypatch.setattr(type(flag), "touch", acknowledge)
+    worker = threading.Thread(target=lambda: (rt.checkpoint(), passed.set()))
+    worker.start()
+    try:
+        assert entered.wait(2)
+        assert ready.exists() and not passed.is_set()
+        assert loop.pause_flag.paused()
+    finally:
+        flag.unlink(missing_ok=True)
+        worker.join(2)
+    assert passed.is_set() and not ready.exists()
+    assert not loop.pause_flag.paused()
+
+
 def test_unavailable_stream_reports_chinese_error_as_json(monkeypatch):
     from hiro.devices.base import DeviceUnavailable
 
