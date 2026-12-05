@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
-PROGRESS_EVERY = 5  # 每读几页打一行进度
+PROGRESS_EVERY = 1  # 每页更新，避免分片全读时几分钟只有「开始」
 
 COL_X = (140, 360, 580)
 CELL_W, CELL_H_MIN = 210, 100
