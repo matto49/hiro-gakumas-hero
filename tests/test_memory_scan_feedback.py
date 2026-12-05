@@ -61,6 +61,8 @@ def test_existing_full_scan_without_empty_snapshot_keeps_original_entry(monkeypa
         formation_menu, "open_picker", lambda *a, **kw: {"mode": "hif", "set": 20, "used": None, "empty": False}
     )
     assert memory_scan.open_scan_picker(None, NS(), [], {}, sliced=True)["set"] == 20
+    monkeypatch.setattr(formation_menu, "open_picker", lambda *a, **kw: None)
+    assert memory_scan.open_scan_picker(None, NS(), [], {}, sliced=False) is None
 
 
 def test_offset_baseline_explains_why_incremental_cannot_reuse_it(tmp_path, caplog):

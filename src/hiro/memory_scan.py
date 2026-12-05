@@ -113,32 +113,35 @@ def _formation_rows() -> list[dict]:
         return []
 
 
-def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -> dict:
+def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -> dict | None:
     """快照里的空编成被占用时尝试下一个；现场确认全空后才作为无偏移基线。"""
     from hiro.produce import formation_menu
 
     eligible = list(rows)
     tried = False
     original = None
-    choice = None
+    picked: list[tuple[str, int] | None] = [None]
 
     def choose(mode):
-        nonlocal choice
         choice = pick_empty_set(eligible, mode, arch)
+        picked[0] = choice
         if choice is None and tried:
             raise RuntimeError("记录中的空回忆编成均未通过现场核对，未建立带偏移的增量基线；请留出空编成后重扫")
         return choice
 
     while True:
-        choice = None
-        where = formation_menu.open_picker(
+        picked[0] = None
+        where: dict | None = formation_menu.open_picker(
             formation_menu.tool_device(d),
             "memory",
             ready=lambda img: picker_open(picker.ocr(img)),
             use_set=choose if sliced else None,
         )
+        if where is None:
+            return None
         if original is None:
             original = where["mode"], where["set"]
+        choice = picked[0]
         if not sliced or where.get("empty") or choice is None:
             where.update(mode=original[0], set=original[1])
             return where
