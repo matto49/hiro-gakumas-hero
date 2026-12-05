@@ -935,6 +935,8 @@ def scan(
         # 先告诉调用方保留现场，再截图存证据：截图 / 存盘出错时收尾也不能点回首页（#110 review）
         picker.formation_may_have_changed = True
         closed = True
+        if pipeline is not None:
+            inv["entries"] = pipeline.records()
         picker.snap(picker.shoot(), f"page{pages:03d}-picker-closed")
         last_cell = cur_cell if cur_cell is not None else (inv["entries"][-1]["cell"] if inv["entries"] else None)
         inv["aborted"] = (

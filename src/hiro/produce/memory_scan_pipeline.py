@@ -44,9 +44,11 @@ class MemoryReads:
         used_btn = first_btn
         if not flipped:
             picker.ensure_open(img=second)
-            picker.click(*alt_btn)
+            cur2 = mp.detail_page(picker._detail_ocr(second))
+            retry_btn = (mp.PAGE_NEXT if cur2 == 1 else mp.PAGE_PREV) if cur2 in (1, 2) else alt_btn
+            picker.click(*retry_btn)
             flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
-            used_btn = alt_btn
+            used_btn = retry_btn
         picker.ensure_open(img=second)
         if not flipped:
             return
@@ -98,6 +100,8 @@ class MemoryReads:
         bad = {r["slot"]: i for i, r in enumerate(entries) if r.get("suspect")}
         if not bad:
             return
+        if callable(ensure_open := getattr(self.picker, "ensure_open", None)):
+            ensure_open()
         logger.info("回忆扫描：仅补读 %d 格", len(bad))
         for row, cells in mp.iter_rows(self.picker):
             for cell in cells:

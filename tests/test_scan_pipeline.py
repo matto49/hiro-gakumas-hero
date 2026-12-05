@@ -1,3 +1,5 @@
+import json
+import time
 from threading import Event
 from types import SimpleNamespace
 
@@ -309,3 +311,87 @@ def test_idol_scan_async_collects_completed_reads_before_list_lost(monkeypatch):
         )
     assert len(exc_info.value.partial["idols"]) == 1
     assert exc_info.value.partial["idols"][0]["character"] == "篠澤広"
+
+
+def test_memory_scan_preserves_completed_pipeline_entries_on_picker_closed(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    monkeypatch.setattr("hiro.vision.deck.card_from_name", lambda name: {"card_id": "c1", "name": name, "upgrade": 0})
+    monkeypatch.setattr(mp, "stats_with_fallback", lambda *_a, **_kw: {"Vo": 1, "Da": 2, "Vi": 3, "hp": 4})
+
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    row = [
+        {
+            "row": 0,
+            "col": 0,
+            "center": [140, 645],
+            "rect": [35, 585, 210, 120],
+            "hash": "h0",
+            "thumb": np.zeros((24, 48)),
+        },
+        {
+            "row": 0,
+            "col": 1,
+            "center": [360, 645],
+            "rect": [255, 585, 210, 120],
+            "hash": "h1",
+            "thumb": np.zeros((24, 48)),
+        },
+    ]
+    monkeypatch.setattr(mp, "page_rows", lambda _img: [row])
+
+    p1_boxes = [
+        ("1/2", 1.0, (340, 520, 380, 545)),
+        ("開始時に獲得", 1.0, (120, 190, 260, 210)),
+        ("テストカード", 1.0, (120, 230, 300, 250)),
+    ]
+    p2_boxes = [("2/2", 1.0, (340, 520, 380, 545)), ("Vo+12", 1.0, (60, 200, 200, 220))]
+
+    class FakePicker:
+        def __init__(self):
+            self.calls = 0
+            self.formation_may_have_changed = False
+            self._page = 1
+            self.first_done = Event()
+
+        def clock(self):
+            return 0.0
+
+        def shoot(self):
+            return frame
+
+        def ocr(self, _img):
+            return [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
+
+        def _detail_ocr(self, img):
+            if img == "p2":
+                self.first_done.set()
+            return p1_boxes if img == "p1" else p2_boxes
+
+        def snap(self, *_a):
+            return None
+
+        def click(self, *_a):
+            return None
+
+        def select_checked(self, _cell):
+            self.calls += 1
+            if self.calls == 2:
+                assert self.first_done.wait(1)
+                time.sleep(0.05)
+                raise mp.PickerClosed("选择页关了")
+            return True, "p1"
+
+        def ensure_open(self, img=None):
+            return []
+
+        def _wait_change(self, _before, _roi):
+            return True, "p2"
+
+    monkeypatch.setattr(mp, "to_top", lambda p: frame)
+    out = tmp_path / "inv.json"
+    inv = mp.scan(FakePicker(), out)
+    assert inv["formation_may_have_changed"] is True
+    assert len(inv["entries"]) == 1
+    assert inv["entries"][0]["slot"] == 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert len(saved["entries"]) == 1
