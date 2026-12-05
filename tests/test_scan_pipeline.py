@@ -395,3 +395,47 @@ def test_memory_scan_preserves_completed_pipeline_entries_on_picker_closed(monke
     assert inv["entries"][0]["slot"] == 0
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert len(saved["entries"]) == 1
+
+
+def test_memory_scan_skips_pipeline_when_native_memory_present(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    monkeypatch.setattr("hiro.vision.deck.card_from_name", lambda name: {"card_id": "c1", "name": name, "upgrade": 0})
+    monkeypatch.setattr(mp, "stats_with_fallback", lambda *_a, **_kw: {"Vo": 1, "Da": 2, "Vi": 3, "hp": 4})
+
+    class UnexpectedPipeline:
+        def __init__(self, *_a, **_kw):
+            raise AssertionError("native_memory 已就绪时不应启动异步 MemoryReads 流水线")
+
+    monkeypatch.setattr("hiro.produce.memory_scan_pipeline.MemoryReads", UnexpectedPipeline)
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    monkeypatch.setattr(mp, "to_top", lambda p: frame)
+    monkeypatch.setattr(mp, "page_rows", lambda _img: [])
+    monkeypatch.setattr(mp, "back_to_picker", lambda *_a: frame)
+    monkeypatch.setattr(mp, "scroll_moved", lambda *_a: (False, frame))
+    monkeypatch.setattr(mp, "_at_end", lambda *_a: None)
+
+    class NativePicker:
+        native_memory = object()
+
+        def clock(self):
+            return 0.0
+
+        def shoot(self):
+            return frame
+
+        def ocr(self, _img):
+            return [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
+
+        def snap(self, *_a):
+            return None
+
+        def swipe(self, *_a):
+            return None
+
+        def click(self, *_a):
+            return None
+
+    out = tmp_path / "native-inv.json"
+    inv = mp.scan(NativePicker(), out, close=False)
+    assert inv["entries"] == []
+    assert "aborted" not in inv

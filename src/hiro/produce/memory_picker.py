@@ -806,7 +806,13 @@ def scan(
     from hiro.produce.scan_pipeline import enabled
 
     pipeline = None
-    if enabled() and known is None and deadline is None and on_entry is None:
+    if (
+        enabled()
+        and getattr(picker, "native_memory", None) is None
+        and known is None
+        and deadline is None
+        and on_entry is None
+    ):
         from hiro.produce.memory_scan_pipeline import MemoryReads
 
         pipeline = MemoryReads(picker)
