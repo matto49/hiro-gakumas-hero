@@ -68,7 +68,7 @@ CONTROL_RETRIES = 3  # 读不到列表按钮时重截重读几次（N40）
 
 
 def aggregate_list(screens: list[dict]) -> dict:
-    """「選択」列表各屏读数（read_support_list，按滚动顺序）→ {cards: {id: {..., new, seen_in: ["list"], pages}}, unknown, screens}。
+    """「選択」列表各屏读数（read_support_list，按滚动顺序）→ {cards: {id: {..., new, seen_in: ["list"]}}, unknown, screens}。
     partial（插画被分页栏挡住）的格不计；认不出卡的格记进 unknown（等级 / 突破 / 属性 + 第几屏），不当新卡。"""
     cards, unknown = {}, []
     for n, scr in enumerate(screens):
@@ -87,14 +87,10 @@ def aggregate_list(screens: list[dict]) -> dict:
                     }
                 )
                 continue
-            e = cards.setdefault(
-                cid, {k: c.get(k) for k in TILE_KEYS} | {"new": c.get("new"), "seen_in": ["list"], "pages": []}
-            )
+            e = cards.setdefault(cid, {k: c.get(k) for k in TILE_KEYS} | {"new": c.get("new"), "seen_in": ["list"]})
             for k in ("level", "breaks"):
                 if e[k] is None and c.get(k) is not None:
                     e[k] = c[k]  # 被底部按钮压住的那一屏读不到等级，换一屏补上
-            if scr.get("page") not in e["pages"]:
-                e["pages"].append(scr.get("page"))
     return {"cards": cards, "unknown": unknown, "screens": len(screens)}
 
 
@@ -107,8 +103,8 @@ def list_scan() -> list[dict]:
     screens, seen = [], set()
 
     def read():
-        """读一屏；读出来缺「次へ / キャンセル」按钮（文字识别那一帧读空，比如 Vision 刚坏、正在换 RapidOCR）就重截重读几次。
-        N40（G2 11-26 Mac rc.7）：翻页时这一帧读空，controls 是 None，直接 r["controls"]["next"] 崩了。"""
+        """读一屏；读出来缺「キャンセル」按钮（文字识别那一帧读空，比如 Vision 刚坏、正在换 RapidOCR）就重截重读几次。
+        N40（G2 11-26 Mac rc.7）：这一帧读空时 controls 是 None，直接取按钮坐标会崩。"""
         got = read_support_list(d.screenshot())
         for _ in range(CONTROL_RETRIES):
             if got is not None and got.get("controls"):

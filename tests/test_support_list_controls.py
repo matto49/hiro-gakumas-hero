@@ -50,6 +50,7 @@ def page(cards, controls=CTRL, pages=2):
 
 
 def test_missing_controls_are_reread(monkeypatch):
+    # page() 默认 pages=2 是选中卡详情栏的页码（1/2），不是库存分页，不应触发翻页
     reads = [page(["a"]), page(["a"]), page([]), page([], None), page([])]
     _screens, dev = _run(monkeypatch, reads)
     assert dev.taps == [(200, 1200)]
@@ -67,3 +68,11 @@ def test_none_frame_is_reread_too(monkeypatch):
     reads = [page(["a"]), page(["a"]), None, page([]), page([])]
     _screens, dev = _run(monkeypatch, reads)
     assert dev.taps == [(200, 1200)]
+
+
+def test_aggregate_list_has_no_inventory_pages_field():
+    """read_support_list 的 page 是选中卡详情栏的页码，不是库存分页，不记进每张卡的 pages。"""
+    m = _load()
+    out = m.aggregate_list([page(["a"]), page(["a", "b"])])
+    assert set(out["cards"]) == {"a", "b"}
+    assert all("pages" not in c for c in out["cards"].values())
