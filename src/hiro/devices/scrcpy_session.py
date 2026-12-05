@@ -500,6 +500,14 @@ def acquire_session(
             if pin and not info.get("persistent"):
                 _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
             return path, info, False
+        if target.is_file() and (raw := _read_session_info(target)) is not None and _pid_alive(raw.get("pid")):
+            # 进程还活着但刚才 ping 超时：再确认一次，避免覆盖仍在占用设备的旧 Hub
+            live = ping_session(target, timeout=2.0)
+            if live is not None and live.get("alive") is not False:
+                if pin and not live.get("persistent"):
+                    _rpc_once(live, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
+                return target, live, False
+            raise DeviceUnavailable(f"已有 scrcpy 会话进程（pid={raw['pid']}）未响应，请先结束或执行 --session stop")
         info = _spawn_hub(
             target,
             env=src,

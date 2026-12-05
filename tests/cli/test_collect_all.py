@@ -314,3 +314,33 @@ def test_menu_unreachable_skips_memories_too(tmp_path, capsys):
     assert len(calls) == 1  # 回忆没跑
     out = capsys.readouterr().out
     assert "编成：跳过（编成菜单进不去）" in out and "回忆：跳过（编成菜单进不去）" in out
+
+
+def test_keep_scene_preserved_even_after_earlier_step_failure(tmp_path, monkeypatch):
+    """前面步骤先返回普通错误码 1，后续步骤触发保留现场(5)时，scrcpy_session 仍必须收到 preserve_if() == True。"""
+    from contextlib import contextmanager
+
+    from hiro.devices import scrcpy_session as ss
+
+    preserved = []
+
+    @contextmanager
+    def fake_session(*_args, preserve_if=None, **_kwargs):
+        try:
+            yield None
+        finally:
+            preserved.append(bool(preserve_if and preserve_if()))
+
+    monkeypatch.setattr(ss, "scrcpy_session", fake_session)
+
+    calls = []
+
+    def runner(argv, env=None):
+        calls.append(argv)
+        if len(calls) == 1:
+            return R(1)
+        return R(5)
+
+    rc = collect_all.run(tmp_path, ["supports", "memories"], runner=runner, importer=lambda *_a, **_kw: {"count": 0})
+    assert rc == 1
+    assert preserved == [True]

@@ -1077,6 +1077,7 @@ class Job:
 
     def start(self) -> None:
         env = self.child_env()
+        self._awake = None
         self._scrcpy_session: Path | None = None
         self._scrcpy_env: dict | None = None
         from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, close_session, is_scrcpy_device
@@ -1138,7 +1139,7 @@ class Job:
                         self.proc.wait(STOP_GRACE)
                     except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
                         pass
-                if (awake := self._awake) is not None:
+                if (awake := getattr(self, "_awake", None)) is not None:
                     self._awake = None
                     awake.release()
                 if (sf := getattr(self, "_scrcpy_session", None)) is not None:
