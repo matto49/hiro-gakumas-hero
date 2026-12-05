@@ -247,6 +247,42 @@ def test_comm_error_retry_cap_stops_and_saves_frame():
     assert interrupts.comm(rt.screen.shot(), rt) == "通信エラー：retry"
 
 
+def _kicked_frame():
+    return frame(
+        [
+            T("通信エラー", 360, 940),
+            T("別の端末でログインされたか、アクセストークンの有効", 360, 1020),
+            T("期限が切れたため、タイトルへ戻ります。", 300, 1060),
+            T("タイトルへ", 380, 1160),
+        ],
+        {**COMM, "y": 940},
+    )
+
+
+def test_comm_error_kicked_stops_without_tapping():
+    """12-05 rc013：别的设备登录 / 令牌过期，框里只有「タイトルへ」。原来 comm 返回 unknown 当成处理过，stop_notice 轮不到，空转
+    十多分钟；现在直接停机写清原因，不点タイトルへ、不重新登录。"""
+    rt, _ = runtime([_kicked_frame()])
+    with pytest.raises(ResumeBlocked, match="别的设备登录"):
+        interrupts.check(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
+def test_comm_error_unknown_buttons_stop_after_a_while():
+    """认出通信エラー、两种按钮都读不到（也不是被挤下线）：先不点，COMM_UNKNOWN_MAX_S 后存帧停机。"""
+    from types import SimpleNamespace as NS
+
+    f = frame([T("通信エラー", 360, 470), T("通信中にエラーが発生しました", 360, 600)], COMM)
+    rt, clock = runtime([f])
+    rt.session = NS(trace=NS(next_seq=lambda: 7, save_frame=lambda seq, img: "frames/00007.jpg"), note=lambda s: None)
+    for _ in range(3):  # 每 50 秒见一次（短于 COMM_RESET_S，不重新计时），到 150 秒超过 COMM_UNKNOWN_MAX_S
+        assert "unknown" in interrupts.comm(rt.screen.shot(), rt)
+        clock.now += 50
+    with pytest.raises(ResumeBlocked, match="没读到.*00007"):  # noqa: RUF043
+        interrupts.comm(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
 def test_interrupt_first_tick_saves_frame():
     """每次中断第一拍存一帧进 trace（同一句 60 秒内不重复存）。"""
     from types import SimpleNamespace as NS
