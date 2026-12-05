@@ -215,40 +215,50 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
     seen: dict[tuple[str, str], dict] = {}
     futures = []
 
-    def check(img=None):
-        frame = shoot() if img is None else img
-        if not on_list(frame):
-            raise ListLost({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                            "complete": False, "idols": list(seen.values())})  # fmt: skip
-        return frame
+    queue: ScanQueue | None = None
 
-    def collect() -> int:
+    def collect(*, allow_cancelled: bool = False) -> int:
         added = 0
         while futures and futures[0].done():
-            head = futures.pop(0).result()
+            fut = futures.pop(0)
+            if allow_cancelled and fut.cancelled():
+                continue
+            head = fut.result()
             if head and card_key(head) not in seen:
                 seen[card_key(head)] = head
                 added += 1
         return added
 
+    def check(img=None):
+        frame = shoot() if img is None else img
+        if not on_list(frame):
+            if queue is not None:
+                queue.close(cancel_pending=True)
+                collect(allow_cancelled=True)
+            raise ListLost({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "complete": False, "idols": list(seen.values())})  # fmt: skip
+        return frame
+
     complete = False
-    with ScanQueue() as queue:
-        cur_img = check()
+    with ScanQueue() as q:
+        queue = q
         for n in range(max_screens):
             for y in ROW_Y:
                 for x in COL_X:
+                    check()
                     tap(x, y)
                     sleep(0.8)
-                    cur_img = check()
-                    futures.append(queue.submit(lambda im: read_header(ocr(im)), cur_img))
+                    img = check()
+                    futures.append(queue.submit(lambda im: read_header(ocr(im)), img))
                     collect()
             logger.info("偶像卡：第 %d 屏采集完成（已认出 %d 张）", n + 1, len(seen))
-            before = _grid(cur_img)
+            before = _grid(check())
             for _ in range(SWIPE_RETRIES + 1):
+                check()
                 swipe(*SWIPE)
                 sleep(1.2)
-                cur_img = check()
-                if _moved(before, _grid(cur_img)):
+                after = check()
+                if _moved(before, _grid(after)):
                     break
             else:
                 complete = True
@@ -258,6 +268,7 @@ def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
         head = future.result()
         if head and card_key(head) not in seen:
             seen[card_key(head)] = head
+    check()
     tap(*BACK)
     sleep(1.0)
     return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete, "idols": list(seen.values())}

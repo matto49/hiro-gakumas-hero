@@ -409,7 +409,13 @@ class Picker:
             if cell_selected(img, cell):
                 self.sleep(0.35)
                 settled = self.shoot()
-                return True, roi_diff(before, settled, DETAIL_ROI) > 6, settled
+                changed = roi_diff(before, settled, DETAIL_ROI) > 6
+                if not changed and roi_diff(img, settled, DETAIL_ROI) > 1.5:
+                    # 详情栏还在淡入中，多等一拍避免截到半过渡帧
+                    self.sleep(0.25)
+                    settled = self.shoot()
+                    changed = roi_diff(before, settled, DETAIL_ROI) > 6
+                return True, changed, settled
             if self.clock() - t0 >= timeout:
                 return False, False, img
             self.sleep(0.15)

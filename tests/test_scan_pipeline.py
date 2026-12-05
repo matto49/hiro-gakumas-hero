@@ -30,21 +30,22 @@ def test_scan_queue_starts_immediately_while_capture_continues():
 
 
 def test_scan_queue_cancels_pending_work_on_exception():
-    started, release = Event(), Event()
+    started = Event()
     ran = []
 
-    def slow(n):
-        started.set()
-        release.wait(1)
-        ran.append(n)
-        return n
-
     with pytest.raises(RuntimeError, match="boom"), scan_pipeline.ScanQueue(maxsize=4) as queue:
+
+        def slow(n):
+            started.set()
+            # 等到异常退出设置停止并清掉未开始任务后，再结束当前任务
+            assert queue._stop.wait(1)
+            ran.append(n)
+            return n
+
         f1 = queue.submit(slow, 1)
         assert started.wait(1)
         f2 = queue.submit(lambda n: ran.append(n), 2)
         f3 = queue.submit(lambda n: ran.append(n), 3)
-        release.set()
         raise RuntimeError("boom")
 
     assert f1.done()
@@ -247,3 +248,64 @@ def test_select_checked_stops_waiting_once_target_cell_selected():
     assert changed is False and got is img_b and taps == [(360, 645)]
     # 橙框一确认就仅睡 0.35s 渐入后返回，不触发 0.8s 重试与二次 3s 超时
     assert sleeps == [0.35]
+
+
+def test_memory_recall_skips_unconfirmed_selection(monkeypatch):
+    from tests.test_memory_picker import _bracketed
+
+    thumb = np.zeros((24, 48), dtype=np.float32)
+    rect_target = [255, 585, 210, 120]
+    rect_other = [35, 585, 210, 120]
+    row = [{"col": 1, "thumb": thumb, "rect": rect_target}]
+    read_calls = []
+    dev = SimpleNamespace(
+        select_checked=lambda _c: (False, _bracketed(rect_other)),
+        read_selected=lambda: read_calls.append(1) or {"card": {"card_id": "wrong"}},
+    )
+    reader = MemoryReads(dev)
+    reader.pending = {1: ({"thumb": thumb}, {"slot": 1}, None)}
+    rows = [{"slot": 1, "suspect": "card_unread"}]
+    monkeypatch.setattr(mp, "iter_rows", lambda _: iter([(0, row)]))
+    reader.recall(rows)
+    assert read_calls == []
+    assert rows[0]["suspect"] == "card_unread"
+
+
+def test_idol_scan_async_collects_completed_reads_before_list_lost(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    boxes = [
+        ("SSR", (60, 40, 100, 70)),
+        ("【テスト】", (200, 25, 360, 50)),
+        ("篠澤広", (200, 60, 320, 82)),
+        ("センス", (600, 75, 690, 98)),
+    ]
+    ocr_done = Event()
+
+    def fake_ocr(_img):
+        ocr_done.set()
+        return boxes
+
+    # 第 1 格进列表、点完校验通过后提交后台 OCR；第 2 格点击前等待第 1 格 OCR 跑完再模拟离开一览
+    calls = 0
+
+    def on_list(_img):
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            return True
+        assert ocr_done.wait(1)
+        return False
+
+    with pytest.raises(idol_scan.ListLost) as exc_info:
+        idol_scan.scan(
+            shoot=lambda: frame,
+            tap=lambda *_a: None,
+            swipe=lambda *_a: None,
+            ocr=fake_ocr,
+            sleep=lambda _s: None,
+            max_screens=1,
+            on_list=on_list,
+        )
+    assert len(exc_info.value.partial["idols"]) == 1
+    assert exc_info.value.partial["idols"][0]["character"] == "篠澤広"

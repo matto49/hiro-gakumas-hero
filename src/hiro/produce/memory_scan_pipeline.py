@@ -27,6 +27,8 @@ class MemoryReads:
         self.pending[meta["slot"]] = (cell, meta, None)
         changed, first = picker.select_checked(cell)
         picker.ensure_open(img=first)
+        if not changed and not (cell.get("rect") and first is not None and mp.cell_selected(first, cell)):
+            return
 
         first_boxes = None
         if self._page not in (1, 2):
@@ -41,6 +43,7 @@ class MemoryReads:
         flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
         used_btn = first_btn
         if not flipped:
+            picker.ensure_open(img=second)
             picker.click(*alt_btn)
             flipped, second = picker._wait_change(first, mp.DETAIL_ROI)
             used_btn = alt_btn
@@ -104,7 +107,11 @@ class MemoryReads:
                 first, meta, _ = self.pending[slot]
                 if float(np.abs(first["thumb"] - cell["thumb"]).mean()) > mp.CELL_MATCH_MAX:
                     continue
-                changed, _ = self.picker.select_checked(cell)
+                changed, selected_img = self.picker.select_checked(cell)
+                if not changed and not (
+                    cell.get("rect") and selected_img is not None and mp.cell_selected(selected_img, cell)
+                ):
+                    continue
                 read = self.picker.read_selected()
                 if not self._problem(read):
                     entries[bad.pop(slot)] = {**read, **meta, "refreshed": changed}
