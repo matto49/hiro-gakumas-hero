@@ -274,3 +274,48 @@ func TestOldFailedJobHidesTakeoverWhileAnotherJobIsLive(t *testing.T) {
 		t.Fatal("old failed job offered idle takeover while another job was live")
 	}
 }
+
+func TestStatusPageKeepsScrcpyRegardlessOfTaskState(t *testing.T) {
+	p := &livePreview{checked: true, conn: previewConnection{Enabled: true}, frame: image.NewRGBA(image.Rect(0, 0, 720, 1280)), at: time.Now(), running: true}
+	if path := os.Getenv("HIRO_PREVIEW_FRAME"); path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		p.frame, _, err = image.Decode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &state{preview: p, busy: map[string]bool{}, review: map[string]string{}, reviewE: map[string]string{}}
+	h := plugintest.New(nil)
+	v := &plugin.JobView{Job: &plugin.Job{ID: "scan", Kind: "scan-memories", Summary: "增量补扫回忆"}, State: "running"}
+	h.Jobs["scan"] = v
+	tt := ui.NewTester(func(c *ui.Context) { s.page(c, h, "job:scan") }, 1200, 900)
+	for _, state := range []string{"running", "stopped", "failed", "done", "paused", "takeover"} {
+		v.State = state
+		tt.Frame()
+		if !tt.HasText("scrcpy 实时预览") && !tt.HasText("已接管 · 可点击、拖动画面") {
+			t.Fatalf("%s hid live preview: %v", state, tt.Texts())
+		}
+		if tt.HasText("暂无画面") {
+			t.Fatalf("%s replaced stream with placeholder", state)
+		}
+		if state == "stopped" {
+			if out := os.Getenv("HIRO_PREVIEW_OUT"); out != "" {
+				if err := os.MkdirAll(out, 0755); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Create(filepath.Join(out, "status-stopped.png"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := png.Encode(f, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
+				f.Close()
+			}
+		}
+	}
+}

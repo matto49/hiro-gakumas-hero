@@ -791,3 +791,25 @@ def test_preview_cannot_replace_automation_orientation_basis(tmp_path, monkeypat
             viewer.close()
         hub.shutdown(close_app=False)
         fake.close()
+
+
+@pytest.mark.parametrize("transition", ["before", "during", "other"])
+def test_retained_session_rechecks_actual_rotation_without_closing(transition):
+    from hiro.devices.scrcpy_session import ScrcpySessionClient
+
+    c = ScrcpySessionClient.__new__(ScrcpySessionClient)
+    c._frame_size = (720, 1280)
+    calls = []
+
+    def call(req, **kw):
+        calls.append(req["op"])
+        if req["op"] == "shot":
+            rotated = transition == "before" or (transition == "during" and len(calls) > 1)
+            return {"width": 1280 if rotated else 720, "height": 720 if rotated else 1280}, b""
+        raise DeviceUnavailable("旧会话报告输入暂不可用")
+
+    c._call = call
+    error = DeviceUnavailable if transition == "other" else ValueError
+    with pytest.raises(error):
+        c.tap(100, 200)
+    assert calls == (["shot"] if transition == "before" else ["shot", "tap", "shot"])

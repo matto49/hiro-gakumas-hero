@@ -313,6 +313,7 @@ class ScrcpySessionClient:
         self.display_mode: str = resp.get("display_mode") or info.get("display_mode") or "virtual"
         self.codec: str = resp.get("codec") or info.get("codec") or "h265"
         self.frame_seq: int = 0
+        self._frame_size: tuple[int, int] | None = None
 
     def _call(self, req: dict, *, timeout: float | None = 30.0) -> tuple[dict, bytes]:
         with self._lock:
@@ -337,13 +338,33 @@ class ScrcpySessionClient:
     def shot(self) -> tuple[int, int, bytes]:
         resp, blob = self._call({"op": "shot"})
         self.frame_seq = int(resp.get("seq") or 0)
+        self._frame_size = (int(resp["width"]), int(resp["height"]))
         return int(resp["height"]), int(resp["width"]), blob
 
+    def _send_input(self, req: dict) -> None:
+        expected = self._frame_size
+
+        def check_orientation():
+            resp, _ = self._call({"op": "shot"})
+            if (int(resp["width"]), int(resp["height"])) != expected:
+                raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
+
+        if expected is not None:
+            check_orientation()
+            req.update(width=expected[0], height=expected[1])
+        try:
+            self._call(req, timeout=None)
+        except DeviceUnavailable:
+            # 校验后仍可能旋转；保留中的旧会话会把它报成设备错误，只在复读确实转向时改为重截帧。
+            if expected is not None:
+                check_orientation()
+            raise
+
     def tap(self, x: int, y: int) -> None:
-        self._call({"op": "tap", "x": int(x), "y": int(y)}, timeout=None)
+        self._send_input({"op": "tap", "x": int(x), "y": int(y)})
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
-        self._call(
+        self._send_input(
             {
                 "op": "swipe",
                 "x1": int(x1),
@@ -353,7 +374,6 @@ class ScrcpySessionClient:
                 "duration": duration,
                 "hold": hold,
             },
-            timeout=None,
         )
 
     def type_text(self, text: str) -> None:
