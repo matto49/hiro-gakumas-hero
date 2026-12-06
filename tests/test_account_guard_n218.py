@@ -72,11 +72,11 @@ def test_bound_library_requires_verified_game_account(monkeypatch, tmp_path, see
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
     monkeypatch.setenv("HIRO_ADB", "TEST")
-    selection.save(tmp_path, {"backend": "scrcpy", "serial": "TEST"})
     st = Store(tmp_path / "hiro.db")
     try:
         st.switch_account("GAMEAAA1")
         original = st.save_snapshot("account", [{"name": "Before"}], "scan")
+        selection.save(tmp_path, {"backend": "scrcpy", "serial": "TEST"})
         st.bind_library("serial:TEST", "GAMEAAA1")
         monkeypatch.setattr(ag, "_read_account", lambda: {"producer_id": seen, "name": "Fresh"})
         ran = []
@@ -88,6 +88,8 @@ def test_bound_library_requires_verified_game_account(monkeypatch, tmp_path, see
             with pytest.raises(ValueError, match="资料库"):
                 import_inventory("account", {"producer_id": seen, "name": "Wrong"}, source="scan")
             assert st.latest("account")[0]["snapshot"] == original
+        st.bind_library("serial:TEST", "")
+        assert st.current_account() == ("GAMEAAA1" if allowed else None)
     finally:
         st.db.close()
 

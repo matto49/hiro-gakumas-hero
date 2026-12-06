@@ -68,6 +68,9 @@ def test_bound_resume_skips_newer_history_without_account(tmp_path):
         account="OWNED", require_account=True,
     )  # fmt: skip
     assert out["trace"] == "known-a-r1" and out["idol"] == FKTN
+    assert jobs.resume_chain(
+        jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"}, require_account=True
+    ) == {}
 
 
 def test_switch_account_records_time_only_on_real_switch(tmp_path):

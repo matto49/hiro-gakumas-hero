@@ -165,7 +165,7 @@ func (p *devicePicker) librarySelection(c *ui.Context) {
 			break
 		}
 	}
-	kit.Note(c, "同一游戏账号的多台设备可以选择同一资料库。")
+	kit.Note(c, "新设备从空库开始；要直接共用已有库存，请选择对应的账号资料库。")
 }
 
 func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {

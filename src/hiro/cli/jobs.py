@@ -790,6 +790,8 @@ def resume_chain(
 
     N205（12-03 Mac 账号 3）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
     switched_at：最近一次切换账号的时刻，在那之前就停了的任务不接（老任务没记账号）。"""
+    if require_account and not account:
+        return {}
     prev = None
     for d in sorted(jobs.glob("*"), reverse=True):
         try:
@@ -899,7 +901,7 @@ class Job:
         self.flag = self.dir / "pause.flag"
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            from hiro.cli.store import bound_device_account
+            from hiro.devices.selection import load
 
             self.params = params = {
                 **params,
@@ -910,7 +912,7 @@ class Job:
                     params,
                     account=self.account,
                     switched_at=switched_at,
-                    require_account=bool(bound_device_account(home)),
+                    require_account=load(home) is not None,
                 ),
             }
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）

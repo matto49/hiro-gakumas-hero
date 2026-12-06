@@ -42,10 +42,11 @@ def test_runs_five_steps_in_order_and_imports_each(tmp_path, monkeypatch):
     assert "--slices" in mem and "all" in mem and "--incremental" not in mem  # 回忆 12 片全读
 
 
-def test_partial_collect_checks_account_first_for_bound_device(tmp_path, monkeypatch):
-    from hiro.cli import store
+def test_partial_collect_checks_account_first_for_selected_device(tmp_path, monkeypatch):
+    from hiro.devices import selection
 
-    monkeypatch.setattr(store, "bound_device_account", lambda home: "BOUND")
+    monkeypatch.setattr(selection, "load", lambda home: {"backend": "dmm", "serial": ""})
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
     calls, imported, runner, importer = _fake()
     assert collect_all.run(tmp_path, ["supports"], runner=runner, importer=importer) == 0
     assert imported == ["account", "supports"] and len(calls) == 2

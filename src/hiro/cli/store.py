@@ -4,9 +4,8 @@
 类别：account（PLv / AP / ジュエル / プロデューサーID，一行）、idols、supports、memories、affection。
 
 按账号分开（11-25：Mac 在两个游戏账号之间切换，切号后查到的还是上一个账号的库存）：每份快照记上当时的账号
-（プロデューサーID，snapshots.account），查询只看当前账号的。当前账号记在 meta 表，读首页数值读到新的
-プロデューサーID 时切过去（switch_account）。还没识别过账号时（current_account 为 None）照旧不分账号；
-识别过之后，旧的不带账号的快照不再采用（不知道是谁的，重扫）。
+（プロデューサーID，snapshots.account），查询只看当前账号的。手动绑定优先，否则用当前设备最近识别的账号。
+新设备没识别前显示空库；未选择设备的旧调用仍沿用全局账号和匿名快照。
 """
 
 from __future__ import annotations
@@ -127,54 +126,75 @@ class Store:
                 raise ValueError("找不到该账号资料库；请先扫描首页数值")
             self.db.execute("INSERT OR REPLACE INTO device_libraries VALUES (?, ?)", (device, account))
 
-    def bound_account(self) -> str | None:
+    def _device_key(self) -> str | None:
         from hiro.devices.selection import library_device_key, load
 
         target = load(self.home)
-        if target is None:
+        return library_device_key(target) if target is not None else None
+
+    def _bound_account(self, device: str | None) -> str | None:
+        if device is None:
             return None
         row = self.db.execute(
-            "SELECT account FROM device_libraries WHERE device=?", (library_device_key(target),)
+            "SELECT account FROM device_libraries WHERE device=?", (device,)
         ).fetchone()
         return row[0] if row else None
 
-    def current_account(self) -> str | None:
-        if bound := self.bound_account():
-            return bound
-        return self._auto_account()
+    def bound_account(self) -> str | None:
+        return self._bound_account(self._device_key())
 
-    def _auto_account(self) -> str | None:
-        row = self.db.execute("SELECT value FROM meta WHERE key='account'").fetchone()
+    def current_account(self) -> str | None:
+        return self._account_scope()[0]
+
+    @staticmethod
+    def _account_key(field: str, device: str | None) -> str:
+        return f"{field}:{device}" if device is not None else field
+
+    def _auto_account(self, device: str | None) -> str | None:
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (self._account_key("account", device),)).fetchone()
         return row[0] if row else None
 
+    def _account_scope(self, *, writing: bool = False) -> tuple[str | None, bool]:
+        device = self._device_key()
+        account = self._bound_account(device) or self._auto_account(device)
+        if writing and device is not None and account is None:
+            raise ValueError("当前设备还没有识别账号；请先在「资料库 → 扫描」读取首页数值")
+        return account, device is not None
+
     def switch_account(self, producer_id: str) -> bool:
-        """当前账号切到 producer_id；返回是否真的换了账号。从一个账号换到另一个时记下切换时刻（N205：续打不接切换前的局）。"""
-        if bound := self.bound_account():
-            if producer_id != bound:
-                raise ValueError("游戏账号与本设备绑定的资料库不一致；请切回对应账号，或在「设置 → 游戏」更改绑定")
-            return False
-        prev = self._auto_account()
+        """记录当前设备识别出的账号；未选择设备时才写全局账号。"""
+        device = self._device_key()
+        bound = self._bound_account(device)
+        if bound and producer_id != bound:
+            raise ValueError("游戏账号与本设备绑定的资料库不一致；请切回对应账号，或在「设置 → 游戏」更改绑定")
+        prev = self._auto_account(device)
         changed = producer_id != prev
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('account', ?)", (producer_id,))
+            self.db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (self._account_key("account", device), producer_id)
+            )
             if changed and prev is not None:
                 self.db.execute(
-                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('account_switched_at', ?)", (str(time.time()),)
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                    (self._account_key("account_switched_at", device), str(time.time())),
                 )
-        return changed
+        return changed and not bound
 
     def account_switched_at(self) -> float | None:
         """最近一次从一个账号换到另一个账号的时刻（epoch 秒）；没换过 None。"""
-        row = self.db.execute("SELECT value FROM meta WHERE key='account_switched_at'").fetchone()
+        key = self._account_key("account_switched_at", self._device_key())
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         try:
             return float(row[0]) if row else None
         except (TypeError, ValueError):
             return None
 
     def _scope(self) -> tuple[str, tuple]:
-        """查询条件：识别过账号就只看它的快照；没识别过不限。"""
-        acc = self.current_account()
-        return ("", ()) if acc is None else (" AND account=?", (acc,))
+        """当前设备没有账号时不读库存；不选设备的旧入口才允许匿名快照。"""
+        acc, selected = self._account_scope()
+        if acc is not None:
+            return " AND account=?", (acc,)
+        return (" AND 0", ()) if selected else ("", ())
 
     def save_snapshot(
         self,
@@ -189,6 +209,7 @@ class Store:
         """raw：扫描工具的原始输出（编成方案要用原格式的库存），原样另存一份。"""
         if kind not in KINDS:
             raise ValueError(f"未知类别 {kind}")
+        account, _ = self._account_scope(writing=True)
         with self.db:
             cur = self.db.execute(
                 "INSERT INTO snapshots(kind, scanned_at, source, complete, count, account) VALUES (?,?,?,?,?,?)",
@@ -198,7 +219,7 @@ class Store:
                     source,
                     None if complete is None else int(complete),
                     len(rows),
-                    self.current_account(),
+                    account,
                 ),
             )
             sid = cur.lastrowid
@@ -237,14 +258,14 @@ class Store:
         return self._meta(row), rows
 
     # ------------------------------------------------------------ 开放档案（低等级账号设计 4.1）
-    def _unlocks_key(self) -> str:
-        return f"unlocks:{self.current_account() or ''}"
-
     def unlocks(self) -> dict:
         """当前账号的开放档案（hiro.state.unlocks）；没有时是空档案。"""
         from hiro.state import unlocks as u
 
-        row = self.db.execute("SELECT value FROM meta WHERE key=?", (self._unlocks_key(),)).fetchone()
+        acc = self._acc()
+        if acc is None:
+            return u.empty()
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (f"unlocks:{acc}",)).fetchone()
         try:
             return json.loads(row[0]) if row else u.empty()
         except ValueError:
@@ -254,6 +275,7 @@ class Store:
         """按 hiro.state.unlocks.merge 合并进当前账号的档案，记读取时间；返回合并后的档案。"""
         from hiro.state import unlocks as u
 
+        acc = self._acc(writing=True)
         old = self.unlocks()
         arch = u.merge(old, partial)
         arch["checked_at"] = now()
@@ -266,19 +288,21 @@ class Store:
             for m in opened:  # 模式刚解锁：之前因锁住跳过（记成全读 0 份）的片重新算没扫过（#371 CodeRabbit）
                 for sl, ctx in self.db.execute(
                     "SELECT slice, context FROM slice_coverage WHERE account=? AND slice LIKE ?",
-                    (self._acc(), f"%:{m}"),
+                    (acc, f"%:{m}"),
                 ).fetchall():
                     if json.loads(ctx or "{}").get("locked_skip"):
-                        self.db.execute("DELETE FROM slice_coverage WHERE account=? AND slice=?", (self._acc(), sl))
+                        self.db.execute("DELETE FROM slice_coverage WHERE account=? AND slice=?", (acc, sl))
             self.db.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                (self._unlocks_key(), json.dumps(arch, ensure_ascii=False)),
+                (f"unlocks:{acc}", json.dumps(arch, ensure_ascii=False)),
             )
         return arch
 
     # ------------------------------------------------------------ 回忆分片（设计 5.1 / D16 / D18）
-    def _acc(self) -> str:
-        return self.current_account() or ""
+    def _acc(self, *, writing: bool = False) -> str | None:
+        """分片查询用 NULL 表示新设备空库；旧调用保留空字符串的匿名库存。"""
+        acc, selected = self._account_scope(writing=writing)
+        return acc if selected else acc or ""
 
     def slice_entries(self, slice_key: str) -> list[dict]:
         return [
@@ -302,7 +326,7 @@ class Store:
         其余（增量，或全读中途停了）：只追加资料库里还没有的（按 memory_sig.KnownSet 认）。返回 {read, added}。"""
         from hiro.produce.memory_sig import KnownSet
 
-        acc, at = self._acc(), scanned_at or now()
+        acc, at = self._acc(writing=True), scanned_at or now()
         old = self.slice_entries(slice_key)
         replace = mode == "full" and complete
         prev = self.slice_coverage().get(slice_key) or {}
@@ -360,13 +384,13 @@ class Store:
 
     def slice_coverage(self) -> dict[str, dict]:
         """当前账号每一片的最近一次扫描：{片: {scanned_at, full_at（最近一次完整全读）, mode, complete, context, read, added, count}}。"""
-        out = {}
+        out, acc = {}, self._acc()
         for sl, at, full_at, mode, complete, ctx, read, added in self.db.execute(
             "SELECT slice, scanned_at, full_at, mode, complete, context, read, added FROM slice_coverage WHERE account=?",
-            (self._acc(),),
+            (acc,),
         ):
             count = self.db.execute(
-                "SELECT COUNT(*) FROM memory_slices WHERE account=? AND slice=?", (self._acc(), sl)
+                "SELECT COUNT(*) FROM memory_slices WHERE account=? AND slice=?", (acc, sl)
             ).fetchone()[0]
             out[sl] = {"scanned_at": at, "full_at": full_at, "mode": mode, "complete": bool(complete),
                        "context": json.loads(ctx or "{}"), "read": read, "added": added, "count": count}  # fmt: skip
@@ -414,11 +438,12 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def history(self, kind: str) -> list[dict]:
+        where, args = self._scope()
         return [
             self._meta(r)
             for r in self.db.execute(
-                f"SELECT id, scanned_at, source, complete, count FROM snapshots WHERE kind=?{self._scope()[0]} ORDER BY id DESC",
-                (kind, *self._scope()[1]),
+                f"SELECT id, scanned_at, source, complete, count FROM snapshots WHERE kind=?{where} ORDER BY id DESC",
+                (kind, *args),
             )
         ]
 

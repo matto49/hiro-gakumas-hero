@@ -30,11 +30,11 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
     """only：只做这几步（FirstScan 只补没扫过的）。按步隔离（低等级账号设计 3 / 5.4）：一步出错不挡后面的，全部跑完再汇总；
     返回退出码：0 = 每步完成或只是跳过了没开放的部分；非 0 = 第一个出错的那一步的退出码。退出码 5（保留现场）立即停下。"""
     from hiro.cli.home import hiro_home
-    from hiro.cli.store import bound_device_account
     from hiro.devices.scrcpy_session import scrcpy_session
+    from hiro.devices.selection import load
 
-    if only and "account" not in only and bound_device_account(hiro_home()):
-        only = ["account", *only]  # 绑定库的补扫也必须先核对账号，避免把结果写错库
+    if only and "account" not in only and load(hiro_home()) is not None:
+        only = ["account", *only]  # 先识别当前设备账号，避免补扫结果写错库
 
     keep = [False]
     rc = 1
