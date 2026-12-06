@@ -49,17 +49,18 @@ func sliceLine(sl map[string]any) string {
 }
 
 type state struct {
-	lists     map[string]*listing
-	loading   map[string]bool
-	errs      map[string]string
-	query     string
-	results   []map[string]any
-	searched  string
-	searching bool
-	searchErr string   // 搜索出错（原来吞掉、说成「未找到」）
-	route     string   // 上一帧画的是哪个标签
-	pendingQ  string   // 搜索中又提交的词：这次搜完接着搜它
-	sum       *summary // 概况：账号数值和三类库存（s.lists["_summary"] 是「读过了」的标记，任务结束删掉就重读）
+	lists           map[string]*listing
+	loading         map[string]bool
+	errs            map[string]string
+	query           string
+	results         []map[string]any
+	searched        string
+	searching       bool
+	searchErr       string   // 搜索出错（原来吞掉、说成「未找到」）
+	route           string   // 上一帧画的是哪个标签
+	pendingQ        string   // 搜索中又提交的词：这次搜完接着搜它
+	sum             *summary // 概况：账号数值和三类库存（s.lists["_summary"] 是「读过了」的标记，任务结束删掉就重读）
+	libraryRevision uint64
 
 	greet        string
 	greetAt      time.Time
@@ -490,7 +491,19 @@ func settingRow(c *ui.Context, it map[string]any) {
 
 // ---- 面板 ----
 
+func (s *state) syncLibrary() {
+	rev := common.LibraryRevision.Load()
+	if s.libraryRevision != rev {
+		s.libraryRevision = rev
+		clear(s.lists)
+		clear(s.loading)
+		clear(s.errs)
+		s.sum, s.greet, s.greetAt, s.greetLoading = nil, "", time.Time{}, false
+	}
+}
+
 func (s *state) load(h plugin.Host, kind string, force bool) *listing {
+	s.syncLibrary()
 	if l, ok := s.lists[kind]; ok && !force {
 		return l
 	}
@@ -498,10 +511,14 @@ func (s *state) load(h plugin.Host, kind string, force bool) *listing {
 		return s.lists[kind]
 	}
 	s.loading[kind] = true
+	rev := s.libraryRevision
 	h.Go(func() func() {
 		var l listing
 		err := h.Call(context.Background(), []string{"info", strings.ReplaceAll(kind, "_", "-")}).Decode(&l)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			delete(s.loading, kind)
 			if err != nil {
 				s.errs[kind] = err.Error()
@@ -531,6 +548,7 @@ func (s *state) tabs(c *ui.Context, h plugin.Host, route string) {
 }
 
 func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
+	s.syncLibrary()
 	if route != s.route { // 换了标签 / 重新打开：这一页上次的读取错误作废，再读一次（CLI 第一次没就绪时不会一直卡在错误，#274 审查）
 		s.route = route
 		key := route
@@ -766,12 +784,17 @@ type summary struct {
 // overview 是资料库概况：账号数值一行 + 三类库存各一行（点进列表）；库存全空时给扫描按钮（11-30 critique：原来两行字、没有下一步）。
 // loadSum 读概况（账号数值和三类库存扫到哪天）；读过、在读、出过错（等重试）都不再读。
 func (s *state) loadSum(h plugin.Host) {
+	s.syncLibrary()
 	if s.lists["_summary"] == nil && !s.loading["_summary"] && s.errs["_summary"] == "" {
 		s.loading["_summary"] = true
+		rev := s.libraryRevision
 		h.Go(func() func() {
 			var d summary
 			err := h.Call(context.Background(), []string{"info", "summary"}).Decode(&d)
 			return func() {
+				if rev != common.LibraryRevision.Load() {
+					return
+				}
 				delete(s.loading, "_summary")
 				if err != nil {
 					s.errs["_summary"] = err.Error()
@@ -916,12 +939,17 @@ func summaryContext(ctx context.Context, h plugin.Host) string {
 
 // greeting 是新对话页问候语下面的「PLv 52 · AP 120/150」（一分钟读一次首页数值）。
 func (s *state) greeting(h plugin.Host) string {
+	s.syncLibrary()
 	if !s.greetLoading && (s.greetAt.IsZero() || h.Now().Sub(s.greetAt) > time.Minute) {
 		s.greetLoading = true
+		rev := s.libraryRevision
 		h.Go(func() func() {
 			var d summary
 			err := h.Call(context.Background(), []string{"info", "summary"}).Decode(&d)
 			return func() {
+				if rev != common.LibraryRevision.Load() {
+					return
+				}
 				s.greetLoading, s.greetAt = false, h.Now()
 				if err != nil || d.Account == nil {
 					return

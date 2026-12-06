@@ -34,17 +34,24 @@ func (it IdolItem) BareIdol() string {
 
 // IdolPicker 是「选一张偶像卡」：读 info idols（扫描到的），筛选、点选。开局页和编成方案页共用。
 type IdolPicker struct {
-	Query   string
-	Items   []IdolItem
-	Chosen  IdolItem // Name 是点选时显示的名字（资料库的中文名）
-	loaded  bool
-	loadErr string // 读取偶像卡失败的原因（和「还没扫描过」分开，#121 review）
+	Query           string
+	Items           []IdolItem
+	Chosen          IdolItem // Name 是点选时显示的名字（资料库的中文名）
+	loaded          bool
+	loadErr         string // 读取偶像卡失败的原因（和「还没扫描过」分开，#121 review）
+	libraryRevision uint64
 }
 
 // Reload 让下次画时重读列表（扫完偶像卡之后）。
 func (p *IdolPicker) Reload() { p.loaded = false }
 
 func (p *IdolPicker) load(h plugin.Host) {
+	rev := LibraryRevision.Load()
+	if p.libraryRevision != rev {
+		p.libraryRevision = rev
+		p.Reload()
+		p.Items, p.Chosen, p.loadErr = nil, IdolItem{}, ""
+	}
 	if p.loaded {
 		return
 	}
@@ -63,7 +70,11 @@ func (p *IdolPicker) load(h plugin.Host) {
 		} else if err := r.Decode(&d); err != nil {
 			why = "解析失败：" + err.Error()
 		}
-		return func() { p.Items, p.loadErr = d.Items, why }
+		return func() {
+			if rev == LibraryRevision.Load() {
+				p.Items, p.loadErr = d.Items, why
+			}
+		}
 	})
 }
 

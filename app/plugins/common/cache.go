@@ -5,9 +5,13 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
+
+// LibraryRevision changes when the desktop selects a different account-data source.
+var LibraryRevision atomic.Uint64
 
 // Entry 是资料库里一条记录的简要（catalog lookup 的 items 值）。
 type Entry struct {

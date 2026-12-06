@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+CREATE TABLE IF NOT EXISTS device_libraries (
+  device TEXT PRIMARY KEY,
+  account TEXT NOT NULL
+);
 """
 
 
@@ -87,6 +91,7 @@ def now() -> str:
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.home = path.parent
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(snapshots)")}
@@ -97,13 +102,58 @@ class Store:
             with self.db:  # #454：全读中途停了，这一片读到哪（续读用）；旧库补列，原有的是 NULL（没有续读点）
                 self.db.execute("ALTER TABLE slice_coverage ADD COLUMN resume TEXT")
 
+    def library_accounts(self) -> list[dict]:
+        """按已扫描的账号列出可绑定的库存；公共游戏资料不参与绑定。"""
+        return [
+            {"id": account, "name": json.loads(data).get("name") or ""}
+            for account, data in self.db.execute("""
+                SELECT s.account, COALESCE(r.data, '{}')
+                FROM (SELECT account, MAX(CASE WHEN kind='account' THEN id END) AS profile_id
+                      FROM snapshots WHERE account IS NOT NULL AND account<>'' GROUP BY account) s
+                LEFT JOIN rows r ON r.snapshot_id=s.profile_id AND r.idx=0
+                ORDER BY s.account
+            """)
+        ]
+
+    def library_bindings(self) -> dict[str, str]:
+        return dict(self.db.execute("SELECT device, account FROM device_libraries"))
+
+    def bind_library(self, device: str, account: str) -> None:
+        with self.db:
+            if not account:
+                self.db.execute("DELETE FROM device_libraries WHERE device=?", (device,))
+                return
+            if not self.db.execute("SELECT 1 FROM snapshots WHERE account=? LIMIT 1", (account,)).fetchone():
+                raise ValueError("找不到该账号资料库；请先扫描首页数值")
+            self.db.execute("INSERT OR REPLACE INTO device_libraries VALUES (?, ?)", (device, account))
+
+    def bound_account(self) -> str | None:
+        from hiro.devices.selection import library_device_key, load
+
+        target = load(self.home)
+        if target is None:
+            return None
+        row = self.db.execute(
+            "SELECT account FROM device_libraries WHERE device=?", (library_device_key(target),)
+        ).fetchone()
+        return row[0] if row else None
+
     def current_account(self) -> str | None:
+        if bound := self.bound_account():
+            return bound
+        return self._auto_account()
+
+    def _auto_account(self) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key='account'").fetchone()
         return row[0] if row else None
 
     def switch_account(self, producer_id: str) -> bool:
         """当前账号切到 producer_id；返回是否真的换了账号。从一个账号换到另一个时记下切换时刻（N205：续打不接切换前的局）。"""
-        prev = self.current_account()
+        if bound := self.bound_account():
+            if producer_id != bound:
+                raise ValueError("游戏账号与本设备绑定的资料库不一致；请切回对应账号，或在「设置 → 游戏」更改绑定")
+            return False
+        prev = self._auto_account()
         changed = producer_id != prev
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('account', ?)", (producer_id,))
@@ -377,3 +427,14 @@ def open_store() -> Store:
     from hiro.cli.home import ensure_home
 
     return Store(ensure_home() / "hiro.db")
+
+
+def bound_device_account(home: Path) -> str | None:
+    path = home / "hiro.db"
+    if not path.is_file():
+        return None
+    store = Store(path)
+    try:
+        return store.bound_account()
+    finally:
+        store.db.close()

@@ -258,6 +258,10 @@ func (s *S) Plugin() *plugin.Plugin {
 		Footer: func(c *ui.Context, h plugin.Host) { s.footer(c, h) },
 		Checks: func(h plugin.Host) []plugin.Check { return s.checks(h) },
 		OnJobEnd: func(h plugin.Host, id string, v *plugin.JobView) {
+			if v != nil && v.Job != nil && v.State == "done" && (v.Job.Kind == "scan-account" || v.Job.Kind == "collect-all") &&
+				!s.devices.busy {
+				s.devices.data, s.devices.err = nil, ""
+			}
 			s.closeGameAfter(h, v)
 			s.reprobeAfterJob(h, v)
 		},

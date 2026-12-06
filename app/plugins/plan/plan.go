@@ -190,6 +190,7 @@ type state struct {
 	writeErr         string // 改编成号失败的原因
 	slots            []slotRow
 	slotsLoaded      bool
+	slotsRevision    uint64
 	// 编成页（12-02 改版）：分页、展开了理由的行、「要你看一下」收起了、「怎么选的」展开了
 	tab        int
 	open       map[string]bool

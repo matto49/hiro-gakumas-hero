@@ -94,12 +94,22 @@ def main(argv: list[str] | None = None) -> int:
     from hiro.cli.store import open_store
     from hiro.loop.errors import ResumeBlocked
 
-    before = open_store().current_account()
+    store = open_store()
+    try:
+        bound = store.bound_account()
+        before = bound or store.current_account()
+    finally:
+        store.db.close()
     try:
         got = _try_read()
+        if bound and got.get("producer_id") != bound:
+            got = _try_read()
     except ResumeBlocked as e:  # 要人接手的停机：不能放行去开局
         return _stop(str(e), 1)
     pid = got.get("producer_id")
+    if bound and pid != bound:
+        message = "游戏账号与本设备绑定的资料库不一致" if pid else "未读出游戏账号，无法核对本设备绑定的资料库"
+        return _stop(f"{message}；请确认游戏账号，或在「设置 → 游戏」更改绑定", EXIT_SWITCHED)
     if pid and before and pid != before:
         # 换号前防 OCR 误读：和旧 ID 只差一个字 / 只差易混淆字符，当同一账号；否则再读一次，两次一致才算换号
         if _similar(pid, before):

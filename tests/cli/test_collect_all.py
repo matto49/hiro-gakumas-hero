@@ -42,6 +42,19 @@ def test_runs_five_steps_in_order_and_imports_each(tmp_path, monkeypatch):
     assert "--slices" in mem and "all" in mem and "--incremental" not in mem  # 回忆 12 片全读
 
 
+def test_partial_collect_checks_account_first_for_bound_device(tmp_path, monkeypatch):
+    from hiro.cli import store
+
+    monkeypatch.setattr(store, "bound_device_account", lambda home: "BOUND")
+    calls, imported, runner, importer = _fake()
+    assert collect_all.run(tmp_path, ["supports"], runner=runner, importer=importer) == 0
+    assert imported == ["account", "supports"] and len(calls) == 2
+
+    failing_calls, skipped, runner, importer = _fake(fail_at=1)
+    assert collect_all.run(tmp_path / "failure", ["supports"], runner=runner, importer=importer) != 0
+    assert len(failing_calls) == 1 and not skipped
+
+
 def test_failed_step_does_not_block_later_steps(tmp_path, capsys):
     """低等级账号设计（按步隔离）：一步失败不挡后面，全部跑完再汇总；有失败时任务以非 0 结束。"""
     calls, imported, runner, importer = _fake(fail_at=3)

@@ -728,7 +728,7 @@ for _k in ("hif", "hajime", "nia"):
     KINDS[_k] = _refresh_before_start(KINDS[_k])
 
 
-def _account_guard(kind: Kind) -> Kind:
+def _account_guard(kind: Kind, *, bound_only: bool = False) -> Kind:
     """开局前核一次游戏账号（N218，用户 12-04 定账号隔离要自动）：对局命令最外面包 hiro.account_guard——读プロデューサーID，
     换了账号就把信息库切过去、本任务停下写明。开关 HIRO_ACCOUNT_CHECK（缺省开），在调用时读。"""
     from dataclasses import replace
@@ -737,11 +737,12 @@ def _account_guard(kind: Kind) -> Kind:
 
     def argv(p: dict, d: Path) -> list[str]:
         from hiro.account_guard import enabled
+        from hiro.cli.store import bound_device_account
 
         orig = kind.argv(p, d)
-        if (
-            not enabled() or p.get("command") == "resume"
-        ):  # 续跑：游戏可能停在培育里，不能为读账号去首页（换号由 resume_chain 账号过滤兜底）
+        if p.get("command") == "resume":  # 续跑：游戏可能停在培育里，不能为读账号去首页
+            return orig
+        if (bound_only or not enabled()) and not bound_device_account(d.parent.parent):
             return orig
         return [_PY, "-m", "hiro.account_guard", *(["--continue"] if keep_going else []), "--", *orig]
 
@@ -750,6 +751,9 @@ def _account_guard(kind: Kind) -> Kind:
 
 for _k in ("hif", "hajime", "nia", "tower", "scan-idols", "scan-supports", "scan-memories", "scan-formations"):
     KINDS[_k] = _account_guard(KINDS[_k])
+
+for _k in ("write-formation", "check-settings"):
+    KINDS[_k] = _account_guard(KINDS[_k], bound_only=True)
 
 
 RESUME_CHAIN = ("hif", "hajime", "nia")  # 续打时接上同一局上一段 trace 的任务种类
@@ -774,7 +778,8 @@ def _account_info(home: Path) -> tuple[str | None, float | None]:
 
 
 def resume_chain(
-    jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None
+    jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None,
+    require_account: bool = False,
 ) -> dict:
     """续打（command=resume）接上同一局：找同种类最近一个任务，它没打完（不是 done）就沿用它的 trace 基名和偶像卡。
 
@@ -794,6 +799,8 @@ def resume_chain(
         if j.get("kind") != kind:
             continue
         if j.get("exit_code") == account_guard.EXIT_SWITCHED:  # 换号停下的任务，不是要续的局
+            continue
+        if require_account and not j.get("account"):
             continue
         if account and j.get("account") and j["account"] != account:
             logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
@@ -892,6 +899,8 @@ class Job:
         self.flag = self.dir / "pause.flag"
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
+            from hiro.cli.store import bound_device_account
+
             self.params = params = {
                 **params,
                 **resume_chain(
@@ -901,6 +910,7 @@ class Job:
                     params,
                     account=self.account,
                     switched_at=switched_at,
+                    require_account=bool(bound_device_account(home)),
                 ),
             }
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）

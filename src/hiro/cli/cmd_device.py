@@ -14,7 +14,11 @@ def _list(a: dict) -> dict:
     Risk.READ,
     "保存育成设备；任务或串流运行中拒绝切换",
     agent=False,
-    args=(Arg("--backend", "设备后端", required=True), Arg("--serial", "ADB 序列号或地址", default="")),
+    args=(
+        Arg("--backend", "设备后端", required=True),
+        Arg("--serial", "ADB 序列号或地址", default=""),
+        Arg("--library", "已有账号资料库的制作人 ID；空字符串改为自动识别，省略保持原绑定"),
+    ),
 )
 def _select(a: dict) -> dict:
     return client.data("device/select", a)

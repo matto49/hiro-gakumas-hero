@@ -280,7 +280,7 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 try:
                     with mgr.lock:
                         if path == "device/list":
-                            data = selection.discover()
+                            data = {**selection.discover(), **selection.library_options(mgr.home)}
                         elif path == "device/select":
                             data = selection.select(mgr, body)
                         else:

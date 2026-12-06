@@ -51,6 +51,23 @@ def current(env=None, home: Path | None = None) -> dict:
     return load(home) or {"backend": env.get("HIRO_DEVICE") or "auto", "serial": env.get("HIRO_ADB") or ""}
 
 
+def library_device_key(target: dict) -> str:
+    return f"serial:{target['serial']}" if target["serial"] else f"backend:{target['backend']}"
+
+
+def library_options(home: Path) -> dict:
+    from hiro.cli.store import Store
+
+    path = home / "hiro.db"
+    if not path.is_file():
+        return {"libraries": [], "library_bindings": {}}
+    store = Store(path)
+    try:
+        return {"libraries": store.library_accounts(), "library_bindings": store.library_bindings()}
+    finally:
+        store.db.close()
+
+
 def apply_selected(home: Path | None = None, env=None) -> None:
     env = os.environ if env is None else env
     target = load(home)
@@ -123,6 +140,7 @@ def discover() -> dict:
 
 def select(manager, body: dict) -> dict:
     from hiro.cli.jobs import LIVE
+    from hiro.cli.store import Store
 
     from .scrcpy_session import find_active_session, is_scrcpy_device
 
@@ -147,6 +165,18 @@ def select(manager, body: dict) -> dict:
             raise ValueError("设备离线或尚未授权 USB 调试，请连接并授权后重搜")
         if row is None and ":" not in target["serial"]:
             raise ValueError("搜索结果中没有这台设备，请重新搜索")
+    if (library := body.get("library")) is not None:
+        if not isinstance(library, str):
+            raise ValueError("资料库选择无效")
+        db = manager.home / "hiro.db"
+        if library and not db.is_file():
+            raise ValueError("找不到该账号资料库；请先扫描首页数值")
+        if db.is_file():
+            store = Store(db)
+            try:
+                store.bind_library(library_device_key(target), library)
+            finally:
+                store.db.close()
     save(manager.home, target)
     return {"current": target}
 

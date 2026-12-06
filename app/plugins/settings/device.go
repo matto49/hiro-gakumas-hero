@@ -8,6 +8,7 @@ import (
 
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 type deviceTarget struct {
@@ -28,17 +29,24 @@ type deviceSearch struct {
 		State  string `json:"state"`
 	} `json:"devices"`
 	SearchError string `json:"search_error"`
+	Libraries   []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"libraries"`
+	LibraryBindings map[string]string `json:"library_bindings"`
 }
 
 type devicePicker struct {
-	data   *deviceSearch
-	draft  deviceTarget
-	query  string
-	busy   bool
-	legacy bool
-	prompt virtualDisplayPrompt
-	err    string
-	note   string
+	data          *deviceSearch
+	draft         deviceTarget
+	query         string
+	busy          bool
+	legacy        bool
+	prompt        virtualDisplayPrompt
+	err           string
+	note          string
+	libraryTarget string
+	library       string
 }
 
 func (s *S) searchDevices(h plugin.Host) {
@@ -56,13 +64,24 @@ func (s *S) searchDevices(h plugin.Host) {
 				return
 			}
 			s.devices.data, s.devices.draft = &data, data.Current
+			s.devices.libraryTarget = ""
 		}
 	})
 }
 
 func (s *S) saveDevice(h plugin.Host) {
 	target := s.devices.draft
+	if !androidBackend(target.Backend) {
+		target.Serial = ""
+	}
 	args := []string{"device", "select", "--backend", target.Backend, "--serial", target.Serial}
+	deviceChanged := target != s.devices.data.Current
+	key := libraryDeviceKey(target)
+	library := s.devices.library
+	bindingChanged := key == s.devices.libraryTarget && library != s.devices.data.LibraryBindings[key]
+	if bindingChanged {
+		args = append(args, "--library", library)
+	}
 	s.devices.busy, s.devices.err, s.devices.note = true, "", ""
 	h.Go(func() func() {
 		var saved struct {
@@ -76,6 +95,19 @@ func (s *S) saveDevice(h plugin.Host) {
 				return
 			}
 			s.devices.data.Current, s.devices.draft = saved.Current, saved.Current
+			if deviceChanged || bindingChanged {
+				common.LibraryRevision.Add(1)
+			}
+			if bindingChanged {
+				if s.devices.data.LibraryBindings == nil {
+					s.devices.data.LibraryBindings = make(map[string]string)
+				}
+				s.devices.data.LibraryBindings[key] = library
+				if !deviceChanged {
+					s.devices.note = "设备的资料库绑定已保存。"
+					return
+				}
+			}
 			s.devices.note = "育成设备已保存；后续连接和任务使用此设备。"
 			s.devMu.Lock()
 			s.device, s.deviceOK, s.lastProbeOK = "设备已切换，等待检测连接", nil, nil
@@ -92,6 +124,48 @@ func (s *S) saveDevice(h plugin.Host) {
 
 func androidBackend(id string) bool {
 	return id == "scrcpy" || id == "adb" || id == "mumu" || id == "leidian"
+}
+
+func libraryDeviceKey(target deviceTarget) string {
+	if androidBackend(target.Backend) && target.Serial != "" {
+		return "serial:" + target.Serial
+	}
+	return "backend:" + target.Backend
+}
+
+func (p *devicePicker) librarySelection(c *ui.Context) {
+	if p.draft.Backend == "" || p.draft.Backend == "auto" {
+		return
+	}
+	key := libraryDeviceKey(p.draft)
+	if key != p.libraryTarget {
+		p.libraryTarget, p.library = key, p.data.LibraryBindings[key]
+	}
+	ui.Text(c, "账号资料库").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
+	if len(p.data.Libraries) == 0 {
+		kit.Note(c, "先在「资料库 → 扫描」读取首页数值，识别过的账号才可绑定。")
+		return
+	}
+	labels, ids := []string{"自动识别（不绑定）"}, []string{""}
+	selected := labels[0]
+	for _, library := range p.data.Libraries {
+		label := library.ID
+		if library.Name != "" {
+			label = library.Name + " · " + library.ID
+		}
+		labels, ids = append(labels, label), append(ids, library.ID)
+		if library.ID == p.library {
+			selected = label
+		}
+	}
+	ui.Select(c, &selected, labels).Label("选择账号资料库").FillWidth()
+	for i, label := range labels {
+		if label == selected {
+			p.library = ids[i]
+			break
+		}
+	}
+	kit.Note(c, "同一游戏账号的多台设备可以选择同一资料库。")
 }
 
 func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
@@ -185,6 +259,7 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 		if androidBackend(p.draft.Backend) {
 			ui.TextInput(c, &p.draft.Serial).Placeholder("ADB 序列号或已配对的无线地址，例如 192.168.1.10:5555").FillWidth()
 		}
+		p.librarySelection(c)
 		if p.draft.Backend == "scrcpy" {
 			kit.Note(c, "已有游戏时建议重建；未运行时直接在虚拟屏启动。")
 		}

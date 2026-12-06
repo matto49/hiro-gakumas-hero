@@ -91,6 +91,45 @@ def test_switch_rejects_active_clients_and_unauthorized_device(hiro_home, monkey
     sel.select(mgr, {"backend": "scrcpy", "serial": "USB-ONE"})
 
 
+def test_two_devices_can_share_a_library_without_moving_snapshots(hiro_home, monkeypatch):
+    from hiro.cli.store import Store
+
+    found = inventory()
+    found["devices"][1]["state"] = "device"
+    monkeypatch.setattr(sel, "discover", lambda: found)
+    mgr = NS(home=hiro_home, current=None)
+    st = Store(hiro_home / "hiro.db")
+    try:
+        for account, name, card in [("AAA1", "主号", "card-a"), ("BBB2", "小号", "card-b")]:
+            st.switch_account(account)
+            st.save_snapshot("account", [{"name": name}], "scan")
+            st.save_snapshot("supports", [{"id": card}], "scan")
+        assert sel.library_options(hiro_home)["libraries"] == [
+            {"id": "AAA1", "name": "主号"}, {"id": "BBB2", "name": "小号"}
+        ]
+        tablet = {"backend": "scrcpy", "serial": "USB-TWO"}
+        phone = {"backend": "scrcpy", "serial": "USB-ONE"}
+        sel.select(mgr, {**tablet, "library": "AAA1"})
+        assert st.current_account() == "AAA1"
+        sel.select(mgr, {**phone, "library": "AAA1"})
+        st.save_snapshot("supports", [{"id": "new-card"}], "scan")
+        sel.select(mgr, tablet)
+        assert st.latest("supports")[1] == [{"id": "new-card"}]
+        assert sel.library_options(hiro_home)["library_bindings"] == {"serial:USB-ONE": "AAA1", "serial:USB-TWO": "AAA1"}
+
+        sel.select(mgr, {**phone, "library": "BBB2"})
+        assert st.latest("supports")[1] == [{"id": "card-b"}]
+        with pytest.raises(ValueError, match="找不到该账号资料库"):
+            sel.select(mgr, {**tablet, "library": "ABSENT"})
+        assert sel.load(hiro_home) == phone
+        sel.select(mgr, {**tablet, "library": ""})
+        assert st.bound_account() is None and st.current_account() == "BBB2"
+        sel.select(mgr, phone)
+        assert st.bound_account() == "BBB2"
+    finally:
+        st.db.close()
+
+
 def test_unconfigured_keeps_original_environment_and_bad_config_is_reported(hiro_home, run_cli):
     env = {"HIRO_DEVICE": "mumu", "HIRO_ADB": "127.0.0.1:5555"}
     sel.apply_selected(env=env)

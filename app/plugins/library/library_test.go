@@ -24,6 +24,21 @@ func host() *plugintest.Host {
 	})
 }
 
+func TestInventoryAndGreetingReloadAfterLibraryChange(t *testing.T) {
+	h, p := host(), New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 760, 480)
+	if !strings.Contains(p.Greeting(h), "PLv 52") || !tt.HasText("88 张") {
+		t.Fatal(tt.Texts())
+	}
+	h.Resp["info summary"] = hiroapi.Result{OK: true, Data: json.RawMessage(
+		`{"account":{"plv":23},"kinds":{"supports":{"count":6,"scanned_at":"2026-11-20 21:10:00"}}}`)}
+	common.LibraryRevision.Add(1)
+	tt.Frame()
+	if !strings.Contains(p.Greeting(h), "PLv 23") || !tt.HasText("6 张") || tt.HasText("88 张") {
+		t.Fatal(tt.Texts())
+	}
+}
+
 func cardView(t *testing.T, card plugin.Card) *ui.Tester {
 	h, p := host(), New()
 	v := p.Cards["info"]

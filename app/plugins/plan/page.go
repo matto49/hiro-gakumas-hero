@@ -974,6 +974,11 @@ func modeLabel(mode string) string {
 
 // ensureSlots 读一次编成位现状（哪些号空着），写入的下拉框用。
 func (s *state) ensureSlots(h plugin.Host) {
+	rev := common.LibraryRevision.Load()
+	if s.slotsRevision != rev {
+		s.slotsRevision = rev
+		s.slots, s.slotsLoaded = nil, false
+	}
 	if s.slotsLoaded {
 		return
 	}
@@ -983,7 +988,11 @@ func (s *state) ensureSlots(h plugin.Host) {
 			Items []slotRow `json:"items"`
 		}
 		_ = h.Call(context.Background(), []string{"info", "formations"}).Decode(&d)
-		return func() { s.slots = d.Items }
+		return func() {
+			if rev == common.LibraryRevision.Load() {
+				s.slots = d.Items
+			}
+		}
 	})
 }
 

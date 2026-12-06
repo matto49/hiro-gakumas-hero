@@ -60,6 +60,16 @@ def test_resume_same_account_after_switching_away_and_back(tmp_path):
     assert out["trace"] == "20261203-100000-aaaa-r1" and out["idol"] == FKTN
 
 
+def test_bound_resume_skips_newer_history_without_account(tmp_path):
+    _job(tmp_path, "known-a", "hajime", {"idol": FKTN}, "stopped", account="OWNED")
+    _job(tmp_path, "unknown-z", "hajime", {"idol": "i_card-x"}, "stopped")
+    out = jobs.resume_chain(
+        jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
+        account="OWNED", require_account=True,
+    )  # fmt: skip
+    assert out["trace"] == "known-a-r1" and out["idol"] == FKTN
+
+
 def test_switch_account_records_time_only_on_real_switch(tmp_path):
     st = Store(tmp_path / "hiro.db")
     st.switch_account("VRRL6GVW")  # 第一次识别：不算切换

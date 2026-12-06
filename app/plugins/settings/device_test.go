@@ -61,6 +61,38 @@ func TestDevicePickerDisablesUnauthorizedUnsupportedAndLiveSwitch(t *testing.T) 
 	}
 }
 
+func TestDevicePickerCanAssignSameLibraryToTwoDevices(t *testing.T) {
+	data := strings.Replace(deviceInventoryJSON, `"state":"unauthorized"`, `"state":"device"`, 1)
+	data = strings.TrimSuffix(data, "}") + `,"libraries":[{"id":"LIB0001","name":"主号"}]}`
+	h := plugintest.New(map[string]string{
+		"device list": data,
+		"device select --backend scrcpy --serial PHONE --library LIB0001":  `{"current":{"backend":"scrcpy","serial":"PHONE"}}`,
+		"device select --backend scrcpy --serial TABLET --library LIB0001": `{"current":{"backend":"scrcpy","serial":"TABLET"}}`,
+		"device prepare": `{"prepared":false}`,
+	})
+	s := &S{}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { s.deviceSelection(c, h) }), 520, 1050)
+	for _, label := range []string{"小米 14 · PHONE", "三星平板 · TABLET"} {
+		if err := plugintest.ClickButton(tt, label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Click("选择账号资料库")
+		tt.Click("主号 · LIB0001")
+		tt.Frame()
+		if err := plugintest.ClickButton(tt, "使用此设备"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	for _, serial := range []string{"PHONE", "TABLET"} {
+		if !h.Called("device select --backend scrcpy --serial "+serial+" --library LIB0001") ||
+			s.devices.data.LibraryBindings["serial:"+serial] != "LIB0001" {
+			t.Fatalf("binding not saved for %s: calls=%v", serial, h.Calls)
+		}
+	}
+}
+
 func TestOnlyLegacyADBIsCollapsedByDefault(t *testing.T) {
 	h := plugintest.New(map[string]string{"device list": deviceInventoryJSON})
 	s := &S{}
