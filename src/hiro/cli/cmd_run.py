@@ -936,18 +936,6 @@ def _game_close(a: dict) -> dict:
 SCREEN_KEEP = 3  # game screen 存的图只留最近几张
 
 
-@command("game preview", Risk.READ, "连接 scrcpy 实时预览（桌面内部接口）", agent=False)
-def _game_preview(a: dict) -> dict:
-    from hiro.devices.scrcpy_session import is_scrcpy_device
-
-    if not is_scrcpy_device():
-        return {"enabled": False}
-    status = client.data("status")
-    info = client._info()
-    assert info is not None
-    return {"enabled": True, "port": info["port"], "token": info["token"], "manual": status["preview_manual"]}
-
-
 @command(
     "game screen",
     Risk.READ,

@@ -94,7 +94,7 @@ func (s *state) jobWide(c *ui.Context, h plugin.Host, id string) {
 			s.controls(c, h, v, id, false)
 		})
 		ui.Row(c).Gap(kit.S7).AlignItems(ui.Start).Padding(kit.S6).Children(func() {
-			ui.Column(c).Width(PageFrameWidth).Shrink(0).Children(func() { s.jobFrame(c, h, v, PageFrameWidth) })
+			ui.Column(c).Width(PageFrameWidth).Shrink(0).Children(func() { jobFrame(c, h, v, PageFrameWidth) })
 			ui.Column(c).Grow(1).Shrink(1).Basis(0).Gap(kit.S5).Children(func() { s.details(c, h, v, id, true) })
 		})
 	})
@@ -108,7 +108,7 @@ func (s *state) jobNarrow(c *ui.Context, h plugin.Host, id string) {
 	}
 	ui.Column(c).Gap(kit.S4).Children(func() {
 		titleBlock(c, v, id, 15)
-		ui.Column(c).AlignItems(ui.Center).Children(func() { s.jobFrame(c, h, v, PanelFrameWidth) })
+		ui.Column(c).AlignItems(ui.Center).Children(func() { jobFrame(c, h, v, PanelFrameWidth) })
 		s.controls(c, h, v, id, false)
 		s.details(c, h, v, id, false)
 	})
@@ -154,7 +154,7 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	}
 	tileLine(c, jobTiles(h, v))
 	if v.State == "takeover" {
-		kit.Note(c, "已暂停自动操作。可直接点击、拖动左侧预览，处理完成后点击「继续」。")
+		kit.Note(c, "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。")
 	}
 	if exams := v.Report(); len(exams) > 0 {
 		block(c, "成绩", func() {
@@ -221,10 +221,7 @@ func latestFrame(v *plugin.JobView) (string, float64) {
 	return "", 0
 }
 
-func (s *state) jobFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, w float32) {
-	if s.scrcpyFrame(c, h, v, w) {
-		return
-	}
+func jobFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, w float32) {
 	path, t := latestFrame(v)
 	badge, live := frameBadge(h, v, t)
 	empty := "暂无画面"
@@ -710,9 +707,6 @@ func (s *state) lastJob() *plugin.Job {
 
 // idleFrame 是没任务时的画面：现在截的那张；截不到时用上一个任务的最后一帧，画面下面写为什么。
 func (s *state) idleFrame(c *ui.Context, h plugin.Host, w float32) {
-	if s.scrcpyFrame(c, h, nil, w) {
-		return
-	}
 	last := s.lastJob()
 	path, badge, empty, bad := s.shot, "", "", false
 	if path != "" && kit.Bitmap(path) != nil {

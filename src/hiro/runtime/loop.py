@@ -80,12 +80,11 @@ def download_percent(f) -> float | None:
 
 
 class _Flow:
-    """检查点直接核对暂停旗标，开局尚未进入 run 时也能暂停。"""
+    """给 pause_flag.Watcher 的流控：旗标出现 → 置暂停，消失 → 解除；主线程在检查点等它解除。"""
 
     def __init__(self) -> None:
         self._go = threading.Event()
         self._go.set()
-        self.watcher = pause_flag.Watcher(self)
 
     def request_pause(self) -> None:
         self._go.clear()
@@ -94,22 +93,7 @@ class _Flow:
         self._go.set()
 
     def wait(self) -> None:
-        if pause_flag.ENABLED:
-            self.watcher.tick()
-        ready = (
-            pause_flag.FLAG.with_suffix(".flag.ready") if not self._go.is_set() and pause_flag.FLAG.exists() else None
-        )
-        if ready is not None:
-            ready.touch()
-        try:
-            if pause_flag.ENABLED:
-                while not self._go.wait(pause_flag.POLL):
-                    self.watcher.tick()
-            else:
-                self._go.wait()
-        finally:
-            if ready is not None:
-                ready.unlink(missing_ok=True)
+        self._go.wait()
 
 
 @dataclass(frozen=True)
@@ -173,7 +157,6 @@ class Runtime:
     def __post_init__(self) -> None:
         self.screen = Screen(self.raw_device, self.clock)
         self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words)
-        self.flow.watcher.session = self.session
         self._unknown_since: float | None = None
         self._download_pct: float | None = None  # 资源下载页上次读到的百分比
         self._rescue_download_pct: float | None = None  # 资源下载页上次要交 LLM 时读到的百分比（_download_moving）
@@ -193,7 +176,7 @@ class Runtime:
 
     # ---------------------------------------------------------------- 等待
     def checkpoint(self) -> None:
-        """暂停检查点：核对旗标并等待恢复，开局和主循环采用同一规则。"""
+        """暂停检查点：录屏暂停旗标在（pause_flag.Watcher 置的）就等到恢复。"""
         self.flow.wait()
 
     def tick(self) -> tuple[Frame, str | None]:
@@ -590,7 +573,7 @@ class Runtime:
 
     def run(self, until: Callable[[], bool], *, max_steps: int | None = None) -> int:
         """跑到 until() 为真（或 max_steps 拍），返回跑了几拍。录屏暂停看守在这期间开着。"""
-        self.flow.watcher = watcher = pause_flag.Watcher(self.flow, session=self.session).start()
+        watcher = pause_flag.Watcher(self.flow, session=self.session).start()
         n = 0
         try:
             while not until() and (max_steps is None or n < max_steps):

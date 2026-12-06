@@ -725,74 +725,6 @@ def test_acquire_session_refuses_mismatched_live_hub_on_explicit_path(tmp_path: 
         fake.close()
 
 
-def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path: Path):
-    from hiro.devices.scrcpy_session import ScrcpySessionClient, _rpc_once, ping_session
-
-    hub, path, fake, _ = _make_hub_rig(tmp_path, pin=True)
-    client = None
-    done = threading.Event()
-    try:
-        info = ping_session(path)
-        assert info is not None
-        client = ScrcpySessionClient(path, info)
-        assert _rpc_once(info, {"op": "control_mode", "manual": True})["ok"]
-        assert _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
-        assert client.shot()[:2] == (1280, 720)
-        worker = threading.Thread(target=lambda: (client.tap(100, 200), done.set()), daemon=True)
-        worker.start()
-        assert not done.wait(0.05)
-        assert _rpc_once(info, {"op": "control_mode", "manual": False})["ok"]
-        assert done.wait(2)
-        worker.join(2)
-        assert not _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
-    finally:
-        hub.shutdown(close_app=False)
-        if client is not None:
-            client.close()
-        fake.close()
-
-
-def test_preview_cannot_replace_automation_orientation_basis(tmp_path, monkeypatch):
-    import json
-
-    from hiro.devices.scrcpy_session import ScrcpySessionClient, ping_session
-
-    import numpy as np
-
-    case = json.loads(
-        (Path(__file__).parents[1] / "examples/cases/scrcpy-rotation-preserves-session.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    hub, sf, fake, _events = _make_hub_rig(tmp_path, pin=True)
-    auto = viewer = None
-    try:
-        info = ping_session(sf)
-        auto, viewer = ScrcpySessionClient(sf, info), ScrcpySessionClient(sf, info)
-        auto.shot()
-        monkeypatch.setattr(
-            hub.dev,
-            "screenshot",
-            lambda: np.zeros((case["after"]["height"], case["after"]["width"], 3), dtype=np.uint8),
-        )
-        viewer.shot()  # 预览已读到横屏，自动操作仍拿着上一张竖屏定位帧。
-        taps = []
-        monkeypatch.setattr(hub.dev, "tap", lambda x, y: taps.append((x, y)))
-        with pytest.raises(ValueError, match="横竖屏"):
-            auto.tap(100, 200)
-        assert taps == [] and not hub._done.is_set()
-        auto.shot()
-        auto.tap(100, 200)
-        assert taps == [(100, 200)]
-    finally:
-        if auto is not None:
-            auto.close()
-        if viewer is not None:
-            viewer.close()
-        hub.shutdown(close_app=False)
-        fake.close()
-
-
 @pytest.mark.parametrize("transition", ["before", "during", "other"])
 def test_retained_session_rechecks_actual_rotation_without_closing(transition):
     from hiro.devices.scrcpy_session import ScrcpySessionClient
@@ -813,3 +745,72 @@ def test_retained_session_rechecks_actual_rotation_without_closing(transition):
     with pytest.raises(error):
         c.tap(100, 200)
     assert calls == (["shot"] if transition == "before" else ["shot", "tap", "shot"])
+
+
+@pytest.mark.parametrize("code,state", [(0, "done"), (3, "failed"), (1, "stopped")])
+def test_job_exit_does_not_close_service_owned_scrcpy(tmp_path, monkeypatch, code, state):
+    from types import SimpleNamespace as NS
+
+    from hiro.cli import jobs, keep_awake
+    from hiro.devices import scrcpy_session
+
+    job = jobs.Job(tmp_path, jobs.KINDS["selftest"], {})
+    monkeypatch.setattr(job, "child_env", lambda: {"HIRO_DEVICE": "scrcpy"})
+    owners, closed = [], []
+
+    def acquire(**kw):
+        owners.append(kw.get("persistent"))
+        return tmp_path / "session.json", {"persistent": False}, True
+
+    monkeypatch.setattr(scrcpy_session, "acquire_session", acquire)
+    monkeypatch.setattr(scrcpy_session, "close_session", lambda *a, **k: closed.append(True))
+    monkeypatch.setattr(
+        jobs.subprocess, "Popen", lambda *a, **k: NS(stdout=["finished\n"], wait=lambda *a: code, pid=999)
+    )
+    monkeypatch.setattr(jobs.threading, "Thread", lambda *a, **k: NS(start=lambda: None))
+    monkeypatch.setattr(keep_awake, "shared", lambda: None)
+    monkeypatch.setattr(jobs, "dmm_window_rect", lambda: None)
+    monkeypatch.setattr(jobs, "_center_dmm_once", lambda *a: None)
+    monkeypatch.setattr(job, "strategy_warnings", lambda: None)
+    monkeypatch.setattr(job, "_read_steps", lambda: None)
+    monkeypatch.setattr(job, "_read_frames", lambda **kw: None)
+    job.start()
+    if state == "stopped":
+        job.state = "stopping"
+    job._pump()
+    assert job.state == state
+    assert owners == [True]
+    assert closed == []
+
+
+def test_play_game_close_game_at_exit_skips_nonzero_exit(monkeypatch):
+    import sys
+
+    tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import play_game
+
+    ran = []
+    monkeypatch.setenv("HIRO_CLOSE_GAME", "game")
+    monkeypatch.setattr(play_game.subprocess, "call", lambda cmd, **_kw: ran.append(cmd) or 0)
+    play_game.close_game_at_exit(3)
+    assert ran == []
+    play_game.close_game_at_exit(0)
+    assert len(ran) == 1
+
+
+def test_scrcpy_status_and_stop_work_when_video_is_disconnected(tmp_path, monkeypatch, capsys):
+    from hiro.devices import scrcpy, scrcpy_session
+
+    sf = tmp_path / "session-dead.json"
+    info = {"pid": 123, "port": 1, "token": "tok", "serial": "R52DEAD", "display_mode": "virtual", "alive": False}
+    monkeypatch.setattr(scrcpy_session, "find_active_session", lambda **_kw: (sf, info))
+    assert scrcpy.main(["--session", "status"]) == 1
+    out = capsys.readouterr().out
+    assert "视频已断开" in out and "现场已保留" in out
+
+    closed = []
+    monkeypatch.setattr(scrcpy_session, "close_session", lambda **kw: closed.append(kw) or True)
+    assert scrcpy.main(["--session", "stop"]) == 0
+    assert closed == [{"close_app": True}]
