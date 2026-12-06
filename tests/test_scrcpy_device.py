@@ -512,6 +512,70 @@ def test_scrcpy_session_hub_reuse_and_shutdown_order(tmp_path: Path):
         fake.close()
 
 
+@pytest.mark.parametrize("op", ["direct", "shutdown", "bye"])
+def test_hub_shutdown_finishes_cleanup_and_reply_before_done(tmp_path, monkeypatch, op):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hiro.devices import scrcpy_session as ss
+
+    sf = tmp_path / "session.json"
+    dev = ScrcpyDevice(serial="TEST", display="virtual")
+    hub = ss.ScrcpySessionHub(dev, sf)
+    closing_app, finish_app, waiting = threading.Event(), threading.Event(), threading.Event()
+    events = []
+    wait, send = hub._done.wait, ss._send_msg
+
+    def close_app():
+        events.append("app")
+        closing_app.set()
+        finish_app.wait(5)
+
+    def wait_for_done(timeout=None):
+        waiting.set()
+        assert wait(5 if timeout is None else timeout)
+
+    def track_reply(sock, meta, blob=b""):
+        send(sock, meta, blob)
+        if meta == {"ok": True}:
+            events.append(("reply", sf.exists(), hub._srv.fileno(), hub._done.is_set()))
+
+    def connect(stack, *, attach=False):
+        conn = stack.enter_context(socket.create_connection(("127.0.0.1", hub.port), timeout=5))
+        ss._send_msg(conn, {"op": "hello", "token": hub.token, "attach": attach})
+        assert ss._recv_msg(conn)[0]["ok"]
+        return conn
+
+    def request(conn, operation):
+        ss._send_msg(conn, {"op": operation})
+        return ss._recv_msg(conn)[0]
+
+    monkeypatch.setattr(dev, "connect", lambda: None)
+    monkeypatch.setattr(dev, "close_app", close_app)
+    monkeypatch.setattr(dev, "close", lambda: events.append("stream"))
+    monkeypatch.setattr(hub._done, "wait", wait_for_done)
+    monkeypatch.setattr(ss, "_send_msg", track_reply)
+    hub.start()
+    with contextlib.ExitStack() as stack, ThreadPoolExecutor(2) as workers:
+        other = connect(stack) if op == "shutdown" else None
+        if op == "direct":
+            first = workers.submit(hub.shutdown)
+        else:
+            first = workers.submit(request, connect(stack, attach=op == "bye"), op)
+        try:
+            assert closing_app.wait(3)
+            assert not hub._done.is_set() and sf.exists()
+            second = workers.submit(hub.shutdown) if other is None else workers.submit(request, other, "shutdown")
+            assert waiting.wait(3)
+            assert not second.done()
+        finally:
+            finish_app.set()
+        assert first.result(timeout=5) == (None if op == "direct" else {"ok": True})
+        assert second.result(timeout=5) == (None if other is None else {"ok": True})
+    assert hub._done.is_set() and not sf.exists() and hub._srv.fileno() == -1
+    replies = {"direct": 0, "shutdown": 2, "bye": 1}[op]
+    assert events == ["app", "stream"] + [("reply", False, -1, False)] * replies
+
+
 def test_scrcpy_pinned_session_survives_sequential_clients(tmp_path: Path):
     from hiro.devices.scrcpy_session import ScrcpySessionClient, close_session, ping_session, scrcpy_session
 
@@ -816,7 +880,7 @@ def test_job_exit_does_not_close_service_owned_scrcpy(tmp_path, monkeypatch, cod
     from hiro.cli import jobs, keep_awake
     from hiro.devices import scrcpy_session
 
-    job = jobs.Job(tmp_path, jobs.KINDS["selftest"], {})
+    job = jobs.Job(tmp_path, jobs.KINDS["tower"], {})
     monkeypatch.setattr(job, "child_env", lambda: {"HIRO_DEVICE": "scrcpy"})
     owners, closed = [], []
 

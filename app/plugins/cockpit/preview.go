@@ -179,7 +179,7 @@ func (p *livePreview) read(ctx context.Context, services ui.Services) error {
 		if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&reply) == nil && reply.Error.Message != "" {
 			return fmt.Errorf("%s", reply.Error.Message)
 		}
-		return fmt.Errorf("尚无 scrcpy 画面，请先启动游戏任务，再重连预览")
+		return fmt.Errorf("尚无实时画面，请先启动游戏任务，再重连预览")
 	}
 	_, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 	}
 	manual = manual && !p.stopped && problem == ""
 	ui.Column(c).Gap(kit.S3).Width(width).Children(func() {
-		label := "scrcpy 实时预览"
+		label := "游戏实时画面"
 		if p.stopped {
 			label = "串流已停止 · 保留最后画面"
 		}
@@ -309,7 +309,7 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 			if p.bitmap != nil {
 				ui.Image(c, p.bitmap).Size(width, height).Fit(ui.Contain)
 			} else {
-				ui.Column(c).Size(width, height).Center().Children(func() { kit.Note(c, "等待 scrcpy 画面…") })
+				ui.Column(c).Size(width, height).Center().Children(func() { kit.Note(c, "等待实时画面…") })
 			}
 		})
 		if idle && img != nil && !p.stopped {

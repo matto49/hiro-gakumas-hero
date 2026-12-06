@@ -47,7 +47,6 @@ def manual_input(manager, body: dict) -> dict:
         h, w, _ = client.shot()
     if (body.get("width"), body.get("height")) != (w, h):
         raise ValueError("游戏横竖屏已切换，请在新画面中重新操作")
-    _rpc_once(info, {"op": "control_mode", "manual": True})
     req = {
         "op": "manual_" + kind,
         "width": w,
@@ -59,11 +58,12 @@ def manual_input(manager, body: dict) -> dict:
         if not math.isfinite(duration) or not 0.02 <= duration <= 5:
             raise ValueError("拖动时长须为 0.02 到 5 秒")
         req["duration"] = duration
+    _rpc_once(info, {"op": "control_mode", "manual": True})
+    if active_job is not None:
+        active_job.flag.with_suffix(".flag.manual").touch()
     response = _rpc_once(info, req, timeout=10)
     if not response.get("ok"):
         raise DeviceUnavailable(response.get("error") or "预览操作失败")
-    if active_job is not None:
-        active_job.flag.with_suffix(".flag.manual").touch()
     return {"sent": True}
 
 

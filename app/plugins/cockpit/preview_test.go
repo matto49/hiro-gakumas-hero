@@ -351,11 +351,17 @@ func TestStatusPageKeepsScrcpyRegardlessOfTaskState(t *testing.T) {
 	h := plugintest.New(nil)
 	v := &plugin.JobView{Job: &plugin.Job{ID: "scan", Kind: "scan-memories", Summary: "增量补扫回忆"}, State: "running"}
 	h.Jobs["scan"] = v
+	firstFrame := p.frame
+	p.frame = nil
 	tt := ui.NewTester(func(c *ui.Context) { s.page(c, h, "job:scan") }, 1200, 900)
+	if !tt.HasText("等待实时画面…") {
+		t.Fatalf("missing first-frame hint: %v", tt.Texts())
+	}
+	p.frame = firstFrame
 	for _, state := range []string{"running", "stopped", "failed", "done", "paused", "takeover"} {
 		v.State = state
 		tt.Frame()
-		if !tt.HasText("scrcpy 实时预览") && !tt.HasText("已接管 · 可点击、拖动画面") {
+		if !tt.HasText("游戏实时画面") && !tt.HasText("已接管 · 可点击、拖动画面") {
 			t.Fatalf("%s hid live preview: %v", state, tt.Texts())
 		}
 		if tt.HasText("暂无画面") {

@@ -721,8 +721,9 @@ class ScrcpySessionHub:
         self._persistent = persistent
         self._owner_pid = owner_pid
         self._watcher_started = False
-        self._closing = False
+        self._stop = threading.Event()
         self._done = threading.Event()
+        self._shutdown_replies: list[socket.socket] = []
         self._stream_lock = threading.Lock()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -762,8 +763,7 @@ class ScrcpySessionHub:
         self._done.wait()
 
     def _watch_owner(self) -> None:
-        while not self._done.is_set():
-            time.sleep(1.0)
+        while not self._stop.wait(1.0):
             with self._lock:
                 pid = self._owner_pid
                 pinned = self._pinned and not self._persistent
@@ -772,22 +772,18 @@ class ScrcpySessionHub:
                 return
 
     def _recover_video(self) -> None:
-        while not self._done.wait(_RECOVERY_COOLDOWN):
+        while not self._stop.wait(_RECOVERY_COOLDOWN):
             with self._stream_lock:
-                if self._closing:
+                if self._stop.is_set():
                     return
                 if self._persistent and not self.dev.alive():
                     try:
                         self.dev.reconnect_stream()
                     except (DeviceError, OSError) as exc:
                         logger.warning("scrcpy 后台重连失败：%s", exc)
-                    if self._closing:
-                        with contextlib.suppress(Exception):
-                            self.dev.close()
-                        return
 
     def _accept_loop(self) -> None:
-        while not self._done.is_set():
+        while not self._stop.is_set():
             try:
                 conn, _ = self._srv.accept()
             except TimeoutError:
@@ -820,7 +816,7 @@ class ScrcpySessionHub:
                     "virtual": self.dev.virtual,
                 },
             )
-            while not self._done.is_set():
+            while not self._stop.is_set():
                 req, _ = _recv_msg(conn)
                 op = req.get("op")
                 if op == "ping":
@@ -850,8 +846,7 @@ class ScrcpySessionHub:
                     continue
                 if op == "shutdown":
                     raw_close = req.get("close_app")
-                    self.shutdown(close_app=self.dev.virtual if raw_close is None else bool(raw_close))
-                    _send_msg(conn, {"ok": True})
+                    self.shutdown(close_app=self.dev.virtual if raw_close is None else bool(raw_close), reply_to=conn)
                     return
                 if op == "bye":
                     should_close = False
@@ -861,8 +856,9 @@ class ScrcpySessionHub:
                             counted = False
                         should_close = self._clients == 0 and not self._pinned
                     if should_close:
-                        self.shutdown(close_app=self.dev.virtual)
-                    _send_msg(conn, {"ok": True})
+                        self.shutdown(close_app=self.dev.virtual, reply_to=conn)
+                    else:
+                        _send_msg(conn, {"ok": True})
                     return
 
                 try:
@@ -874,9 +870,9 @@ class ScrcpySessionHub:
                     elif op in ("tap", "swipe", "manual_tap", "manual_swipe"):
                         manual = op.startswith("manual_")
                         with self._input:
-                            while not manual and self._manual and not self._closing:
+                            while not manual and self._manual and not self._stop.is_set():
                                 self._input.wait()
-                            if self._closing:
+                            if self._stop.is_set():
                                 raise DeviceGone("scrcpy 会话已关闭")
                             if manual and not self._manual:
                                 raise ValueError("接管已经结束")
@@ -911,9 +907,9 @@ class ScrcpySessionHub:
                         )
                     elif op in ("type_text", "backspace", "finish_text_input"):
                         with self._input:
-                            while self._manual and not self._closing:
+                            while self._manual and not self._stop.is_set():
                                 self._input.wait()
-                            if self._closing:
+                            if self._stop.is_set():
                                 raise DeviceGone("scrcpy 会话已关闭")
                             if op == "type_text":
                                 self.dev.type_text(str(req["text"]))
@@ -943,31 +939,46 @@ class ScrcpySessionHub:
                 if should_close:
                     self.shutdown(close_app=self.dev.virtual)
 
-    def shutdown(self, *, close_app: bool = True, only_if_ephemeral: bool = False) -> None:
+    def shutdown(
+        self, *, close_app: bool = True, only_if_ephemeral: bool = False, reply_to: socket.socket | None = None
+    ) -> None:
         with self._lock:
-            if only_if_ephemeral and (self._persistent or not self._pinned):
+            if self._done.is_set():
+                if reply_to is not None:
+                    with contextlib.suppress(OSError):
+                        _send_msg(reply_to, {"ok": True})
                 return
-            if self._closing:
-                return
-            self._closing = True
-        self._done.set()
+            stopping = self._stop.is_set()
+            if not stopping:
+                if only_if_ephemeral and (self._persistent or not self._pinned):
+                    return
+                self._stop.set()
+            if reply_to is not None:
+                self._shutdown_replies.append(reply_to)
+        if stopping:
+            self._done.wait()
+            return
         with self._input:
             self._input.notify_all()
-        locked = self._stream_lock.acquire(timeout=0.5)
         try:
-            # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发（若重连线程正占用流锁则交由其收尾后立刻 close）
-            if close_app:
-                with contextlib.suppress(Exception):
-                    self.dev.close_app()
-        finally:
-            try:
-                if locked:
+            with self._stream_lock:
+                # 等重连交还通道，再按顺序关闭应用、虚拟屏和转发。
+                if close_app:
                     with contextlib.suppress(Exception):
-                        self.dev.close()
-            finally:
-                if locked:
-                    self._stream_lock.release()
-                with contextlib.suppress(OSError):
-                    self._srv.close()
-                with contextlib.suppress(OSError):
-                    self.session_file.unlink()
+                        self.dev.close_app()
+                with contextlib.suppress(Exception):
+                    self.dev.close()
+            with contextlib.suppress(OSError):
+                self._srv.close()
+            with contextlib.suppress(OSError):
+                self.session_file.unlink()
+        finally:
+            # serve_forever 返回时进程会退出，不能截断收尾 RPC 的应答。
+            with self._lock:
+                try:
+                    replies, self._shutdown_replies = self._shutdown_replies, []
+                    for conn in replies:
+                        with contextlib.suppress(OSError):
+                            _send_msg(conn, {"ok": True})
+                finally:
+                    self._done.set()

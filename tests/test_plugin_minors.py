@@ -435,6 +435,36 @@ def _run_one_step(ex, tmp_path, monkeypatch):
     ex.run_exam(_Brain(), "r1", _Rec(), lambda img: next(done), source=_Source(), advisor=_Given())
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_exam_memory_is_resumable_only_after_takeover(exam_env, tmp_path, interrupted):
+    from hiro.brain.state import ExamMemory
+    from hiro.runtime.loop import TakeoverInterrupted
+
+    ex = exam_env
+    brain = _Brain()
+    brain.new_memory = lambda exam: ExamMemory(exam, turn=3, history=["T3 已出牌"])
+    session = _session(tmp_path)
+
+    def ended(_):
+        if interrupted:
+            raise TakeoverInterrupted()
+        return True
+
+    def run():
+        ex.run_exam(brain, "r1", _Rec(), ended, session=session, source=_Source(), advisor=_Given())
+
+    if interrupted:
+        with pytest.raises(TakeoverInterrupted):
+            run()
+        restored = ex.load_exam_memory(session.trace.dir, "r1")
+        assert restored is not None and restored[0].history == ["T3 已出牌"]
+    else:
+        run()
+        assert ex.load_exam_memory(session.trace.dir, "r1") is None
+    saved = json.loads((session.trace.dir / ex.MEMORY_FILE).read_text(encoding="utf-8"))
+    assert saved["finished"] is not interrupted
+
+
 def test_run_exam_counts_decided_when_action_took_effect(exam_env, tmp_path, monkeypatch):
     _run_one_step(exam_env, tmp_path, monkeypatch)
     assert RECORD.points["exam.hif"]["decided"] == 1
