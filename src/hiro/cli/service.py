@@ -249,8 +249,12 @@ class Manager:
 
             if is_scrcpy_device():
                 from hiro.cli.preview import set_takeover
+                from hiro.devices.base import DeviceUnavailable
 
-                set_takeover(False)
+                try:
+                    set_takeover(False)
+                except (DeviceUnavailable, OSError, EOFError) as exc:
+                    job.emit("log", f"无法通知 scrcpy 预览结束接管，仍解除任务暂停：{exc}", control="resume")
             job.resume()
         elif action == "stop" and job.request_stop():
             # 先在这里标成停止中、再起线程发信号：原来顺序反过来，进程退得快时 _pump 已写 stopped，

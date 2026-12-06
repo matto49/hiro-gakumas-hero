@@ -130,6 +130,34 @@ def test_unavailable_stream_reports_chinese_error_as_json(monkeypatch):
     assert sent[0][1]["error"]["message"] == "scrcpy 游戏会话尚未启动"
 
 
+@pytest.mark.parametrize("failure", [None, ConnectionResetError("连接重置"), EOFError("连接关闭")])
+def test_resume_clears_the_pause_flag_when_preview_is_unavailable(tmp_path, monkeypatch, failure):
+    from hiro.cli.jobs import KINDS, Job
+    from hiro.cli.service import Manager
+
+    manager = Manager(tmp_path)
+    job = manager.current = Job(tmp_path, KINDS["selftest"], {})
+    job.pause("用户接手", "takeover")
+    assert job.flag.exists()
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    if failure is None:
+        monkeypatch.setattr(preview, "find_active_session", lambda: None)
+    else:
+        monkeypatch.setattr(preview, "find_active_session", lambda: (tmp_path / "session.json", {}))
+
+        def disconnected(_info, req):
+            assert req == {"op": "control_mode", "manual": False} and job.flag.exists()
+            raise failure
+
+        monkeypatch.setattr(preview, "_rpc_once", disconnected)
+
+    reply = manager.control("resume", None)
+
+    assert reply["ok"] and reply["data"]["job"]["state"] == "running"
+    assert not job.flag.exists()
+    assert any(e["type"] == "log" and "无法通知 scrcpy" in e["text"] for e in job.events())
+
+
 def test_failed_task_keeps_manual_game_control_without_rewriting_result(tmp_path, monkeypatch):
     job = NS(id="failed-job", state="failed")
     mgr = NS(current=job, preview_manual=False)
