@@ -37,6 +37,9 @@ def last_run_identity(mode: str, root: Path | None = None) -> dict | None:
     from hiro.contracts.trace import TRACES
 
     best = None
+    from hiro.state import idol_locks
+
+    account, since = idol_locks.current_account_info()
     for f in (root or TRACES).glob("*/run.json"):
         try:
             meta = json.loads(f.read_text(encoding="utf-8"))
@@ -44,6 +47,8 @@ def last_run_identity(mode: str, root: Path | None = None) -> dict | None:
             continue
         if meta.get("mode") != mode or not meta.get("idol"):
             continue
+        if not idol_locks.trace_matches_account(f.parent, account, since):
+            continue  # 换过账号：不接上一个账号的局（N205）
         if best is None or (meta.get("started") or 0) > (best.get("started") or 0):
             best = {**meta, "trace": f.parent.name}
     return best
@@ -79,6 +84,12 @@ def main():
         choices=["Vo", "Da", "Vi"],
         default=None,
         help="主属性（按支援卡编成定）；不给时按识别到的支援卡，再不行按成长率推测",
+    )
+    parser.add_argument(
+        "--boost",
+        choices=["on", "off"],
+        default=None,
+        help="开局用不用双倍券（開始確認页「獲得量上昇アイテム」两项）；不给 = off（缺省不用券）",
     )
     parser.add_argument("--exams-done", type=int, default=0, help="续跑时已完成的考试场数（决定 qualify-N 标签）")
     parser.add_argument("--trace", default=None, help="trace 目录名（默认时间戳）")

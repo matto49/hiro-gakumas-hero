@@ -29,6 +29,18 @@ KEEP_SCENE_EXIT = 5  # 同 hiro.memory_scan：选择页中途关了、编成可�
 def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) -> int:
     """only：只做这几步（FirstScan 只补没扫过的）。按步隔离（低等级账号设计 3 / 5.4）：一步出错不挡后面的，全部跑完再汇总；
     返回退出码：0 = 每步完成或只是跳过了没开放的部分；非 0 = 第一个出错的那一步的退出码。退出码 5（保留现场）立即停下。"""
+    from hiro.devices.scrcpy_session import scrcpy_session
+
+    keep = [False]
+    rc = 1
+    with scrcpy_session(preserve_if=lambda: keep[0] or rc != 0):
+        rc = _run_steps(job_dir, only, runner=runner, importer=importer, keep=keep)
+    return rc
+
+
+def _run_steps(
+    job_dir: Path, only: list[str] | None, *, runner=None, importer=None, keep: list[bool] | None = None
+) -> int:
     if importer is None:
         from hiro.cli.cmd_info import import_inventory as importer
     runner = runner or (lambda argv, env=None: subprocess.run(argv, env=env, check=False))
@@ -46,6 +58,8 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
         menu_gone = menu_gone or (kind == "formations" and any("编成菜单进不去" in s for s in skipped))
         if flag.is_file():  # 被危险拦截（#371 CodeRabbit）：不管退出码是几，都当保留现场
             rc = KEEP_SCENE_EXIT
+        if rc == KEEP_SCENE_EXIT and keep is not None:
+            keep[0] = True
         if rc == 0:
             done += 1
             continue
@@ -97,7 +111,22 @@ def _skipped(kind: str, out: Path) -> list[str]:
 def _one(
     job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None
 ) -> int:
-    """做一步：跑扫描任务、入库（回忆按片扫描失败时改整表扫描）。返回这一步的退出码。"""
+    """做一步：跑扫描任务、入库（回忆按片扫描失败时改整表扫描）。返回这一步的退出码。
+    N218：一键全收集开始前账号已核过一次，子任务不再每步包 hiro.account_guard 重复读账号——argv 在调用时读开关，所以算 argv 之前先关，做完恢复。"""
+    old = os.environ.get("HIRO_ACCOUNT_CHECK")
+    os.environ["HIRO_ACCOUNT_CHECK"] = "0"
+    try:
+        return _one_step(job_dir, i, kind, job_kind, label, runner, importer, flag)
+    finally:
+        if old is None:
+            os.environ.pop("HIRO_ACCOUNT_CHECK", None)
+        else:
+            os.environ["HIRO_ACCOUNT_CHECK"] = old
+
+
+def _one_step(
+    job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None
+) -> int:
     from hiro.cli.jobs import KINDS
 
     k = KINDS[job_kind]

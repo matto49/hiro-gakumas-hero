@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import hiro
+from hiro import account_guard
 from hiro.cli import reason_text
 from hiro.cli.catalog import idol_name
 from hiro.state.modes import DEFAULT_FAMILY
@@ -273,6 +274,8 @@ def _hif_argv(p: dict, d: Path) -> list[str]:
         argv += ["--idol", p["idol"]]
     if p.get("main_attr"):
         argv += ["--main-attr", p["main_attr"]]
+    if p.get("boost"):
+        argv += ["--boost", p["boost"]]
     if p.get("no_llm"):
         argv.append("--no-llm")
     return argv
@@ -401,6 +404,7 @@ def _produce_argv(module: str, default_level: str):
             ("main_attr", "--main-attr"),
             ("support_set", "--support-set"),
             ("memory_set", "--memory-set"),
+            ("boost", "--boost"),
         ):
             if p.get(key):
                 argv += [flag, str(p[key])]
@@ -724,6 +728,30 @@ for _k in ("hif", "hajime", "nia"):
     KINDS[_k] = _refresh_before_start(KINDS[_k])
 
 
+def _account_guard(kind: Kind) -> Kind:
+    """开局前核一次游戏账号（N218，用户 12-04 定账号隔离要自动）：对局命令最外面包 hiro.account_guard——读プロデューサーID，
+    换了账号就把信息库切过去、本任务停下写明。开关 HIRO_ACCOUNT_CHECK（缺省开），在调用时读。"""
+    from dataclasses import replace
+
+    keep_going = kind.name.startswith("scan-")  # 扫描：换了账号就切过去接着扫，结果记在新账号名下
+
+    def argv(p: dict, d: Path) -> list[str]:
+        from hiro.account_guard import enabled
+
+        orig = kind.argv(p, d)
+        if (
+            not enabled() or p.get("command") == "resume"
+        ):  # 续跑：游戏可能停在培育里，不能为读账号去首页（换号由 resume_chain 账号过滤兜底）
+            return orig
+        return [_PY, "-m", "hiro.account_guard", *(["--continue"] if keep_going else []), "--", *orig]
+
+    return replace(kind, argv=argv)
+
+
+for _k in ("hif", "hajime", "nia", "tower", "scan-idols", "scan-supports", "scan-memories", "scan-formations"):
+    KINDS[_k] = _account_guard(KINDS[_k])
+
+
 RESUME_CHAIN = ("hif", "hajime", "nia")  # 续打时接上同一局上一段 trace 的任务种类
 RESUME_CHAIN_MAX_AGE_S = 2 * 86400  # 上一段停下超过两天就不接（中间多半在别处打完 / 放弃了）
 
@@ -764,6 +792,8 @@ def resume_chain(
         except (OSError, ValueError):
             continue
         if j.get("kind") != kind:
+            continue
+        if j.get("exit_code") == account_guard.EXIT_SWITCHED:  # 换号停下的任务，不是要续的局
             continue
         if account and j.get("account") and j["account"] != account:
             logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
@@ -1077,39 +1107,46 @@ class Job:
 
     def start(self) -> None:
         env = self.child_env()
-        argv = self.kind.argv(self.params, self.dir)
-        kw = {}
-        if (
-            sys.platform == "win32"
-        ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
-            kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        else:
-            kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
-        self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
-        self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
-        try:
-            self.strategy_warnings()
-        except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
-            self.emit("log", f"插件配置检查出错：{e}")
-        self.proc = subprocess.Popen(
-            argv,
-            cwd=self.work,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **kw,
-        )
-        from hiro.cli import keep_awake
+        self._awake = None
+        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, is_scrcpy_device
 
-        self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
-        if self._awake is not None:
-            self._awake.acquire()
+        if is_scrcpy_device(env) and not env.get(SESSION_ENV):
+            # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
+            sf, _, _ = acquire_session(env=env, pin=True, persistent=True)
+            env[SESSION_ENV] = str(sf)
         pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
         try:
+            argv = self.kind.argv(self.params, self.dir)
+            kw = {}
+            if (
+                sys.platform == "win32"
+            ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
+                kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            else:
+                kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
+            self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
+            self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
+            try:
+                self.strategy_warnings()
+            except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
+                self.emit("log", f"插件配置检查出错：{e}")
+            self.proc = subprocess.Popen(
+                argv,
+                cwd=self.work,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **kw,
+            )
+            from hiro.cli import keep_awake
+
+            self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
+            if self._awake is not None:
+                self._awake.acquire()
             self._save()
             self._tail_pos = 0
             self._frame_pos: dict[str, int] = {}  # frames/ 和 live/ 两个索引各读到哪
@@ -1119,15 +1156,16 @@ class Job:
             pumping = True
             threading.Thread(target=self._tail_trace, daemon=True).start()
         except BaseException:
-            # 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
-            # 再释放防睡眠，不然子进程成孤儿接着点游戏、机器一直不睡（#216 review / CodeRabbit）
+            # Popen / 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
+            # 再释放防睡眠，不留自动点击的孤儿进程（#216 review / CodeRabbit）。scrcpy 归服务所有，保留现场。
             if not pumping:
-                try:
-                    _signal_tree(self.proc, kill=True)
-                    self.proc.wait(STOP_GRACE)
-                except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
-                    pass
-                if (awake := self._awake) is not None:
+                if self.proc is not None:
+                    try:
+                        _signal_tree(self.proc, kill=True)
+                        self.proc.wait(STOP_GRACE)
+                    except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
+                        pass
+                if (awake := getattr(self, "_awake", None)) is not None:
                     self._awake = None
                     awake.release()
             raise

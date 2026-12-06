@@ -333,7 +333,7 @@ def read_support_list(img: MatLike, boxes=None) -> dict | None:
 
 
 def support_list_meta(img: MatLike, boxes=None) -> dict | None:
-    """只读分页和按钮（供异步扫描翻页用，不做卡面识别）。"""
+    """确认还在支援卡列表并读取选中卡详情页码和按钮，不做卡面识别。"""
     img = _norm_list_img(img)
     texts = _texts(img, boxes)
     if not any("決定" in t for t, _ in texts) or any(re.match(r"P[LI]V", t, re.I) for t, _ in texts):
