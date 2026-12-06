@@ -825,6 +825,7 @@ def test_job_exit_does_not_close_service_owned_scrcpy(tmp_path, monkeypatch, cod
         return tmp_path / "session.json", {"persistent": False}, True
 
     monkeypatch.setattr(scrcpy_session, "acquire_session", acquire)
+    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda *_a, **_kw: {"ok": True})
     monkeypatch.setattr(scrcpy_session, "close_session", lambda *a, **k: closed.append(True))
     monkeypatch.setattr(
         jobs.subprocess, "Popen", lambda *a, **k: NS(stdout=["finished\n"], wait=lambda *a: code, pid=999)
@@ -898,3 +899,71 @@ def test_scrcpy_stop_respects_display_and_codec(tmp_path, monkeypatch, stop):
     assert scrcpy.main([*stop, "--display", "main"]) == 0
     assert scrcpy.main([*stop, "--display", "main", "--codec", "h264"]) == 0
     assert closed == [{"session_file": main, "close_app": True}]
+
+
+def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path: Path):
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, _rpc_once, ping_session
+
+    hub, path, fake, _ = _make_hub_rig(tmp_path, pin=True)
+    client = None
+    done = threading.Event()
+    try:
+        info = ping_session(path)
+        assert info is not None
+        client = ScrcpySessionClient(path, info)
+        assert _rpc_once(info, {"op": "control_mode", "manual": True})["ok"]
+        assert _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
+        assert client.shot()[:2] == (1280, 720)
+        worker = threading.Thread(target=lambda: (client.tap(100, 200), done.set()), daemon=True)
+        worker.start()
+        assert not done.wait(0.05)
+        assert _rpc_once(info, {"op": "control_mode", "manual": False})["ok"]
+        assert done.wait(2)
+        worker.join(2)
+        assert not _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
+    finally:
+        hub.shutdown(close_app=False)
+        if client is not None:
+            client.close()
+        fake.close()
+
+
+def test_preview_cannot_replace_automation_orientation_basis(tmp_path, monkeypatch):
+    import json
+
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, ping_session
+
+    import numpy as np
+
+    case = json.loads(
+        (Path(__file__).parents[1] / "examples/cases/scrcpy-rotation-preserves-session.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    hub, sf, fake, _events = _make_hub_rig(tmp_path, pin=True)
+    auto = viewer = None
+    try:
+        info = ping_session(sf)
+        auto, viewer = ScrcpySessionClient(sf, info), ScrcpySessionClient(sf, info)
+        auto.shot()
+        monkeypatch.setattr(
+            hub.dev,
+            "screenshot",
+            lambda: np.zeros((case["after"]["height"], case["after"]["width"], 3), dtype=np.uint8),
+        )
+        viewer.shot()  # 预览已读到横屏，自动操作仍拿着上一张竖屏定位帧。
+        taps = []
+        monkeypatch.setattr(hub.dev, "tap", lambda x, y: taps.append((x, y)))
+        with pytest.raises(ValueError, match="横竖屏"):
+            auto.tap(100, 200)
+        assert taps == [] and not hub._done.is_set()
+        auto.shot()
+        auto.tap(100, 200)
+        assert taps == [(100, 200)]
+    finally:
+        if auto is not None:
+            auto.close()
+        if viewer is not None:
+            viewer.close()
+        hub.shutdown(close_app=False)
+        fake.close()

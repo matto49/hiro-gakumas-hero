@@ -1108,11 +1108,12 @@ class Job:
     def start(self) -> None:
         env = self.child_env()
         self._awake = None
-        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, is_scrcpy_device
+        from hiro.devices.scrcpy_session import SESSION_ENV, _rpc_once, acquire_session, is_scrcpy_device
 
         if is_scrcpy_device(env) and not env.get(SESSION_ENV):
             # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
-            sf, _, _ = acquire_session(env=env, pin=True, persistent=True)
+            sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
+            _rpc_once(info, {"op": "control_mode", "manual": False})
             env[SESSION_ENV] = str(sf)
         pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
         try:

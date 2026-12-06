@@ -714,6 +714,8 @@ class ScrcpySessionHub:
         self.token = secrets.token_hex(16)
         self._lock = threading.Lock()
         self._clients = 0
+        self._input = threading.Condition()
+        self._manual = False
         self._pinned = pin
         self._persistent = persistent
         self._owner_pid = owner_pid
@@ -846,26 +848,42 @@ class ScrcpySessionHub:
                     return
 
                 try:
-                    if op in ("tap", "swipe"):
-                        expected = (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
-                        if expected is not None:
-                            current = self.dev.screenshot()
-                            if (current.shape[1], current.shape[0]) != expected:
-                                raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
-                        if op == "tap":
-                            self.dev.tap(int(req["x"]), int(req["y"]))
-                        else:
-                            self.dev.swipe(
-                                int(req["x1"]),
-                                int(req["y1"]),
-                                int(req["x2"]),
-                                int(req["y2"]),
-                                duration=float(req.get("duration", 0.3)),
-                                hold=float(req.get("hold", 0.0)),
+                    if op == "control_mode":
+                        with self._input:
+                            self._manual = bool(req["manual"])
+                            self._input.notify_all()
+                        _send_msg(conn, {"ok": True})
+                    elif op in ("tap", "swipe", "manual_tap", "manual_swipe"):
+                        manual = op.startswith("manual_")
+                        with self._input:
+                            while not manual and self._manual and not self._closing:
+                                self._input.wait()
+                            if self._closing:
+                                raise DeviceGone("scrcpy 会话已关闭")
+                            if manual and not self._manual:
+                                raise ValueError("接管已经结束")
+                            expected = (
+                                (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
                             )
+                            if expected is not None:
+                                current = self.dev.screenshot()
+                                if (current.shape[1], current.shape[0]) != expected:
+                                    raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
+                            if op.endswith("tap"):
+                                self.dev.tap(int(req["x"]), int(req["y"]))
+                            else:
+                                self.dev.swipe(
+                                    int(req["x1"] if "x1" in req else req["x"]),
+                                    int(req["y1"] if "y1" in req else req["y"]),
+                                    int(req["x2"]),
+                                    int(req["y2"]),
+                                    duration=float(req.get("duration", 0.3)),
+                                    hold=float(req.get("hold", 0.0)),
+                                )
                         _send_msg(conn, {"ok": True})
                     elif op == "shot":
-                        img = self.dev.screenshot()
+                        with self._input:
+                            img = self.dev.screenshot()
                         h, w = int(img.shape[0]), int(img.shape[1])
                         frame_size = (w, h)
                         _send_msg(
@@ -910,6 +928,8 @@ class ScrcpySessionHub:
             if self._closing:
                 return
             self._closing = True
+        with self._input:
+            self._input.notify_all()
         try:
             # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发
             if close_app:
