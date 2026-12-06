@@ -183,7 +183,7 @@ def test_memory_reads_calibrates_and_tracks_page_across_slices(monkeypatch):
             return p1_boxes if img is p1 else p2_boxes
 
         def ocr(self, _img):
-            return []
+            return [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
 
         def click(self, x, y):
             self.clicks.append((x, y))
@@ -227,7 +227,8 @@ def test_memory_reads_calibrates_and_tracks_page_across_slices(monkeypatch):
     assert len(reader2.records(drain=True)) == 1
 
 
-def test_select_checked_stops_waiting_once_target_cell_selected():
+def test_select_checked_stops_waiting_once_target_cell_selected(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
     from tests.test_memory_picker import _bracketed
 
     rect_a = [35, 585, 210, 120]
@@ -439,3 +440,133 @@ def test_memory_scan_skips_pipeline_when_native_memory_present(monkeypatch, tmp_
     inv = mp.scan(NativePicker(), out, close=False)
     assert inv["entries"] == []
     assert "aborted" not in inv
+
+
+def test_recall_picker_closed_preserves_repaired_entries(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    monkeypatch.setattr(mp, "to_top", lambda p: frame)
+    monkeypatch.setattr(mp, "page_rows", lambda _img: [])
+    monkeypatch.setattr(mp, "back_to_picker", lambda *_a: frame)
+    monkeypatch.setattr(mp, "scroll_moved", lambda *_a: (False, frame))
+    monkeypatch.setattr(mp, "_at_end", lambda _picker, inv, _img, _pages: inv.update(complete=True))
+
+    drained = [
+        {"slot": 0, "cell": [0, 0], "card": {}, "abilities": [], "suspect": "card_unread"},
+        {"slot": 1, "cell": [0, 1], "card": {}, "abilities": [], "suspect": "card_unread"},
+    ]
+    stale = [dict(r) for r in drained]
+
+    class FakeReads:
+        def __init__(self, _picker):
+            self.queue = SimpleNamespace(start=lambda: None, close=lambda **_kw: None)
+
+        def records(self, *, drain=False):
+            return [dict(r) for r in (drained if drain else stale)]
+
+        def recall(self, entries):
+            entries[0] = {
+                "slot": 0,
+                "cell": [0, 0],
+                "card": {"card_id": "repaired-c0"},
+                "abilities": ["a"],
+            }
+            raise mp.PickerClosed("补读第 2 格时误点决定")
+
+    monkeypatch.setattr("hiro.produce.memory_scan_pipeline.MemoryReads", FakeReads)
+
+    class RecallPicker:
+        formation_may_have_changed = False
+
+        def clock(self):
+            return 0.0
+
+        def shoot(self):
+            return frame
+
+        def ocr(self, _img):
+            return [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
+
+        def snap(self, *_a):
+            return None
+
+        def ensure_open(self, img=None):
+            return []
+
+    out = tmp_path / "recall-inv.json"
+    inv = mp.scan(RecallPicker(), out, close=False)
+    assert inv["formation_may_have_changed"] is True
+    assert inv["entries"][0]["card"]["card_id"] == "repaired-c0"
+    assert "suspect" not in inv["entries"][0]
+    assert inv["entries"][1]["suspect"] == "card_unread"
+
+
+def test_pipeline_verifies_picker_open_before_swiping_next_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    monkeypatch.setattr("hiro.vision.deck.card_from_name", lambda name: {"card_id": "c1", "name": name, "upgrade": 0})
+    monkeypatch.setattr(mp, "stats_with_fallback", lambda *_a, **_kw: {"Vo": 1, "Da": 2, "Vi": 3, "hp": 4})
+
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    row = [
+        {
+            "row": 0,
+            "col": 0,
+            "center": [140, 645],
+            "rect": [35, 585, 210, 120],
+            "hash": "h0",
+            "thumb": np.zeros((24, 48)),
+        }
+    ]
+    monkeypatch.setattr(mp, "page_rows", lambda _img: [row])
+    p1_boxes = [
+        ("1/2", 1.0, (340, 520, 380, 545)),
+        ("開始時に獲得", 1.0, (120, 190, 260, 210)),
+        ("テストカード", 1.0, (120, 230, 300, 250)),
+    ]
+    p2_boxes = [("2/2", 1.0, (340, 520, 380, 545)), ("Vo+12", 1.0, (60, 200, 200, 220))]
+    swipes = []
+
+    class SwipeGuardPicker:
+        def __init__(self):
+            self.formation_may_have_changed = False
+            self._page = 1
+            self.closed_after_capture = False
+
+        def clock(self):
+            return 0.0
+
+        def shoot(self):
+            return frame
+
+        def ocr(self, _img):
+            return [("キャンセル", 1, (0, 0, 1, 1)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
+
+        def _detail_ocr(self, img):
+            return p1_boxes if img == "p1" else p2_boxes
+
+        def snap(self, *_a):
+            return None
+
+        def click(self, *_a):
+            return None
+
+        def swipe(self, *a, **kw):
+            swipes.append(a)
+
+        def select_checked(self, _cell):
+            return True, "p1"
+
+        def ensure_open(self, img=None):
+            if img is frame:
+                raise mp.PickerClosed("队列阻塞期间选择页已关")
+            return []
+
+        def _wait_change(self, _before, _roi):
+            self.closed_after_capture = True
+            return True, "p2"
+
+    monkeypatch.setattr(mp, "to_top", lambda p: frame)
+    out = tmp_path / "swipe-guard.json"
+    inv = mp.scan(SwipeGuardPicker(), out)
+    assert swipes == []
+    assert inv["formation_may_have_changed"] is True

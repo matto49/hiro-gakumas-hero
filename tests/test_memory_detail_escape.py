@@ -89,17 +89,21 @@ def animated_grid():
     return img, animated
 
 
-def test_grid_still_ignores_card_animation_but_not_scroll():
+def test_grid_still_ignores_card_animation_but_not_scroll(monkeypatch):
     img, animated = animated_grid()
     roi = (mp.GRID_X[0], mp.GRID_Y[0], mp.GRID_X[1] - mp.GRID_X[0], mp.GRID_Y[1] - mp.GRID_Y[0])
     assert mp.roi_diff(img, animated, roi) > 2.0  # 旧像素判断会把静止的 SSR 闪光当成滚动
+    monkeypatch.delenv("HIRO_SCAN_PIPELINE", raising=False)
+    assert not mp.grid_still(img, animated)
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
     assert mp.grid_still(img, animated)
     moved = animated.copy()
     moved[560:1040] = np.roll(moved[560:1040], -137, axis=0)
     assert not mp.grid_still(img, moved)
 
 
-def test_to_top_stops_after_two_stationary_animated_frames():
+def test_to_top_stops_after_two_stationary_animated_frames(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
     frames = animated_grid()
 
     class AnimatedPicker(FakePicker):

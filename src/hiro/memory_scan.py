@@ -114,7 +114,7 @@ def _formation_rows() -> list[dict]:
 
 
 def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -> dict | None:
-    """快照里的空编成被占用时尝试下一个；现场确认全空后才作为无偏移基线。"""
+    """快照里的空编成被占用时尝试下一个；现场候选均不空时退回当前编成带偏移全量读取。"""
     from hiro.produce import formation_menu
 
     eligible = list(rows)
@@ -128,7 +128,9 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
         if choice is not None:
             picked.append(choice)
         elif tried:
-            raise RuntimeError("记录中的空回忆编成均未通过现场核对，未建立带偏移的增量基线；请留出空编成后重扫")
+            logging.getLogger(__name__).warning(
+                "记录中的空回忆编成均未通过现场核对，改用当前编成带偏移全量读取，不清空或改写编成"
+            )
         return choice
 
     while True:
@@ -144,6 +146,8 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
         if original is None:
             original = where["mode"], where["set"]
         if not sliced or where.get("empty") or not picked:
+            if where.get("used") is None and (where.get("mode"), where.get("set")) != original:
+                where.update(used_mode=where.get("mode"), used=where.get("set"))
             where.update(mode=original[0], set=original[1])
             return where
         target = picked[0]

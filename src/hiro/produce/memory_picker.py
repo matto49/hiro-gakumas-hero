@@ -431,11 +431,19 @@ class Picker:
             logger.info("回忆选择页：第 %s 格已经选中，不点", cell.get("row", "?"))
             self._selected_img = before
             return True, before
+        from hiro.produce.scan_pipeline import enabled
+
         self.click(*cell["center"])
-        confirmed, changed, img = self._wait_select(before, cell)
-        if not confirmed:
-            self.sleep(0.8)
-            _, changed, img = self._wait_select(before, cell)
+        if enabled():
+            confirmed, changed, img = self._wait_select(before, cell)
+            if not confirmed:
+                self.sleep(0.8)
+                _, changed, img = self._wait_select(before, cell)
+        else:
+            changed, img = self._wait_change(before, DETAIL_ROI)
+            if not changed:
+                self.sleep(0.8)
+                changed, img = self._wait_change(before, DETAIL_ROI)
         self._selected_img = img
         return changed, img
 
@@ -614,9 +622,13 @@ def entry_key(e: dict) -> str:
 
 
 def grid_still(a: np.ndarray, b: np.ndarray) -> bool:
-    """列表是否没移动；SSR 卡面的闪光不能当成滚动。"""
+    """回忆格区两帧几乎一样（滑动没让列表动）；开启异步流水线时另排 SSR 卡面闪光。"""
     if roi_diff(a, b, (GRID_X[0], GRID_Y[0], GRID_X[1] - GRID_X[0], GRID_Y[1] - GRID_Y[0])) < 2.0:
         return True
+    from hiro.produce.scan_pipeline import enabled
+
+    if not enabled():
+        return False
     prev, cur = page_rows(a), page_rows(b)
     return (
         bool(prev)
@@ -826,6 +838,7 @@ def scan(
         pipeline = MemoryReads(picker)
         pipeline.queue.start()
     closed = False
+    recalling = False
     cur_cell = None
     try:
         while pages < max_pages:
@@ -895,6 +908,8 @@ def scan(
                 )
                 logger.info("回忆扫描：第 %d 页，已读 %d 格，已用 %d 分钟%s", pages, new, mins, tail)
             prev_img = picker.shoot()  # 读完重截：选中框状态和下一页一致
+            if pipeline is not None:
+                picker.ensure_open(img=prev_img)
             prev, prev_base = page_rows(prev_img) or rows, row_base
             if not prev:  # 一行都没认出：不能直接算到底，按整块列表区像素看滑不滑得动
                 moved, img = scroll_moved(picker, prev_img, int(SWIPE_ROWS * ROW_PITCH))
@@ -943,13 +958,14 @@ def scan(
         if pipeline is not None:
             inv["entries"] = pipeline.records(drain=True)
             if inv["complete"] and mark_suspects(inv["entries"]):
+                recalling = True
                 pipeline.recall(inv["entries"])
     except PickerClosed as ex:
         # 选择页在扫描中关了：多半点成了「決定」，编成号的这一格可能被换成刚选中的回忆。立即停，不再点任何东西（不点キャンセル）
         # 先告诉调用方保留现场，再截图存证据：截图 / 存盘出错时收尾也不能点回首页（#110 review）
         picker.formation_may_have_changed = True
         closed = True
-        if pipeline is not None:
+        if pipeline is not None and not recalling:
             inv["entries"] = pipeline.records()
         picker.snap(picker.shoot(), f"page{pages:03d}-picker-closed")
         last_cell = cur_cell if cur_cell is not None else (inv["entries"][-1]["cell"] if inv["entries"] else None)

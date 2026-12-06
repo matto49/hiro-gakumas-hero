@@ -7,8 +7,6 @@ from hiro import memory_scan
 from hiro.cli.store import Store
 from hiro.produce import formation_menu
 
-import pytest
-
 
 def test_stale_empty_candidate_tries_next_without_modifying_formation(monkeypatch):
     case = json.loads(
@@ -39,20 +37,29 @@ def test_stale_empty_candidate_tries_next_without_modifying_formation(monkeypatc
     assert all(r["filled"] == 0 for r in rows)
 
 
-def test_all_stale_candidates_stop_instead_of_silently_rebuilding_bad_baseline(monkeypatch):
+def test_all_stale_candidates_fall_back_to_offset_full_scan(monkeypatch, caplog):
     rows = [{"mode": "hif", "kind": "memory", "set": 19, "filled": 0}]
-    cancels = []
+    cancels, targets = [], []
     picker = NS(ocr=lambda img: [], cancel=lambda: cancels.append(True) or True)
     monkeypatch.setattr(formation_menu, "tool_device", lambda d: d)
 
     def open_picker(d, kind, *, use_set, **kw):
         target = use_set("hif")
-        return {"mode": "hif", "set": 20, "used_mode": target[0], "used": target[1], "empty": False}
+        targets.append(target)
+        return {
+            "mode": "hif",
+            "set": 20 if len(targets) == 1 else 19,
+            "used_mode": target[0] if target else None,
+            "used": target[1] if target else None,
+            "empty": False,
+        }
 
     monkeypatch.setattr(formation_menu, "open_picker", open_picker)
-    with pytest.raises(RuntimeError, match="空回忆编成均未通过现场核对"):
-        memory_scan.open_scan_picker(None, picker, rows, {}, sliced=True)
-    assert len(cancels) == 1
+    with caplog.at_level(logging.WARNING):
+        where = memory_scan.open_scan_picker(None, picker, rows, {}, sliced=True)
+    assert targets == [("hif", 19), None] and len(cancels) == 1
+    assert where == {"mode": "hif", "set": 20, "used_mode": "hif", "used": 19, "empty": False}
+    assert "改用当前编成带偏移全量读取" in caplog.text
 
 
 def test_existing_full_scan_without_empty_snapshot_keeps_original_entry(monkeypatch):
