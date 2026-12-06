@@ -104,8 +104,12 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def _recv_msg(sock: socket.socket) -> tuple[dict, bytes]:
+def _recv_msg(
+    sock: socket.socket, *, max_meta: int = 1_048_576, max_blob: int = 64 * 1024 * 1024
+) -> tuple[dict, bytes]:
     meta_len, blob_len = _FRAME_HDR.unpack(_recv_exact(sock, _FRAME_HDR.size))
+    if meta_len > max_meta or blob_len > max_blob:
+        raise ValueError(f"scrcpy 会话消息过大：meta={meta_len}，blob={blob_len}")
     meta = json.loads(_recv_exact(sock, meta_len).decode("utf-8"))
     blob = _recv_exact(sock, blob_len) if blob_len else b""
     return meta, blob
@@ -298,13 +302,14 @@ def _session_lock(path: Path):
 class ScrcpySessionClient:
     """连接到后台 ScrcpySessionHub 的客户端句柄。"""
 
-    def __init__(self, session_file: Path, info: dict):
+    def __init__(self, session_file: Path, info: dict, *, attach: bool = True):
         self.session_file = session_file
         self.info = info
+        self._attached = attach
         self._lock = threading.Lock()
         self._sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout=15.0)
         self._sock.settimeout(30.0)
-        _send_msg(self._sock, {"op": "hello", "token": info["token"], "attach": True})
+        _send_msg(self._sock, {"op": "hello", "token": info["token"], "attach": attach})
         resp, _ = _recv_msg(self._sock)
         if not resp.get("ok"):
             self._sock.close()
@@ -399,9 +404,10 @@ class ScrcpySessionClient:
         if sock is None:
             return
         try:
-            sock.settimeout(15.0)
-            _send_msg(sock, {"op": "bye"})
-            _recv_msg(sock)
+            if self._attached:
+                sock.settimeout(15.0)
+                _send_msg(sock, {"op": "bye"})
+                _recv_msg(sock)
         except (OSError, EOFError, ValueError):
             pass
         finally:
@@ -524,17 +530,25 @@ def acquire_session(
     persistent: bool = False,
 ) -> tuple[Path, dict, bool]:
     src = os.environ if env is None else env
+    eff_display = display or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual")
+    eff_new_display = new_display or (src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320")
+    eff_codec = codec or (src.get("HIRO_SCRCPY_CODEC") or "h265")
     target = session_file or default_session_file(
         serial=serial,
-        display_mode=display or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual"),
-        new_display=new_display or (src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320"),
-        codec=codec or (src.get("HIRO_SCRCPY_CODEC") or "h265"),
+        display_mode=eff_display,
+        new_display=eff_new_display,
+        codec=eff_codec,
         package=package or "com.bandainamcoent.idolmaster_gakuen",
         env=src,
     )
     with _session_lock(target):
         if found := find_active_session(
-            env=src, serial=serial, display_mode=display, new_display=new_display, codec=codec, package=package
+            env=src,
+            serial=serial,
+            display_mode=eff_display,
+            new_display=eff_new_display,
+            codec=eff_codec,
+            package=package,
         ):
             path, info = found
             if pin and not info.get("persistent"):
@@ -543,7 +557,12 @@ def acquire_session(
         if target.is_file() and (raw := _read_session_info(target)) is not None and _pid_alive(raw.get("pid")):
             # 进程还活着但刚才 ping 超时：再确认一次，且仍须校对配置与设备匹配，不跨设备/跨分辨率误复用
             want = _want_filters(
-                env=src, serial=serial, display_mode=display, new_display=new_display, codec=codec, package=package
+                env=src,
+                serial=serial,
+                display_mode=eff_display,
+                new_display=eff_new_display,
+                codec=eff_codec,
+                package=package,
             )
             live = ping_session(target, timeout=2.0)
             if live is not None and live.get("alive") is not False:
@@ -562,9 +581,9 @@ def acquire_session(
             serial=serial,
             adb=adb,
             server_path=server_path,
-            display=display,
-            new_display=new_display,
-            codec=codec,
+            display=eff_display,
+            new_display=eff_new_display,
+            codec=eff_codec,
             bitrate=bitrate,
             max_fps=max_fps,
             package=package,
@@ -670,8 +689,12 @@ def scrcpy_session(
         else:
             target_env.pop(SESSION_OWNER_ENV, None)
         keep = aborted or (preserve_if is not None and preserve_if())
-        if created and not info.get("persistent") and not keep:
-            close_session(path, env=target_env, close_app=None)
+        if created and not info.get("persistent"):
+            if keep:
+                with contextlib.suppress(OSError, EOFError, ValueError, DeviceError):
+                    _rpc_once(info, {"op": "pin", "owner_pid": 0, "persistent": True})
+            else:
+                close_session(path, env=target_env, close_app=None)
 
 
 class ScrcpySessionHub:
@@ -740,7 +763,7 @@ class ScrcpySessionHub:
                 pid = self._owner_pid
                 pinned = self._pinned and not self._persistent
             if pinned and pid and not _pid_alive(pid):
-                self.shutdown(close_app=self.dev.virtual)
+                self.shutdown(close_app=self.dev.virtual, only_if_ephemeral=True)
                 return
 
     def _accept_loop(self) -> None:
@@ -757,7 +780,7 @@ class ScrcpySessionHub:
         counted = False
         try:
             conn.settimeout(5.0)
-            hello, _ = _recv_msg(conn)
+            hello, _ = _recv_msg(conn, max_meta=16_384, max_blob=0)
             if hello.get("op") != "hello" or not hmac.compare_digest(str(hello.get("token") or ""), self.token):
                 _send_msg(conn, {"ok": False, "error": "鉴权失败"})
                 return
@@ -798,8 +821,8 @@ class ScrcpySessionHub:
                 if op == "pin":
                     with self._lock:
                         self._pinned = True
-                        if req.get("owner_pid"):
-                            self._owner_pid = int(req["owner_pid"])
+                        if "owner_pid" in req:
+                            self._owner_pid = int(req["owner_pid"]) if req["owner_pid"] else None
                         if req.get("persistent"):
                             self._persistent = True
                         self._ensure_owner_watcher()
@@ -880,8 +903,10 @@ class ScrcpySessionHub:
                 if should_close:
                     self.shutdown(close_app=self.dev.virtual)
 
-    def shutdown(self, *, close_app: bool = True) -> None:
+    def shutdown(self, *, close_app: bool = True, only_if_ephemeral: bool = False) -> None:
         with self._lock:
+            if only_if_ephemeral and (self._persistent or not self._pinned):
+                return
             if self._closing:
                 return
             self._closing = True

@@ -478,11 +478,11 @@ class ScrcpyDevice:
                     self._frame_seq += 1
                     self._frame_cond.notify_all()
         except BaseException as exc:  # noqa: BLE001
-            self._session_ready.set()
             if not self._stop.is_set():
                 with self._frame_cond:
                     self._stream_error = exc
                     self._frame_cond.notify_all()
+            self._session_ready.set()
 
     def _wait_first_frame(self, timeout: float = 15.0) -> None:
         deadline = time.monotonic() + timeout
@@ -675,15 +675,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.close_session or args.session == "stop":
         from .scrcpy_session import close_session, find_active_session
 
-        had_session = (
-            find_active_session(display_mode=args.display or "", codec=args.codec or "", include_dead=True) is not None
-        )
-        closed = close_session(close_app=not args.no_close_app)
-        if had_session and not closed:
+        found = find_active_session(display_mode=args.display or "", codec=args.codec or "", include_dead=True)
+        if found is not None and not close_session(session_file=found[0], close_app=not args.no_close_app):
             print("scrcpy 会话关闭失败（未能确认停止）", file=sys.stderr)
             return 1
         if args.session == "stop":
-            if closed:
+            if found is not None:
                 tail = "（仅释放虚拟屏）" if args.no_close_app else "（已先关闭应用并释放虚拟屏）"
                 print(f"scrcpy 会话已关闭{tail}")
             else:

@@ -94,11 +94,13 @@ def aggregate_list(screens: list[dict]) -> dict:
     return {"cards": cards, "unknown": unknown, "screens": len(screens)}
 
 
-def list_scan() -> list[dict]:
+def list_scan(_status: dict | None = None) -> list[dict]:
     """实机：「選択」列表从顶部滚到底（连续两屏没有新卡 = 到底），最后点キャンセル。"""
     from hiro.tool_device import LIST_HOLD_S, open_tool_device
     from hiro.vision.support_screens import read_support_list
 
+    if _status is not None:
+        _status["completed"] = False
     d = open_tool_device()
     screens, seen = [], set()
     try:
@@ -137,6 +139,8 @@ def list_scan() -> list[dict]:
             time.sleep(LIST_SETTLE)
         if r is not None and (r.get("controls") or {}).get("cancel"):
             d.tap(*r["controls"]["cancel"])  # 只读：不点決定
+            if _status is not None:
+                _status["completed"] = True
         else:
             print("停下：读不到キャンセル，保留当前画面", flush=True)
         return screens
@@ -216,6 +220,7 @@ def main() -> None:
         if a.list or a.list_offline:
             from hiro.vision.support_screens import read_support_list
 
+            list_status = {}
             try:
                 if a.list and a.from_home:
                     from hiro.produce import formation_menu
@@ -233,12 +238,13 @@ def main() -> None:
                     finally:
                         _close_device(d_pick)
                 screens = (
-                    list_scan()
+                    list_scan(_status=list_status)
                     if a.list
                     else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
                 )
             finally:
-                if a.list and a.from_home:  # 从首页进来的就回首页（G1-F1：读完停在编成页，下一个任务开头不在首页）
+                if a.list and a.from_home and list_status.get("completed", True):
+                    # 正常扫完或没打开列表时回首页；扫描中止时保留现场。
                     from hiro.runtime import nav
                     from hiro.tool_device import open_tool_device
 
@@ -248,6 +254,7 @@ def main() -> None:
                     finally:
                         _close_device(d_home)
             inv = {"generated": time.time(), "source": "list", **aggregate_list(screens)}
+            completed = not a.list or list_status["completed"]
         else:
             formations = offline(a.offline) if a.offline else live(a.formations)
             inv = {
@@ -256,7 +263,7 @@ def main() -> None:
                 "note": "只含编成里出现过的卡；全量用 --list",
                 **aggregate(formations),
             }
-        completed = True
+            completed = True
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"支援卡扫描完成：{len(inv['cards'])} 张", flush=True)

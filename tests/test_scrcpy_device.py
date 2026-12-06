@@ -599,17 +599,24 @@ def test_scrcpy_session_preserves_scene_on_unhandled_exception(tmp_path: Path, m
     from hiro.devices import scrcpy_session as ss
 
     sf = tmp_path / "session-err.json"
-    closed: list[Path | None] = []
-    monkeypatch.setattr(ss, "acquire_session", lambda **_kw: (sf, {"persistent": False}, True))
-    monkeypatch.setattr(ss, "close_session", lambda path=None, **_kw: closed.append(path) or True)
+    dev = ScrcpyDevice(serial="TEST", display="virtual")
+    stopped = []
+    monkeypatch.setattr(dev, "connect", lambda: None)
+    monkeypatch.setattr(dev, "close_app", lambda: stopped.append(True))
+    hub = ss.ScrcpySessionHub(dev, sf, pin=True, owner_pid=1)
+    # 模拟看门狗已读出旧 PID，等 pin 完成后才进入 shutdown。
+    monkeypatch.setattr(hub, "_ensure_owner_watcher", lambda: None)
+    hub.start()
+    monkeypatch.setattr(ss, "acquire_session", lambda **_kw: (sf, hub.info(), True))
 
-    with pytest.raises(RuntimeError, match="boom"), ss.scrcpy_session({"HIRO_DEVICE": "scrcpy"}):
-        raise RuntimeError("boom")
-    assert closed == []
-
-    with ss.scrcpy_session({"HIRO_DEVICE": "scrcpy"}):
-        pass
-    assert closed == [sf]
+    try:
+        with pytest.raises(RuntimeError, match="boom"), ss.scrcpy_session({"HIRO_DEVICE": "scrcpy"}):
+            raise RuntimeError("boom")
+        assert hub._persistent and hub._owner_pid is None
+        hub.shutdown(close_app=True, only_if_ephemeral=True)
+        assert not hub._done.is_set() and stopped == [] and sf.exists()
+    finally:
+        hub.shutdown(close_app=False)
 
 
 def test_scrcpy_session_keeps_persistent_or_preserved_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -648,7 +655,8 @@ def test_close_session_keeps_file_when_ping_times_out_for_live_pid(tmp_path: Pat
     assert sf.exists()
 
 
-def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
+def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("av")
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
     srv_file.write_bytes(b"fake-server")
     adb_calls: list[list[str]] = []
@@ -658,6 +666,7 @@ def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
     srv.listen(4)
     port = srv.getsockname()[1]
     stop = threading.Event()
+    accepted_both = threading.Event()
 
     def accept_and_drop():
         accepted: list[socket.socket] = []
@@ -673,9 +682,11 @@ def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
                 conn.sendall(b"\x00")  # dummy byte，然后未发 SESSION 即断流
             accepted.append(conn)
             if len(accepted) == 2:
+                accepted_both.set()
                 for c in accepted:
                     with contextlib.suppress(OSError):
                         c.close()
+                return
 
     t = threading.Thread(target=accept_and_drop, daemon=True)
     t.start()
@@ -686,19 +697,34 @@ def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path):
             return 0, b"device\n", b""
         if "forward" in argv and "--remove" not in argv:
             return 0, f"{port}\n".encode(), b""
+        if "pidof" in argv:
+            return 0, b"12345\n", b""
         return 0, b"", b""
 
     dev = ScrcpyDevice(
         serial="R52W300FAIL",
         adb="adb",
         server_path=srv_file,
+        display="virtual",
+        wake=False,
+        start_app=True,
         run=fake_run,
         popen=lambda cmd, **_kw: _FakeProc(cmd),
         _direct=True,
     )
+    published_errors = []
+    ready = dev._session_ready.set
+
+    def publish():
+        published_errors.append(dev._stream_error)
+        ready()
+
+    monkeypatch.setattr(dev._session_ready, "set", publish)
     try:
-        with pytest.raises(DeviceError):
+        with pytest.raises(DeviceError, match="scrcpy 视频流启动失败"):
             dev.connect()
+        assert accepted_both.is_set()
+        assert isinstance(published_errors[0], EOFError)
         assert not any("force-stop" in argv for argv in adb_calls)
     finally:
         stop.set()
@@ -723,6 +749,42 @@ def test_acquire_session_refuses_mismatched_live_hub_on_explicit_path(tmp_path: 
     finally:
         hub.shutdown(close_app=False)
         fake.close()
+
+
+def test_acquire_session_with_defaults_does_not_reuse_main(tmp_path, monkeypatch):
+    from hiro.devices import scrcpy_session as ss
+
+    main = tmp_path / "session-main.json"
+    main.touch()
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    monkeypatch.setattr(ss, "ping_session", lambda path: {"display_mode": "main", "alive": True})
+    spawned = []
+
+    def spawn(path, *, display, new_display, codec, **_kw):
+        spawned.append((path, display, new_display, codec))
+        return {"display_mode": display}
+
+    monkeypatch.setattr(ss, "_spawn_hub", spawn)
+    assert ss.find_active_session(env={})[0] == main  # 直接查状态仍允许空过滤条件
+    path, info, created = ss.acquire_session(env={})
+    assert path == ss.default_session_file(env={})
+    assert created and info["display_mode"] == "virtual"
+    assert spawned == [(path, "virtual", "720x1280/320", "h265")]
+
+
+@pytest.mark.parametrize(
+    "meta_len,blob_len,limits",
+    [(1_048_577, 0, {}), (2, 64 * 1024 * 1024 + 1, {}), (2, 1, {"max_meta": 16_384, "max_blob": 0})],
+)
+def test_recv_msg_checks_lengths_before_payload(meta_len, blob_len, limits):
+    from hiro.devices.scrcpy_session import _recv_msg
+
+    tx, rx = socket.socketpair()
+    with tx, rx:
+        tx.sendall(struct.pack(">II", meta_len, blob_len))
+        tx.shutdown(socket.SHUT_WR)
+        with pytest.raises(ValueError, match="消息过大"):
+            _recv_msg(rx, **limits)
 
 
 @pytest.mark.parametrize("transition", ["before", "during", "other"])
@@ -813,4 +875,26 @@ def test_scrcpy_status_and_stop_work_when_video_is_disconnected(tmp_path, monkey
     closed = []
     monkeypatch.setattr(scrcpy_session, "close_session", lambda **kw: closed.append(kw) or True)
     assert scrcpy.main(["--session", "stop"]) == 0
-    assert closed == [{"close_app": True}]
+    assert closed == [{"session_file": sf, "close_app": True}]
+
+
+@pytest.mark.parametrize("stop", [["--session", "stop"], ["--close-session"]])
+def test_scrcpy_stop_respects_display_and_codec(tmp_path, monkeypatch, stop):
+    from hiro.devices import scrcpy
+    from hiro.devices import scrcpy_session as ss
+
+    for key in (ss.SESSION_ENV, "HIRO_ADB", "HIRO_SCRCPY_DISPLAY", "HIRO_SCRCPY_NEW_DISPLAY", "HIRO_SCRCPY_CODEC"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    virtual, main = tmp_path / "session-0-virtual.json", tmp_path / "session-1-main.json"
+    virtual.touch()
+    main.touch()
+    monkeypatch.setattr(
+        ss, "ping_session", lambda path: {"display_mode": "main" if path == main else "virtual", "codec": "h265"}
+    )
+    closed = []
+    monkeypatch.setattr(ss, "close_session", lambda **kw: closed.append(kw) or True)
+
+    assert scrcpy.main([*stop, "--display", "main"]) == 0
+    assert scrcpy.main([*stop, "--display", "main", "--codec", "h264"]) == 0
+    assert closed == [{"session_file": main, "close_app": True}]

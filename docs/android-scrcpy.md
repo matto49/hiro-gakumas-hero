@@ -22,6 +22,10 @@ python -m hiro.devices.scrcpy --session stop   # 先关闭应用，再关闭虚�
 
 ## 安装依赖
 
+安装 Android SDK Platform-Tools，把 `platform-tools` 目录加入 `PATH`，确保终端能运行 `adb`。
+在手机的开发者选项中开启 USB 调试，连接电脑后在手机上允许这台电脑调试。
+运行 `--probe` 前先用 `adb devices` 确认目标设备的状态是 `device`；若显示 `unauthorized`，请解锁手机并完成授权。
+
 ```bash
 pip install -e ".[scrcpy]"
 # 或（普通安装时可用 HIRO_SCRCPY_SERVER 指向下载好的绝对路径）：uv pip install av
