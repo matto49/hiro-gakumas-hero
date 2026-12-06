@@ -46,6 +46,7 @@ def test_discovery_parses_all_states_without_connecting(monkeypatch):
     monkeypatch.setattr(sel.subprocess, "run", run)
     out = sel.discover()
     assert calls == [["owned-adb", "devices", "-l"]]
+    assert not out["configured"]
     assert [d["state"] for d in out["devices"]] == ["device", "unauthorized", "offline"]
     assert out["devices"][0]["name"] == "Xiaomi 14"
 
@@ -232,6 +233,46 @@ def test_authenticated_service_select_and_prepare(hiro_home, monkeypatch):
         assert calls == [{"confirm_restart": True}]
         out = client._post(info, "device/prepare", {"confirm_restart": "yes"})
         assert out["error"]["code"] == "device"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def test_same_device_selection_preserves_active_preview(hiro_home, monkeypatch):
+    import threading
+
+    from hiro.cli import client, preview, service
+    from hiro.cli.store import Store
+    from hiro.devices import scrcpy_session as ss
+
+    st = Store(hiro_home / "hiro.db")
+    st.switch_account("SAVED")
+    st.save_snapshot("account", [{"name": "已扫描账号"}], "test")
+    st.db.close()
+    target = {"backend": "scrcpy", "serial": "USB-ONE"}
+    sel.save(hiro_home, target)
+    checks, controls = [], []
+    monkeypatch.setattr(ss, "find_active_session", lambda **_: (checks.append(True), {"clients": 1}))
+    monkeypatch.setattr(preview, "set_takeover", controls.append)
+    monkeypatch.setattr(sel, "discover", lambda: pytest.fail("同一设备不必重新搜索"))
+
+    srv, token = service.make_server(hiro_home)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    info = {"port": srv.server_port, "token": token}
+    try:
+        assert client._post(info, "preview/control", {"manual": True})["ok"]
+        assert client._post(info, "device/select", target) == {"ok": True, "data": {"current": target}}
+        assert client._post(info, "device/select", {**target, "library": "SAVED"})["ok"]
+        assert sel.library_options(hiro_home)["library_bindings"] == {"serial:USB-ONE": "SAVED"}
+        assert checks == [] and controls == [True]
+        assert client._post(info, "status", {})["data"]["preview_manual"]
+
+        result = client._post(info, "device/select", {"backend": "scrcpy", "serial": "USB-TWO"})
+        assert not result["ok"] and "停止串流" in result["error"]["message"]
+        assert checks == [True] and sel.load(hiro_home) == target
+        assert client._post(info, "status", {})["data"]["preview_manual"]
     finally:
         srv.shutdown()
         srv.server_close()

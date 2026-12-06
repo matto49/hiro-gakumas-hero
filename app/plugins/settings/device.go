@@ -17,8 +17,9 @@ type deviceTarget struct {
 }
 
 type deviceSearch struct {
-	Current  deviceTarget `json:"current"`
-	Backends []struct {
+	Current    deviceTarget `json:"current"`
+	Configured bool         `json:"configured"`
+	Backends   []struct {
 		ID        string `json:"id"`
 		Name      string `json:"name"`
 		Available bool   `json:"available"`
@@ -75,10 +76,14 @@ func (s *S) saveDevice(h plugin.Host) {
 		target.Serial = ""
 	}
 	args := []string{"device", "select", "--backend", target.Backend, "--serial", target.Serial}
-	deviceChanged := target != s.devices.data.Current
+	deviceChanged := !s.devices.data.Configured || target != s.devices.data.Current
 	key := libraryDeviceKey(target)
 	library := s.devices.library
 	bindingChanged := key == s.devices.libraryTarget && library != s.devices.data.LibraryBindings[key]
+	if !deviceChanged && !bindingChanged {
+		s.devices.err, s.devices.note = "", "已在使用此设备。"
+		return
+	}
 	if bindingChanged {
 		args = append(args, "--library", library)
 	}
@@ -95,6 +100,7 @@ func (s *S) saveDevice(h plugin.Host) {
 				return
 			}
 			s.devices.data.Current, s.devices.draft = saved.Current, saved.Current
+			s.devices.data.Configured = true
 			if deviceChanged || bindingChanged {
 				common.LibraryRevision.Add(1)
 			}

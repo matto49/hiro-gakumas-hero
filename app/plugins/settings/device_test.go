@@ -93,6 +93,45 @@ func TestDevicePickerCanAssignSameLibraryToTwoDevices(t *testing.T) {
 	}
 }
 
+func TestUsingCurrentConnectedDeviceClearsOldErrorWithoutReconnect(t *testing.T) {
+	data := strings.Replace(deviceInventoryJSON, `"current":{"backend":"dmm","serial":""}`,
+		`"current":{"backend":"scrcpy","serial":"PHONE"},"configured":true`, 1)
+	h := plugintest.New(map[string]string{"device list": data})
+	connected := true
+	s := &S{device: "Android · scrcpy 已连接", deviceOK: &connected}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { s.deviceSelection(c, h) }), 520, 1000)
+	s.devices.err = "上一次设备操作失败"
+	tt.Frame()
+	if !tt.HasText("设备操作失败") {
+		t.Fatal(tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "使用此设备"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("设备操作失败") || !tt.HasText("已在使用此设备") || !s.deviceConnected() {
+		t.Fatal(tt.Texts())
+	}
+	if h.Called("device select --backend scrcpy --serial PHONE") || h.Called("device prepare") {
+		t.Fatal(h.Calls)
+	}
+}
+
+func TestStartupDefaultStillRequiresSaving(t *testing.T) {
+	h := plugintest.New(map[string]string{
+		"device list":                           deviceInventoryJSON,
+		"device select --backend dmm --serial ": `{"current":{"backend":"dmm","serial":""}}`,
+	})
+	s := &S{}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { s.deviceSelection(c, h) }), 520, 1000)
+	if err := plugintest.ClickButton(tt, "使用此设备"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Called("device select --backend dmm --serial ") || !s.devices.data.Configured {
+		t.Fatal(h.Calls)
+	}
+}
+
 func TestOnlyLegacyADBIsCollapsedByDefault(t *testing.T) {
 	h := plugintest.New(map[string]string{"device list": deviceInventoryJSON})
 	s := &S{}

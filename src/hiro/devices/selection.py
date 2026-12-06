@@ -135,7 +135,14 @@ def discover() -> dict:
         }
         for key, label in LABELS.items()
     ]
-    return {"current": current(), "backends": backends, "devices": rows, "search_error": error}
+    saved = load()
+    return {
+        "current": saved or current(),
+        "configured": saved is not None,
+        "backends": backends,
+        "devices": rows,
+        "search_error": error,
+    }
 
 
 def select(manager, body: dict) -> dict:
@@ -145,27 +152,33 @@ def select(manager, body: dict) -> dict:
     from .scrcpy_session import find_active_session, is_scrcpy_device
 
     target = validate(body)
+    switching = load(manager.home) != target
+    library = body.get("library")
+    if not switching and library is None:
+        return {"current": target}
     if manager.current is not None and manager.current.state in (*LIVE, "stopping"):
-        raise ValueError("有任务正在使用设备，请先结束或停止任务再切换")
-    if is_scrcpy_device():
-        found = find_active_session()
-        if found is not None:
-            clients = found[1].get("clients")
-            if clients is None:
-                raise ValueError("当前 scrcpy 会话版本较旧，请先显式关闭该会话再切换设备")
-            if clients:
-                raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
-    found = discover()
-    backend = next(b for b in found["backends"] if b["id"] == target["backend"])
-    if not backend["available"]:
-        raise ValueError("当前操作系统不支持这个设备后端")
-    if target["backend"] in ANDROID and target["serial"]:
-        row = next((row for row in found["devices"] if row["serial"] == target["serial"]), None)
-        if row is not None and row["state"] != "device":
-            raise ValueError("设备离线或尚未授权 USB 调试，请连接并授权后重搜")
-        if row is None and ":" not in target["serial"]:
-            raise ValueError("搜索结果中没有这台设备，请重新搜索")
-    if (library := body.get("library")) is not None:
+        action = "切换设备" if switching else "更改资料库绑定"
+        raise ValueError(f"有任务正在使用设备，请先结束或停止任务再{action}")
+    if switching:
+        if is_scrcpy_device():
+            active = find_active_session()
+            if active is not None:
+                clients = active[1].get("clients")
+                if clients is None:
+                    raise ValueError("当前 scrcpy 会话版本较旧，请先显式关闭该会话再切换设备")
+                if clients:
+                    raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
+        found = discover()
+        backend = next(b for b in found["backends"] if b["id"] == target["backend"])
+        if not backend["available"]:
+            raise ValueError("当前操作系统不支持这个设备后端")
+        if target["backend"] in ANDROID and target["serial"]:
+            row = next((row for row in found["devices"] if row["serial"] == target["serial"]), None)
+            if row is not None and row["state"] != "device":
+                raise ValueError("设备离线或尚未授权 USB 调试，请连接并授权后重搜")
+            if row is None and ":" not in target["serial"]:
+                raise ValueError("搜索结果中没有这台设备，请重新搜索")
+    if library is not None:
         if not isinstance(library, str):
             raise ValueError("资料库选择无效")
         db = manager.home / "hiro.db"
@@ -177,7 +190,9 @@ def select(manager, body: dict) -> dict:
                 store.bind_library(library_device_key(target), library)
             finally:
                 store.db.close()
-    save(manager.home, target)
+    if switching:
+        save(manager.home, target)
+        manager.preview_manual = False
     return {"current": target}
 
 
