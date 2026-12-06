@@ -97,6 +97,65 @@ func TestPreviewClickOnlyWhileTakenOver(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	tt.Press(150, 250)
+	if !p.down {
+		t.Fatal("preview did not capture pointer down")
+	}
+	p.frame, p.at = image.NewRGBA(image.Rect(0, 0, 1280, 720)), time.Now()
+	tt.Frame()
+	tt.Release(150, 250)
+	if p.down || len(inputs) != 0 {
+		t.Fatal("preview accepted a gesture across a frame size change")
+	}
+}
+
+func TestTakeoverHintRequiresInteractivePreview(t *testing.T) {
+	const interactive = "已暂停自动操作。可直接点击或拖动预览画面，处理完成后点击「继续」。"
+	const fallback = "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。"
+	for _, tc := range []struct {
+		name string
+		p    *livePreview
+		want string
+	}{
+		{"absent", nil, fallback},
+		{"unchecked", &livePreview{conn: previewConnection{Enabled: true}}, fallback},
+		{"disabled", &livePreview{checked: true}, fallback},
+		{"stopped", &livePreview{checked: true, conn: previewConnection{Enabled: true}, stopped: true}, fallback},
+		{"reconnecting", &livePreview{checked: true, conn: previewConnection{Enabled: true}, err: "EOF"}, fallback},
+		{"interactive", &livePreview{checked: true, conn: previewConnection{Enabled: true}}, interactive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &state{preview: tc.p}
+			h := plugintest.New(nil)
+			v := &plugin.JobView{Job: &plugin.Job{ID: "j1", Kind: "scan-memories"}, State: "takeover"}
+			tt := ui.NewTester(func(c *ui.Context) { s.details(c, h, v, v.Job.ID, false) }, 600, 600)
+			tt.Frame()
+			if !tt.HasText(tc.want) {
+				t.Fatalf("missing %q: %v", tc.want, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestPreviewClearsIdleTakeoverDuringJob(t *testing.T) {
+	p := &livePreview{
+		checked: true, conn: previewConnection{Enabled: true}, running: true,
+		frame: image.NewRGBA(image.Rect(0, 0, 720, 1280)), at: time.Now(), manual: true,
+	}
+	s := &state{preview: p}
+	h := plugintest.New(nil)
+	v := &plugin.JobView{Job: &plugin.Job{ID: "j1"}, State: "failed"}
+	tt := ui.NewTester(func(c *ui.Context) { s.scrcpyFrame(c, h, v, 300) }, 360, 720)
+	for _, status := range []string{"running", "stopping"} {
+		p.manual = true
+		v.State = status
+		tt.Frame()
+		v.State = "done"
+		tt.Frame()
+		if p.manual || tt.HasText("已接管 · 可点击、拖动画面") || !tt.HasText("接管游戏") {
+			t.Fatalf("retained idle takeover after %s", status)
+		}
+	}
 }
 
 func TestFailedJobCanTakeOverLivePreview(t *testing.T) {

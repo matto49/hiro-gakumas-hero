@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 _PASS: list = []
 
 
+class TakeoverInterrupted(Exception):
+    pass
+
+
 def _pass_through() -> tuple[type[BaseException], ...]:
     """总兜底不接的异常：停机类、日切换 / 通信错误回标题（run_hif 回首页续跑）、设备没了、日常单项超时（Deadline 用异常打断）。
     第一次用到时才 import（hiro.daily 反过来要 import 主循环）。"""
@@ -37,7 +42,7 @@ def _pass_through() -> tuple[type[BaseException], ...]:
         from hiro.devices.base import DeviceError
         from hiro.loop.date_change import DateChanged
 
-        _PASS.extend((ResumeBlocked, DateChanged, DeviceError, TaskTimeout))
+        _PASS.extend((ResumeBlocked, DateChanged, DeviceError, TaskTimeout, TakeoverInterrupted))
     return tuple(_PASS)
 
 
@@ -93,13 +98,16 @@ class _Flow:
     def request_resume(self) -> None:
         self._go.set()
 
-    def wait(self) -> None:
+    def wait(self) -> bool:
         if pause_flag.ENABLED:
             self.watcher.tick()
         ready = (
             pause_flag.FLAG.with_suffix(".flag.ready") if not self._go.is_set() and pause_flag.FLAG.exists() else None
         )
+        manual = None
         if ready is not None:
+            manual = pause_flag.FLAG.with_suffix(".flag.manual")
+            manual.unlink(missing_ok=True)
             ready.touch()
         try:
             if pause_flag.ENABLED:
@@ -110,6 +118,10 @@ class _Flow:
         finally:
             if ready is not None:
                 ready.unlink(missing_ok=True)
+        if manual is not None and manual.exists():
+            manual.unlink(missing_ok=True)
+            return True
+        return False
 
 
 @dataclass(frozen=True)
@@ -169,6 +181,7 @@ class Runtime:
     ] = ()  # 模式自带的弹窗危险词（GuardedDevice 第 3 条；偶像之路用 hiro.runtime.tower.DIALOG_WORDS）
     rescue: bool = False  # 没有处理器的页长时间没操作时交 LLM 看图（hiro.loop.rescue）；各模式按 --no-llm 传，HIRO_RESCUE_LLM=0 也关
     rescuer: _Rescuer | None = None  # 测试注入；None 且 rescue 开着时按本局的截图 / OCR / 带拦截的点击建一个
+    _step_depth: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         self.screen = Screen(self.raw_device, self.clock)
@@ -192,9 +205,18 @@ class Runtime:
             self.rescuer = _make_rescuer(self)
 
     # ---------------------------------------------------------------- 等待
+    @contextmanager
+    def step_scope(self) -> Iterator[None]:
+        self._step_depth += 1
+        try:
+            yield
+        finally:
+            self._step_depth -= 1
+
     def checkpoint(self) -> None:
         """暂停检查点：核对旗标并等待恢复，开局和主循环采用同一规则。"""
-        self.flow.wait()
+        if self.flow.wait() and self._step_depth > 0:
+            raise TakeoverInterrupted()
 
     def tick(self) -> tuple[Frame, str | None]:
         """一拍：检查点 → 截图 → 中断层。返回 (帧, 中断说明或 None)。"""
@@ -266,8 +288,16 @@ class Runtime:
                     raise ResumeBlocked(f"{what}：{timeout:.0f}s 没完成")
                 self.sleep(every)
                 continue
-            if done is None and (r := self._guarded(step, f, what)) is not None:
-                return r
+            if done is None:
+                try:
+                    with self.step_scope():
+                        r = self._guarded(step, f, what)
+                except TakeoverInterrupted:
+                    if self._step_depth:
+                        raise  # 外层步骤也在用旧画面，由它重新判页
+                    continue
+                if r is not None:
+                    return r
             if done is not None:
                 paused = min(
                     paused + self.clock() - t1 + every, timeout * INTERRUPT_EXTRA
@@ -298,6 +328,10 @@ class Runtime:
         停机类（ResumeBlocked）、日切换 / 通信错误回标题（DateChanged）、设备没了（DeviceError）照常抛出。"""
         try:
             out = self._step()
+        except TakeoverInterrupted:
+            self._base = self._err = None
+            self._acted_at = self.clock()
+            return STAY
         except Exception as e:  # noqa: BLE001  总兜底：一处异常不打死整局
             if isinstance(e, _pass_through()):
                 raise
@@ -396,7 +430,8 @@ class Runtime:
             self.session.observe(scene=hit.name, img=f.img, fields=hit.fields if hit.fields is not None else False,
                                  page_source=hit.source)  # fmt: skip
         handler = self.handlers.get(hit.name)
-        out = handler(self, f, hit) if handler is not None else (DONE if self.advance(self, f, hit) else STAY)
+        with self.step_scope():
+            out = handler(self, f, hit) if handler is not None else (DONE if self.advance(self, f, hit) else STAY)
         if out.kind == "stop":
             raise ResumeBlocked(f"{hit.name}：{out.reason}")
         frozen = self._frozen_s(hit, f)

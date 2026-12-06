@@ -154,7 +154,11 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	}
 	tileLine(c, jobTiles(h, v))
 	if v.State == "takeover" {
-		kit.Note(c, "已暂停自动操作。可直接点击、拖动左侧预览，处理完成后点击「继续」。")
+		hint := "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。"
+		if s.preview != nil && s.preview.interactive() {
+			hint = "已暂停自动操作。可直接点击或拖动预览画面，处理完成后点击「继续」。"
+		}
+		kit.Note(c, hint)
 	}
 	if exams := v.Report(); len(exams) > 0 {
 		block(c, "成绩", func() {

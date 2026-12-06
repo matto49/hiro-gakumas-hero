@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 SESSION_ENV = "HIRO_SCRCPY_SESSION"
 SESSION_OWNER_ENV = "HIRO_SCRCPY_SESSION_OWNER"
 _FRAME_HDR = struct.Struct(">II")
+_RECOVERY_COOLDOWN = 2.0
 
 
 def is_scrcpy_device(env: Mapping[str, str] | None = None) -> bool:
@@ -382,13 +383,13 @@ class ScrcpySessionClient:
         )
 
     def type_text(self, text: str) -> None:
-        self._call({"op": "type_text", "text": text})
+        self._call({"op": "type_text", "text": text}, timeout=None)
 
     def backspace(self, n: int = 1) -> None:
-        self._call({"op": "backspace", "n": int(n)})
+        self._call({"op": "backspace", "n": int(n)}, timeout=None)
 
     def finish_text_input(self) -> None:
-        self._call({"op": "finish_text_input"})
+        self._call({"op": "finish_text_input"}, timeout=None)
 
     def alive(self) -> bool:
         try:
@@ -722,6 +723,7 @@ class ScrcpySessionHub:
         self._watcher_started = False
         self._closing = False
         self._done = threading.Event()
+        self._stream_lock = threading.Lock()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._srv.bind(("127.0.0.1", 0))
@@ -753,6 +755,7 @@ class ScrcpySessionHub:
         self.dev.connect()
         _write_session_info(self.session_file, self.info())
         threading.Thread(target=self._accept_loop, name="scrcpy-hub-accept", daemon=True).start()
+        threading.Thread(target=self._recover_video, name="scrcpy-hub-video", daemon=True).start()
         self._ensure_owner_watcher()
 
     def serve_forever(self) -> None:
@@ -767,6 +770,21 @@ class ScrcpySessionHub:
             if pinned and pid and not _pid_alive(pid):
                 self.shutdown(close_app=self.dev.virtual, only_if_ephemeral=True)
                 return
+
+    def _recover_video(self) -> None:
+        while not self._done.wait(_RECOVERY_COOLDOWN):
+            with self._stream_lock:
+                if self._closing:
+                    return
+                if self._persistent and not self.dev.alive():
+                    try:
+                        self.dev.reconnect_stream()
+                    except (DeviceError, OSError) as exc:
+                        logger.warning("scrcpy 后台重连失败：%s", exc)
+                    if self._closing:
+                        with contextlib.suppress(Exception):
+                            self.dev.close()
+                        return
 
     def _accept_loop(self) -> None:
         while not self._done.is_set():
@@ -891,14 +909,18 @@ class ScrcpySessionHub:
                             {"ok": True, "height": h, "width": w, "seq": getattr(self.dev, "_frame_seq", 0)},
                             img.tobytes(),
                         )
-                    elif op == "type_text":
-                        self.dev.type_text(str(req["text"]))
-                        _send_msg(conn, {"ok": True})
-                    elif op == "backspace":
-                        self.dev.backspace(int(req.get("n", 1)))
-                        _send_msg(conn, {"ok": True})
-                    elif op == "finish_text_input":
-                        self.dev.finish_text_input()
+                    elif op in ("type_text", "backspace", "finish_text_input"):
+                        with self._input:
+                            while self._manual and not self._closing:
+                                self._input.wait()
+                            if self._closing:
+                                raise DeviceGone("scrcpy 会话已关闭")
+                            if op == "type_text":
+                                self.dev.type_text(str(req["text"]))
+                            elif op == "backspace":
+                                self.dev.backspace(int(req.get("n", 1)))
+                            else:
+                                self.dev.finish_text_input()
                         _send_msg(conn, {"ok": True})
                     else:
                         _send_msg(conn, {"ok": False, "error": f"未知操作：{op}"})
@@ -928,18 +950,24 @@ class ScrcpySessionHub:
             if self._closing:
                 return
             self._closing = True
+        self._done.set()
         with self._input:
             self._input.notify_all()
+        locked = self._stream_lock.acquire(timeout=0.5)
         try:
-            # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发
+            # 严格按序收尾：1) 先关闭应用；2) 再关闭 scrcpy 虚拟屏并清理转发（若重连线程正占用流锁则交由其收尾后立刻 close）
             if close_app:
                 with contextlib.suppress(Exception):
                     self.dev.close_app()
         finally:
-            with contextlib.suppress(Exception):
-                self.dev.close()
-            with contextlib.suppress(OSError):
-                self._srv.close()
-            with contextlib.suppress(OSError):
-                self.session_file.unlink()
-            self._done.set()
+            try:
+                if locked:
+                    with contextlib.suppress(Exception):
+                        self.dev.close()
+            finally:
+                if locked:
+                    self._stream_lock.release()
+                with contextlib.suppress(OSError):
+                    self._srv.close()
+                with contextlib.suppress(OSError):
+                    self.session_file.unlink()

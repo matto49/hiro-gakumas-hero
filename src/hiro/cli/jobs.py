@@ -1108,11 +1108,15 @@ class Job:
     def start(self) -> None:
         env = self.child_env()
         self._awake = None
-        from hiro.devices.scrcpy_session import SESSION_ENV, _rpc_once, acquire_session, is_scrcpy_device
+        from hiro.devices.scrcpy_session import SESSION_ENV, _rpc_once, acquire_session, is_scrcpy_device, ping_session
 
-        if is_scrcpy_device(env) and not env.get(SESSION_ENV):
+        self.flag.with_suffix(".flag.manual").unlink(missing_ok=True)
+        if is_scrcpy_device(env):
             # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
-            sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
+            sf = Path(existing) if (existing := env.get(SESSION_ENV)) else None
+            info = ping_session(sf) if sf is not None else None
+            if info is None:
+                sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
             _rpc_once(info, {"op": "control_mode", "manual": False})
             env[SESSION_ENV] = str(sf)
         pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
@@ -1290,6 +1294,7 @@ class Job:
         with self._end_lock:
             if self._ended:  # 已经结束了：不再改成暂停 / 接手
                 return
+            self.flag.with_suffix(".flag.manual").unlink(missing_ok=True)
             self.flag.write_text(f"{int(time.time())} {why}\n", encoding="utf-8")
             self.state = state
         self.emit(state, why)

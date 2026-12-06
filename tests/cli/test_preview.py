@@ -27,10 +27,14 @@ def test_manual_input_requires_takeover_and_checkpoint(tmp_path, monkeypatch):
         {"op": "control_mode", "manual": True},
         {"op": "manual_tap", "width": 720, "height": 1280, "x": 360, "y": 320},
     ]
+    manual = flag.with_suffix(".flag.manual")
+    assert manual.exists()
+    manual.unlink()
     with pytest.raises(ValueError, match="横竖屏"):
         preview.manual_input(mgr, {**body, "width": 1280, "height": 720})
     with pytest.raises(ValueError, match="超出"):
         preview.manual_input(mgr, {**body, "x": float("nan")})
+    assert not manual.exists()
 
 
 def test_checkpoint_ack_exists_only_while_automation_is_waiting(tmp_path, monkeypatch):
@@ -39,14 +43,16 @@ def test_checkpoint_ack_exists_only_while_automation_is_waiting(tmp_path, monkey
     flag = tmp_path / "pause.flag"
     flag.touch()
     monkeypatch.setattr(loop.pause_flag, "FLAG", flag)
+    monkeypatch.setattr(loop.pause_flag, "ENABLED", True)
+    monkeypatch.setattr(loop.pause_flag, "POLL", 0.01)
+    monkeypatch.setattr(loop.pause_flag, "_state", {"since": None, "total": 0.0})
     flow = loop._Flow()
-    flow.request_pause()
     entered = threading.Event()
     original = flow._go.wait
 
-    def wait():
+    def wait(timeout=None):
         entered.set()
-        return original()
+        return original(timeout)
 
     monkeypatch.setattr(flow._go, "wait", wait)
     worker = threading.Thread(target=flow.wait)
@@ -55,8 +61,9 @@ def test_checkpoint_ack_exists_only_while_automation_is_waiting(tmp_path, monkey
         assert entered.wait(2)
         assert flag.with_suffix(".flag.ready").exists()
     finally:
-        flow.request_resume()
+        flag.unlink(missing_ok=True)
         worker.join(2)
+    assert not worker.is_alive()
     assert not flag.with_suffix(".flag.ready").exists()
 
 
@@ -136,21 +143,30 @@ def test_idle_preview_control_cannot_bypass_a_live_task():
         preview.manual_input(mgr, {"job": "old-job"})
 
 
-@pytest.mark.parametrize("code,state", [(0, "done"), (3, "failed"), (1, "stopped")])
-def test_job_start_resets_preview_control_mode_and_preserves_session(tmp_path, monkeypatch, code, state):
+@pytest.mark.parametrize(
+    "code,state,existing", [(0, "done", None), (3, "failed", "reachable"), (1, "stopped", "unreachable")]
+)
+def test_job_start_resets_preview_control_mode_and_preserves_session(tmp_path, monkeypatch, code, state, existing):
     from hiro.cli import jobs, keep_awake
     from hiro.devices import scrcpy_session
 
     job = jobs.Job(tmp_path, jobs.KINDS["selftest"], {})
-    monkeypatch.setattr(job, "child_env", lambda: {"HIRO_DEVICE": "scrcpy"})
-    owners, calls, closed = [], [], []
+    env = {"HIRO_DEVICE": "scrcpy"}
+    existing_path = tmp_path / "existing.json"
+    if existing:
+        env[scrcpy_session.SESSION_ENV] = str(existing_path)
+    monkeypatch.setattr(job, "child_env", lambda: env)
+    owners, calls, closed, pings = [], [], [], []
+    existing_info = {"port": 1234} if existing == "reachable" else None
+    acquired_info = {"port": 2345}
 
     def acquire(**kw):
         owners.append(kw.get("persistent"))
-        return tmp_path / "session.json", {"persistent": False}, True
+        return tmp_path / "session.json", acquired_info, True
 
     monkeypatch.setattr(scrcpy_session, "acquire_session", acquire)
-    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req: calls.append(req))
+    monkeypatch.setattr(scrcpy_session, "ping_session", lambda path: pings.append(path) or existing_info)
+    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req: calls.append((info, req)))
     monkeypatch.setattr(scrcpy_session, "close_session", lambda *a, **k: closed.append(True))
     monkeypatch.setattr(
         jobs.subprocess, "Popen", lambda *a, **k: NS(stdout=["finished\n"], wait=lambda *a: code, pid=999)
@@ -162,11 +178,20 @@ def test_job_start_resets_preview_control_mode_and_preserves_session(tmp_path, m
     monkeypatch.setattr(job, "strategy_warnings", lambda: None)
     monkeypatch.setattr(job, "_read_steps", lambda: None)
     monkeypatch.setattr(job, "_read_frames", lambda **kw: None)
+    manual = job.flag.with_suffix(".flag.manual")
+    manual.touch()
     job.start()
+    assert not manual.exists()
+    manual.touch()
+    job.pause("test", "paused")
+    assert not manual.exists()
+    job.resume()
     if state == "stopped":
         job.state = "stopping"
     job._pump()
     assert job.state == state
-    assert owners == [True]
-    assert calls == [{"op": "control_mode", "manual": False}]
+    assert pings == ([existing_path] if existing else [])
+    assert owners == ([] if existing_info else [True])
+    assert env[scrcpy_session.SESSION_ENV] == str(existing_path if existing_info else tmp_path / "session.json")
+    assert calls == [(existing_info or acquired_info, {"op": "control_mode", "manual": False})]
     assert closed == []

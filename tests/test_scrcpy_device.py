@@ -440,7 +440,7 @@ def test_probe_wait_and_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     assert "--wait 10" in capsys.readouterr().out
 
 
-def _make_hub_rig(tmp_path: Path, *, pin: bool = False, filename: str = "session.json"):
+def _make_hub_rig(tmp_path: Path, *, pin: bool = False, persistent: bool = False, filename: str = "session.json"):
     from hiro.devices.scrcpy_session import ScrcpySessionHub
 
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
@@ -477,7 +477,7 @@ def _make_hub_rig(tmp_path: Path, *, pin: bool = False, filename: str = "session
         serial="R52W300HUB", adb="adb", server_path=srv_file, run=fake_run, popen=fake_popen, _direct=True
     )
     session_file = tmp_path / filename
-    hub = ScrcpySessionHub(dev, session_file, pin=pin)
+    hub = ScrcpySessionHub(dev, session_file, pin=pin, persistent=persistent)
     hub.start()
     return hub, session_file, fake, events
 
@@ -879,6 +879,59 @@ def test_scrcpy_status_and_stop_work_when_video_is_disconnected(tmp_path, monkey
     assert closed == [{"session_file": sf, "close_app": True}]
 
 
+def test_persistent_hub_recovers_dropped_video_in_background(tmp_path, monkeypatch):
+    from hiro.devices import scrcpy_session as ss
+
+    monkeypatch.setattr(ss, "_RECOVERY_COOLDOWN", 0.02)
+    hub, sf, first, events = _make_hub_rig(tmp_path, pin=True, persistent=True)
+    second = _FakeScrcpyServer(
+        first.codec_id, first.initial_w, first.initial_h, first.initial_config, first.initial_frame
+    )
+    adb, reconnect = hub.dev._adb, hub.dev.reconnect_stream
+    recovering, proceed, recovered = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def forward(*args, **kw):
+        if args[:2] == ("forward", "tcp:0"):
+            return f"{second.port}\n".encode()
+        return adb(*args, **kw)
+
+    def recover():
+        calls.append("reconnect")
+        recovering.set()
+        assert proceed.wait(2)
+        reconnect()
+        recovered.set()
+
+    monkeypatch.setattr(hub.dev, "_adb", forward)
+    monkeypatch.setattr(hub.dev, "_app_running", lambda: True)
+    monkeypatch.setattr(hub.dev, "reconnect_stream", recover)
+    info = ss.ping_session(sf)
+    assert info is not None
+    client = ss.ScrcpySessionClient(sf, info)
+    try:
+        client.shot()
+        old_seq = client.frame_seq
+        first.drop_video()
+        assert recovering.wait(2)  # 未发 ping，Hub 也开始恢复。
+        assert not client.alive() and sf.is_file()
+        proceed.set()
+        assert recovered.wait(3)
+        assert client.alive()
+        assert client.shot()[:2] == (1280, 720) and client.frame_seq > old_seq
+        assert ss.ping_session(sf) == info
+        assert calls == ["reconnect"]
+        assert events == ["server_terminate", "forward_remove"]
+        assert "vd_destroy_content=false" in hub.dev._proc.cmd
+        assert pack_start_app(PACKAGE) not in second.read_control()
+    finally:
+        proceed.set()
+        client.close()
+        hub.shutdown(close_app=False)
+        first.close()
+        second.close()
+
+
 @pytest.mark.parametrize("stop", [["--session", "stop"], ["--close-session"]])
 def test_scrcpy_stop_respects_display_and_codec(tmp_path, monkeypatch, stop):
     from hiro.devices import scrcpy
@@ -901,12 +954,23 @@ def test_scrcpy_stop_respects_display_and_codec(tmp_path, monkeypatch, stop):
     assert closed == [{"session_file": main, "close_app": True}]
 
 
-def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path: Path):
+@pytest.mark.parametrize(
+    "op,args", [("tap", (100, 200)), ("type_text", ("A1",)), ("backspace", (2,)), ("finish_text_input", ())]
+)
+def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path, monkeypatch, op, args):
     from hiro.devices.scrcpy_session import ScrcpySessionClient, _rpc_once, ping_session
 
     hub, path, fake, _ = _make_hub_rig(tmp_path, pin=True)
     client = None
-    done = threading.Event()
+    waiting, done = threading.Event(), threading.Event()
+    wait = hub._input.wait
+    sent = []
+
+    def wait_for_release(timeout=None):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(hub._input, "wait", wait_for_release)
     try:
         info = ping_session(path)
         assert info is not None
@@ -914,12 +978,15 @@ def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path: Path):
         assert _rpc_once(info, {"op": "control_mode", "manual": True})["ok"]
         assert _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
         assert client.shot()[:2] == (1280, 720)
-        worker = threading.Thread(target=lambda: (client.tap(100, 200), done.set()), daemon=True)
+        monkeypatch.setattr(hub.dev, op, lambda *a: sent.append(a))
+        worker = threading.Thread(target=lambda: (getattr(client, op)(*args), done.set()), daemon=True)
         worker.start()
-        assert not done.wait(0.05)
+        assert waiting.wait(2)
+        assert not done.is_set() and sent == []
         assert _rpc_once(info, {"op": "control_mode", "manual": False})["ok"]
         assert done.wait(2)
         worker.join(2)
+        assert sent == [args]
         assert not _rpc_once(info, {"op": "manual_tap", "x": 90, "y": 180})["ok"]
     finally:
         hub.shutdown(close_app=False)

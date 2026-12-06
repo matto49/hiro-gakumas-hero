@@ -30,26 +30,33 @@ type previewConnection struct {
 var previewStreamClient = &http.Client{}
 
 type livePreview struct {
-	checked  bool
-	checking bool
-	retryAt  time.Time
-	conn     previewConnection
-	cancel   context.CancelFunc
-	gen      uint64
-	mu       sync.Mutex
-	frame    image.Image
-	at       time.Time
-	err      string
-	running  bool
-	inputErr string
-	bitmap   *ui.Bitmap // only touched by the UI thread
-	shown    time.Time
-	down     bool
-	x, y     float32
-	pressed  time.Time
-	sending  bool
-	manual   bool
-	stopped  bool
+	checked      bool
+	checking     bool
+	retryAt      time.Time
+	conn         previewConnection
+	cancel       context.CancelFunc
+	gen          uint64
+	mu           sync.Mutex
+	frame        image.Image
+	at           time.Time
+	err          string
+	running      bool
+	inputErr     string
+	bitmap       *ui.Bitmap // only touched by the UI thread
+	shown        time.Time
+	down         bool
+	downW, downH int
+	x, y         float32
+	pressed      time.Time
+	sending      bool
+	manual       bool
+	stopped      bool
+}
+
+func (p *livePreview) interactive() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.checked && p.conn.Enabled && !p.stopped && p.err == ""
 }
 
 func (p *livePreview) stopStream() {
@@ -211,8 +218,12 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 		s.preview = &livePreview{}
 	}
 	p := s.preview
+	idle := h.LiveJob() == "" && (v == nil || (!v.Live() && v.State != "stopping"))
 	if !p.checked && !p.checking && (p.retryAt.IsZero() || !time.Now().Before(p.retryAt)) {
 		p.probe(c.Services(), h, false)
+	}
+	if !idle {
+		p.manual = false
 	}
 	p.mu.Lock()
 	enabled := p.conn.Enabled
@@ -235,7 +246,6 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 		p.shown = at
 	}
 	height := width * 16 / 9
-	idle := h.LiveJob() == "" && (v == nil || (!v.Live() && v.State != "stopping"))
 	manual := idle && p.manual
 	if !idle && v != nil && v.Job != nil {
 		manual = v.State == "takeover" && !s.busy[v.Job.ID]
@@ -261,13 +271,14 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 				switch ev.Kind {
 				case ui.InputPointerDown:
 					p.down, p.x, p.y, p.pressed = inside, x, y, time.Now()
+					p.downW, p.downH = iw, ih
 					return inside
 				case ui.InputPointerUp:
 					if !p.down {
 						return false
 					}
 					p.down = false
-					if ev.Canceled || !inside {
+					if ev.Canceled || !inside || iw != p.downW || ih != p.downH {
 						return true
 					}
 					body := map[string]any{"kind": "tap", "x": p.x, "y": p.y, "width": iw, "height": ih}
