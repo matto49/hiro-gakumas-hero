@@ -1,4 +1,5 @@
-"""一键全收集（资料库扫描设计 5.7 / D7 / D12）：按顺序做 5 步扫描（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆），每步跑完就入库；某一步出错就停下，写明第几步。
+"""一键全收集（资料库扫描设计 5.7 / D7 / D12）：按顺序做 5 步扫描（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆），分步保存。
+首页扫描失败时继续收集，库存归当前设备，不写进无法确认归属的账号资料库。
 回忆这一步是 12 片逐片全读（不是增量）。只读：每一步都是现有的只读扫描任务（不点決定、不改编成）。
 
     python -m hiro.collect_all --dir <任务目录> [--only idols,memories]
@@ -29,12 +30,7 @@ KEEP_SCENE_EXIT = 5  # 同 hiro.memory_scan：选择页中途关了、编成可�
 def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) -> int:
     """only：只做这几步（FirstScan 只补没扫过的）。按步隔离（低等级账号设计 3 / 5.4）：一步出错不挡后面的，全部跑完再汇总；
     返回退出码：0 = 每步完成或只是跳过了没开放的部分；非 0 = 第一个出错的那一步的退出码。退出码 5（保留现场）立即停下。"""
-    from hiro.cli.home import hiro_home
     from hiro.devices.scrcpy_session import scrcpy_session
-    from hiro.devices.selection import load
-
-    if only and "account" not in only and load(hiro_home()) is not None:
-        only = ["account", *only]  # 先识别当前设备账号，避免补扫结果写错库
 
     keep = [False]
     rc = 1
@@ -48,9 +44,14 @@ def _run_steps(
 ) -> int:
     if importer is None:
         from hiro.cli.cmd_info import import_inventory as importer
+    from hiro.cli.home import hiro_home
+    from hiro.devices.selection import load
+
+    home = hiro_home()
     runner = runner or (lambda argv, env=None: subprocess.run(argv, env=env, check=False))
     steps = [s for s in STEPS if not only or s[0] in only]
     done, failed, skipped, first, menu_gone = 0, [], [], 0, False
+    device_only = False
     for i, (kind, job_kind, label) in enumerate(STEPS, 1):
         if (kind, job_kind, label) not in steps:
             continue
@@ -58,7 +59,7 @@ def _run_steps(
             skipped.append("回忆：跳过（编成菜单进不去）")
             continue
         flag = job_dir / f"{i}-{kind}" / "danger"
-        rc = _one(job_dir, i, kind, job_kind, label, runner, importer, flag)
+        rc = _one(job_dir, i, kind, job_kind, label, runner, importer, flag, device_only=device_only)
         skipped += _skipped(kind, job_dir / f"{i}-{kind}" / "out.json")
         menu_gone = menu_gone or (kind == "formations" and any("编成菜单进不去" in s for s in skipped))
         if flag.is_file():  # 被危险拦截（#371 CodeRabbit）：不管退出码是几，都当保留现场
@@ -70,23 +71,26 @@ def _run_steps(
             continue
         failed.append(label)
         first = first or rc
-        if kind == "account":
-            # 没认出账号：后面的库存会记到上一个账号名下（#371 CodeRabbit），后面各步跳过、不入库
-            left = [lb for k2, _j, lb in steps if k2 != "account"]
-            if left:
-                skipped.append(f"没认出账号，{'、'.join(left)}没做（免得记到别的账号）")
-            print(f"一键全收集：第 {i} 步（{label}）没认出账号，后面的步骤不做，免得记到别的账号", flush=True)
-            break
         if rc == KEEP_SCENE_EXIT:
             print(f"一键全收集：第 {i} 步（{label}）要保留现场，后面的步骤不做了", flush=True)
             break
+        if kind == "account":
+            device_only = load(home) is not None
+            if device_only:
+                print(f"一键全收集：{label}失败；继续扫描，结果保存到当前设备的资料库", flush=True)
+            else:
+                importer = None
+                print(f"一键全收集：{label}失败；继续扫描，结果只保存在本次任务目录：{job_dir}", flush=True)
+            continue
         print(f"一键全收集：第 {i} 步（{label}）运行出错（退出码 {rc}），已入库的照样保留，接着做下一步", flush=True)
     parts = [f"完成 {done} 步"]
     if skipped:
         parts.append(f"跳过 {len(skipped)} 项（{'；'.join(skipped)}）")
     if failed:
         parts.append(f"失败 {len(failed)} 步（{'、'.join(failed)}）")
-    print("一键全收集：" + "，".join(parts), flush=True)
+    if device_only and done:
+        parts.append("已扫结果保存在当前设备的资料库")
+    print("结果：" + "，".join(parts), flush=True)
     return first
 
 
@@ -114,19 +118,31 @@ def _skipped(kind: str, out: Path) -> list[str]:
 
 
 def _one(
-    job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None
+    job_dir: Path, i: int, kind: str, job_kind: str, label: str, runner, importer, flag: Path | None = None,
+    *, device_only: bool = False,
 ) -> int:
     """做一步：跑扫描任务、入库（回忆按片扫描失败时改整表扫描）。返回这一步的退出码。
     N218：一键全收集开始前账号已核过一次，子任务不再每步包 hiro.account_guard 重复读账号——argv 在调用时读开关，所以算 argv 之前先关，做完恢复。"""
-    old = os.environ.get("HIRO_ACCOUNT_CHECK")
-    os.environ["HIRO_ACCOUNT_CHECK"] = "0"
+    overrides = {"HIRO_ACCOUNT_CHECK": "0"}
+    if device_only:
+        from hiro.cli import paths
+        from hiro.cli.home import hiro_home
+        from hiro.cli.store import DEVICE_INVENTORY_ENV
+
+        home = hiro_home()
+        overrides[DEVICE_INVENTORY_ENV] = "1"
+        if os.environ.get("HIRO_FORMATION_PLAN") in (None, str(paths.plan_path(home))):
+            overrides["HIRO_FORMATION_PLAN"] = str(paths.plan_path(home, device_only=True))
+    old = {key: os.environ.get(key) for key in overrides}
+    os.environ.update(overrides)
     try:
         return _one_step(job_dir, i, kind, job_kind, label, runner, importer, flag)
     finally:
-        if old is None:
-            os.environ.pop("HIRO_ACCOUNT_CHECK", None)
-        else:
-            os.environ["HIRO_ACCOUNT_CHECK"] = old
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _one_step(
@@ -153,7 +169,7 @@ def _one_step(
         if kind == "formations" and inv.get("modes") == []:
             # 一个模式都没读成（编成菜单进不去等，终审 Important 5）：不入库，免得拿空快照盖掉原来读好的编成位
             return r.returncode
-        if r.returncode == 0 or (kind == "memories" and "slices" in inv):
+        if importer is not None and (r.returncode == 0 or (kind == "memories" and "slices" in inv)):
             try:
                 if kind == "account":
                     from hiro.cli.home import hiro_home
@@ -202,12 +218,13 @@ def _one_step(
                     flush=True,
                 )
                 return 1
-            try:
-                res = importer(k.output, whole, source=f"collect:{job_dir.name}:{kind}:whole")
-            except (OSError, ValueError, KeyError) as e:
-                print(f"一键全收集：第 {i} 步（{label}）整表扫描的结果没能入库：{e}", flush=True)
-                return 1
-            print(f"一键全收集：{label}已入库 {res.get('count')} 条（整表扫描）", flush=True)
+            if importer is not None:
+                try:
+                    res = importer(k.output, whole, source=f"collect:{job_dir.name}:{kind}:whole")
+                except (OSError, ValueError, KeyError) as e:
+                    print(f"一键全收集：第 {i} 步（{label}）整表扫描的结果没能入库：{e}", flush=True)
+                    return 1
+                print(f"一键全收集：{label}已入库 {res.get('count')} 条（整表扫描）", flush=True)
     if r.returncode == SLICE_FILTER_EXIT and kind == "memories" and not _filter_reset(out):
         print("停下：分组扫描回忆时筛选异常且未能确认重置；"
               "请在游戏回忆选择页点击「ソート・フィルタ」→「フィルタをリセット」后重试", flush=True)  # fmt: skip

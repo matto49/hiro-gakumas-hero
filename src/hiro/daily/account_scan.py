@@ -14,6 +14,7 @@ import logging
 import re
 
 from hiro.daily import common
+from hiro.loop.errors import DriveTimeoutError
 from hiro.runtime import nav
 from hiro.vision.home_values import read_home_values
 
@@ -68,13 +69,6 @@ def _menu_profile(boxes: list[Box]) -> tuple[int, int] | None:
 
 def run(rt) -> dict:
     """首页读数值 → 菜单 → プロフィール 读 ID → 回首页。返回 {plv, ap, ap_max, jewel, producer_id, name}。"""
-    nav.goto_home(rt)
-    vals = read_home_values(common.frame(rt).img) or {}
-    if not vals:
-        logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
-    rt.device.tap(*MENU_TAP)
-    rt.sleep(1.5)
-
     def step(f):
         if (p := parse_profile(f.boxes)) is not None:
             return p
@@ -83,7 +77,20 @@ def run(rt) -> dict:
             rt.sleep(1.5)
         return None
 
-    prof = rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
+    for attempt in range(2):
+        try:
+            nav.goto_home(rt)
+            vals = read_home_values(common.frame(rt).img) or {}
+            if not vals:
+                logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
+            rt.device.tap(*MENU_TAP)
+            rt.sleep(1.5)
+            prof = rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
+            break
+        except DriveTimeoutError:
+            if attempt == 1:
+                raise
+            logger.warning("读取账号超时，返回首页后再试一次")
     logger.info("账号：プロデューサーID %s（%s）", prof["producer_id"], prof["name"] or "?")
     nav.goto_home(rt)
     return {**{k: vals.get(k) for k in ("plv", "ap", "ap_max", "jewel")}, **prof}

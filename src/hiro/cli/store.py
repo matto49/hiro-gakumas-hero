@@ -5,18 +5,21 @@
 
 按账号分开（11-25：Mac 在两个游戏账号之间切换，切号后查到的还是上一个账号的库存）：每份快照记上当时的账号
 （プロデューサーID，snapshots.account），查询只看当前账号的。手动绑定优先，否则用当前设备最近识别的账号。
-新设备没识别前显示空库；未选择设备的旧调用仍沿用全局账号和匿名快照。
+新设备未识别时读写设备自己的库存；未选择设备的旧调用仍沿用全局账号和匿名快照。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
 
 KINDS = ("account", "idols", "supports", "memories", "affection", "game_settings", "formations")
+_DEVICE_PREFIX = "@hiro-device:"
+DEVICE_INVENTORY_ENV = "HIRO_DEVICE_INVENTORY_ONLY"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -88,9 +91,10 @@ def now() -> str:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, device_only: bool = False):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.home = path.parent
+        self.device_only = device_only
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(snapshots)")}
@@ -108,10 +112,10 @@ class Store:
             for account, data in self.db.execute("""
                 SELECT s.account, COALESCE(r.data, '{}')
                 FROM (SELECT account, MAX(CASE WHEN kind='account' THEN id END) AS profile_id
-                      FROM snapshots WHERE account IS NOT NULL AND account<>'' GROUP BY account) s
+                      FROM snapshots WHERE account IS NOT NULL AND account<>'' AND account NOT LIKE ? GROUP BY account) s
                 LEFT JOIN rows r ON r.snapshot_id=s.profile_id AND r.idx=0
                 ORDER BY s.account
-            """)
+            """, (_DEVICE_PREFIX + "%",))
         ]
 
     def library_bindings(self) -> dict[str, str]:
@@ -122,7 +126,9 @@ class Store:
             if not account:
                 self.db.execute("DELETE FROM device_libraries WHERE device=?", (device,))
                 return
-            if not self.db.execute("SELECT 1 FROM snapshots WHERE account=? LIMIT 1", (account,)).fetchone():
+            if account.startswith(_DEVICE_PREFIX) or not self.db.execute(
+                "SELECT 1 FROM snapshots WHERE account=? LIMIT 1", (account,)
+            ).fetchone():
                 raise ValueError("找不到该账号资料库；请先扫描首页数值")
             self.db.execute("INSERT OR REPLACE INTO device_libraries VALUES (?, ?)", (device, account))
 
@@ -144,7 +150,8 @@ class Store:
         return self._bound_account(self._device_key())
 
     def current_account(self) -> str | None:
-        return self._account_scope()[0]
+        device = self._device_key()
+        return self._bound_account(device) or self._auto_account(device)
 
     @staticmethod
     def _account_key(field: str, device: str | None) -> str:
@@ -154,12 +161,10 @@ class Store:
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (self._account_key("account", device),)).fetchone()
         return row[0] if row else None
 
-    def _account_scope(self, *, writing: bool = False) -> tuple[str | None, bool]:
+    def _inventory_owner(self) -> str | None:
         device = self._device_key()
-        account = self._bound_account(device) or self._auto_account(device)
-        if writing and device is not None and account is None:
-            raise ValueError("当前设备还没有识别账号；请先在「资料库 → 扫描」读取首页数值")
-        return account, device is not None
+        account = None if self.device_only else self._bound_account(device) or self._auto_account(device)
+        return account or (_DEVICE_PREFIX + device if device is not None else None)
 
     def switch_account(self, producer_id: str) -> bool:
         """记录当前设备识别出的账号；未选择设备时才写全局账号。"""
@@ -190,11 +195,10 @@ class Store:
             return None
 
     def _scope(self) -> tuple[str, tuple]:
-        """当前设备没有账号时不读库存；不选设备的旧入口才允许匿名快照。"""
-        acc, selected = self._account_scope()
-        if acc is not None:
-            return " AND account=?", (acc,)
-        return (" AND 0", ()) if selected else ("", ())
+        if (owner := self._inventory_owner()) is not None:
+            return " AND account=?", (owner,)
+        # 无设备的旧入口保留全局兼容查询，但不能看其他设备的私有快照。
+        return " AND (account IS NULL OR account NOT LIKE ?)", (_DEVICE_PREFIX + "%",)
 
     def save_snapshot(
         self,
@@ -209,7 +213,7 @@ class Store:
         """raw：扫描工具的原始输出（编成方案要用原格式的库存），原样另存一份。"""
         if kind not in KINDS:
             raise ValueError(f"未知类别 {kind}")
-        account, _ = self._account_scope(writing=True)
+        account = self._inventory_owner()
         with self.db:
             cur = self.db.execute(
                 "INSERT INTO snapshots(kind, scanned_at, source, complete, count, account) VALUES (?,?,?,?,?,?)",
@@ -263,8 +267,6 @@ class Store:
         from hiro.state import unlocks as u
 
         acc = self._acc()
-        if acc is None:
-            return u.empty()
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (f"unlocks:{acc}",)).fetchone()
         try:
             return json.loads(row[0]) if row else u.empty()
@@ -275,7 +277,7 @@ class Store:
         """按 hiro.state.unlocks.merge 合并进当前账号的档案，记读取时间；返回合并后的档案。"""
         from hiro.state import unlocks as u
 
-        acc = self._acc(writing=True)
+        acc = self._acc()
         old = self.unlocks()
         arch = u.merge(old, partial)
         arch["checked_at"] = now()
@@ -299,10 +301,9 @@ class Store:
         return arch
 
     # ------------------------------------------------------------ 回忆分片（设计 5.1 / D16 / D18）
-    def _acc(self, *, writing: bool = False) -> str | None:
-        """分片查询用 NULL 表示新设备空库；旧调用保留空字符串的匿名库存。"""
-        acc, selected = self._account_scope(writing=writing)
-        return acc if selected else acc or ""
+    def _acc(self) -> str:
+        """回忆分片不能用 NULL；旧调用仍用空字符串标记匿名库存。"""
+        return self._inventory_owner() or ""
 
     def slice_entries(self, slice_key: str) -> list[dict]:
         return [
@@ -326,7 +327,7 @@ class Store:
         其余（增量，或全读中途停了）：只追加资料库里还没有的（按 memory_sig.KnownSet 认）。返回 {read, added}。"""
         from hiro.produce.memory_sig import KnownSet
 
-        acc, at = self._acc(writing=True), scanned_at or now()
+        acc, at = self._acc(), scanned_at or now()
         old = self.slice_entries(slice_key)
         replace = mode == "full" and complete
         prev = self.slice_coverage().get(slice_key) or {}
@@ -451,7 +452,7 @@ class Store:
 def open_store() -> Store:
     from hiro.cli.home import ensure_home
 
-    return Store(ensure_home() / "hiro.db")
+    return Store(ensure_home() / "hiro.db", device_only=os.environ.get(DEVICE_INVENTORY_ENV) == "1")
 
 
 def bound_device_account(home: Path) -> str | None:

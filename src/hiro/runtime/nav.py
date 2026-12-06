@@ -15,6 +15,7 @@ HOME_TIMEOUT = 60.0
 # 先返回的话开局点「プロデュース」会点进メディア页；浮层出来时 home_button 认的是下方 ✕，点掉再回）
 SKIP_SETTLE_S = 8.0
 HOME_BUTTONS = ("Common.ButtonHome", "Common.ButtonToolbarHome", "Common.ButtonIconClose")
+HOME_MENU_CLOSE = (624, 1216)  # 首页右下菜单打开后，原位置旁边是独立的白色「×」
 
 
 def find(f, name: str, **kw):
@@ -91,6 +92,10 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             # N282（12-08 DMM）：本战「開始確認」页点了 ⌂ 会弹「ホーム移動確認」；原来只认首页按钮 / ✕，框后面变暗的 ⌂ 还会再被点，
             # 一直停在框上直到「回首页没完成」。OK 只是回首页，本战之后仍可从「プロデュース > 本戦」开（同 runtime.finish）
             rt.device.tap(*xy)
+            return None
+        texts = [t.text.replace(" ", "") for t in f.texts]
+        if any("プロフィール" in t for t in texts) and any("名刺" in t for t in texts):
+            rt.device.tap(*HOME_MENU_CLOSE)
             return None
         if (m := home_button(f)) is not None:
             tap_match(rt, m)

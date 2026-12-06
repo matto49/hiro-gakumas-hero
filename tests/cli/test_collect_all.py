@@ -42,18 +42,14 @@ def test_runs_five_steps_in_order_and_imports_each(tmp_path, monkeypatch):
     assert "--slices" in mem and "all" in mem and "--incremental" not in mem  # 回忆 12 片全读
 
 
-def test_partial_collect_checks_account_first_for_selected_device(tmp_path, monkeypatch):
+def test_partial_collect_does_not_add_an_account_scan_for_selected_device(tmp_path, monkeypatch):
     from hiro.devices import selection
 
     monkeypatch.setattr(selection, "load", lambda home: {"backend": "dmm", "serial": ""})
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
     calls, imported, runner, importer = _fake()
     assert collect_all.run(tmp_path, ["supports"], runner=runner, importer=importer) == 0
-    assert imported == ["account", "supports"] and len(calls) == 2
-
-    failing_calls, skipped, runner, importer = _fake(fail_at=1)
-    assert collect_all.run(tmp_path / "failure", ["supports"], runner=runner, importer=importer) != 0
-    assert len(failing_calls) == 1 and not skipped
+    assert imported == ["supports"] and len(calls) == 1
 
 
 def test_failed_step_does_not_block_later_steps(tmp_path, capsys):
@@ -280,12 +276,52 @@ def test_formation_step_with_nothing_read_does_not_overwrite_snapshot(tmp_path, 
     assert "编成：跳过（编成菜单进不去）" in capsys.readouterr().out
 
 
-def test_account_step_failure_skips_later_steps(tmp_path, capsys):
-    """#371 CodeRabbit：首页数值（认账号）失败，后面的库存不能写进上一个账号：后面各步跳过、不入库。"""
+def test_account_step_failure_preserves_later_results_without_importing(tmp_path, capsys):
     calls, imported, runner, importer = _fake(fail_at=1)
-    assert collect_all.run(tmp_path, None, runner=runner, importer=importer) != 0
-    assert len(calls) == 1 and imported == []
-    assert "没认出账号" in capsys.readouterr().out
+    assert collect_all.run(tmp_path, None, runner=runner, importer=importer) == 2
+    assert len(calls) == 5 and imported == []
+    assert all((tmp_path / f"{i}-{kind}" / "out.json").is_file()
+               for i, kind in enumerate(("idols", "supports", "formations", "memories"), 2))
+    assert "继续扫描，结果只保存在本次任务目录" in capsys.readouterr().out
+
+
+def test_failed_account_scan_saves_under_device_without_overwriting_bound_library(hiro_home, monkeypatch):
+    from pathlib import Path
+
+    from hiro.cli import paths
+    from hiro.cli.store import DEVICE_INVENTORY_ENV, open_store
+    from hiro.devices import selection
+
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.setenv("HIRO_ADB", "")
+    device = {"backend": "dmm", "serial": ""}
+    selection.save(hiro_home, device)
+    store = open_store()
+    store.switch_account("ACCOUNT")
+    store.save_snapshot("supports", [{"id": "account-card"}], "old")
+    key = selection.library_device_key(device)
+    store.bind_library(key, "ACCOUNT")
+    monkeypatch.setenv("HIRO_FORMATION_PLAN", str(paths.plan_path(hiro_home)))
+    job = hiro_home / "batch"
+
+    def runner(argv, env=None):
+        out = Path(argv[argv.index("--out") + 1])
+        if out.parent.name == "1-account":
+            return R(2)
+        assert env[DEVICE_INVENTORY_ENV] == "1"
+        assert env["HIRO_FORMATION_PLAN"] == str(paths.plan_path(hiro_home, device_only=True))
+        out.write_text(json.dumps({"cards": {"device-card": {"name": "设备扫描"}}}), encoding="utf-8")
+        return R(0)
+
+    assert collect_all.run(job, ["account", "supports"], runner=runner) == 2
+    assert store.latest("supports")[1] == [{"id": "account-card"}]
+    assert store.library_accounts() == [{"id": "ACCOUNT", "name": ""}]
+    assert store.current_account() == "ACCOUNT"
+    with store.db:
+        store.db.execute("DELETE FROM meta WHERE key=?", ("account:" + key,))
+    store.bind_library(key, "")
+    assert store.current_account() is None and store.latest("supports")[1][0]["id"] == "device-card"
+    store.db.close()
 
 
 def test_danger_flag_stops_batch_like_keep_scene(tmp_path, capsys):

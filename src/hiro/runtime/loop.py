@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from hiro.loop import pause_flag
-from hiro.loop.errors import HandBack, ResumeBlocked
+from hiro.loop.errors import DriveTimeoutError, HandBack, ResumeBlocked
 from hiro.runtime import interrupts as _interrupts
 from hiro.runtime.frame import Frame, Screen
 from hiro.runtime.guard import GuardedDevice
@@ -293,7 +293,7 @@ class Runtime:
                 live = min(live + self.clock() - t1 + every, LIVE_MAX_S)
                 self.exec_progress()  # 演出在播：处理器里调 drive 时，执行层看门狗不算没进展
                 if self.clock() - t0 - paused - live >= timeout:
-                    raise ResumeBlocked(f"{what}：{timeout:.0f}s 没完成")
+                    raise DriveTimeoutError(f"{what}：{timeout:.0f}s 没完成")
                 self.sleep(every)
                 continue
             if done is None and (r := self._guarded(step, f, what)) is not None:
@@ -303,7 +303,7 @@ class Runtime:
                     paused + self.clock() - t1 + every, timeout * INTERRUPT_EXTRA
                 )  # 处理中断的那拍不算这一段的时间
             if self.clock() - t0 - paused - live >= timeout:
-                raise ResumeBlocked(f"{what}：{timeout:.0f}s 没完成")
+                raise DriveTimeoutError(f"{what}：{timeout:.0f}s 没完成")
             self.sleep(every)
 
     def _live_beat(self, f: Frame) -> bool:

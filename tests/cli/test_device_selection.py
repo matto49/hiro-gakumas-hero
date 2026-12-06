@@ -161,17 +161,18 @@ def test_automatic_library_is_empty_on_first_use_and_remembers_each_device(hiro_
         assert st.history("supports") == [] and st.latest_raw("supports") is None
         assert st.slice_entries(slice_key) == [] and st.slice_coverage() == {}
         assert st.unlocks()["modes"] == {}
-        with pytest.raises(ValueError, match="读取首页数值"):
-            st.save_snapshot("supports", [{"id": "unverified"}], "scan")
-        with pytest.raises(ValueError, match="读取首页数值"):
-            st.save_slice(slice_key, [], mode="full", complete=True)
-        with pytest.raises(ValueError, match="读取首页数值"):
-            st.save_unlocks({"modes": {"hif": {"state": "open"}}})
+        st.save_snapshot("supports", [{"id": "phone-private"}], "scan")
+        st.save_slice(slice_key, [], mode="full", complete=True)
+        st.save_unlocks({"modes": {"hif": {"state": "open"}}})
+        assert st.current_account() is None
+        assert st.latest("supports")[1] == [{"id": "phone-private"}]
+        assert st.slice_coverage()[slice_key]["complete"]
 
         import_inventory("account", {"producer_id": "PHONE-A", "name": "手机账号"}, "scan")
         st.save_snapshot("supports", [{"id": "phone-card"}], "scan")
         sel.select(mgr, tablet)
         assert st.current_account() is None and st.latest("supports") == (None, [])
+        assert st.slice_coverage() == {} and st.unlocks()["modes"] == {}
         import_inventory("account", {"producer_id": "TABLET-B", "name": "平板账号"}, "scan")
         st.save_snapshot("supports", [{"id": "tablet-card"}], "scan")
         sel.select(mgr, phone)
