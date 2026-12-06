@@ -200,6 +200,7 @@ type S struct {
 	secretNote string
 
 	// 游戏连接（Context 在后台线程读，改和读都要拿 devMu）
+	devices  devicePicker
 	devMu    sync.Mutex
 	device   string
 	deviceOK *bool
@@ -698,6 +699,7 @@ func (s *S) wizard(c *ui.Context, h plugin.Host) {
 				case 0:
 					s.envSection(c, h)
 				case 1:
+					s.deviceSelection(c, h)
 					// N5（G1 实测）：进这一步就自己试连一次，不用玩家先点「试连」
 					if s.deviceOK == nil && !s.probing && s.probedAt.IsZero() {
 						s.Probe(h)
@@ -1418,6 +1420,7 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 		ui.Text(c, "AI 用在哪").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink).Padding(kit.S3, 0, 0, 0)
 		s.aiModeSection(c)
 	case 2:
+		s.deviceSelection(c, h)
 		ui.Text(c, "游戏连接").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
 		s.deviceLine(c, h)
 		if kit.Secondary(c, "检测连接").Key("probe").Disabled(s.probing || h.LiveJob() != "").Clicked() {

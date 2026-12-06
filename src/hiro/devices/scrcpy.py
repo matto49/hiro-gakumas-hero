@@ -166,6 +166,22 @@ def _create_decoder(av, pyav_codec: str):
     return decoder
 
 
+def scrcpy_displays(text: str) -> set[int]:
+    return {int(i) for i in re.findall(r'DisplayInfo\{\s*"scrcpy",\s*displayId\s+(\d+)', text)}
+
+
+def package_root_tasks(text: str, package: str) -> list[tuple[int, int]]:
+    """am stack list 的 RootTaskInfo：只选精确包名所属的根任务。"""
+    out = []
+    blocks = re.split(r"(?m)^(?=(?:RootTask id=|Stack id=|stackId=))", text)
+    for block in blocks:
+        root = re.match(r"(?:RootTask id=|Stack id=|stackId=)(\d+)", block)
+        display = re.search(r"\bdisplayId[= ]+(\d+)", block)
+        if root and display and re.search(r"(?<![\w.])" + re.escape(package) + r"(?=/|[\s}]|$)", block):
+            out.append((int(root[1]), int(display[1])))
+    return out
+
+
 class ScrcpyDevice:
     """设备统一接口：基于 scrcpy-server 5.0.1 的低延迟虚拟屏 / 主屏 Android 后端。"""
 
@@ -208,6 +224,7 @@ class ScrcpyDevice:
         self.screen = LogicalScreen()
 
         self._client = None
+        self.display_id: int | None = None
         self._proc: subprocess.Popen | None = None
         self._local_port: int | None = None
         self._video_sock: socket.socket | None = None
@@ -300,6 +317,7 @@ class ScrcpyDevice:
                 )
             args.append(f"new_display={self.new_display}")
             args.append("display_ime_policy=hide")
+            args.append("vd_destroy_content=false")
         elif self.display_mode == "main":
             args.append("display_id=0")
         elif self.display_mode.isdigit():
@@ -318,11 +336,10 @@ class ScrcpyDevice:
     def _app_running(self) -> bool:
         if not self.serial or not self.package:
             return False
-        try:
-            code, out, _ = self._run([self.adb, "-s", self.serial, "shell", "pidof", self.package], 5.0)
-        except DeviceError:
-            return False
-        return code == 0 and bool((out or b"").strip())
+        code, out, err = self._run([self.adb, "-s", self.serial, "shell", "pidof", self.package], 5.0)
+        if code not in (0, 1) or (code and err.strip()):
+            raise DeviceUnavailable(f"无法确认游戏进程：{err.decode('utf-8', 'replace').strip()}")
+        return code == 0 and bool(out.strip())
 
     def close_app(self) -> None:
         """关闭目标应用（am force-stop），通常在关闭虚拟屏前调用。"""
@@ -369,6 +386,7 @@ class ScrcpyDevice:
         decoder = _create_decoder(av, _CODECS[codec][1])
         if self.wake:
             self.wake_device()
+        previous_displays = self._display_ids() if self.virtual and self.auto_start_app else set()
         self._adb("push", str(server_path), REMOTE_SERVER, timeout=30.0)
         try:
             self._local_port = int(
@@ -391,7 +409,7 @@ class ScrcpyDevice:
                 target=self._video_loop, args=(av, decoder), name="scrcpy-video", daemon=True
             )
             self._reader_thread.start()
-            # 先确认虚拟屏流已建立，再确保无旧屏残留进程后拉起游戏进入该虚拟屏
+            # 先确认虚拟屏已创建；已有游戏不擅自退出，由桌面取得重建确认
             ready = self._session_ready.wait(timeout=5.0)
             if self._stream_error is not None:
                 err = self._stream_error
@@ -399,14 +417,52 @@ class ScrcpyDevice:
             if not ready:
                 raise DeviceUnavailable("scrcpy 虚拟屏视频流启动超时（未收到首个 SESSION）")
             if self.virtual and self.auto_start_app and self.package:
-                if self._app_running():
-                    self.close_app()
-                self._send_control(pack_start_app(self.package))
+                self._prepare_game(previous_displays)
             self._wait_first_frame(timeout=15.0)
             self.screenshot()
         except Exception:
             self.close()
             raise
+
+    def _display_ids(self) -> set[int]:
+        return scrcpy_displays(self._adb("shell", "dumpsys", "display").decode("utf-8", "replace"))
+
+    def _game_tasks(self) -> list[tuple[int, int]]:
+        text = self._adb("shell", "am", "stack", "list").decode("utf-8", "replace")
+        return package_root_tasks(text, self.package)
+
+    def _prepare_game(self, previous_displays: set[int]) -> None:
+        displays = self._display_ids() - previous_displays
+        if len(displays) != 1:
+            raise DeviceUnavailable("不能唯一确认本次 scrcpy 虚拟屏，未迁移或重启游戏")
+        self.display_id = displays.pop()
+        self.prepare_app()
+
+    def prepare_app(self) -> None:
+        """只在已确认的虚拟屏内启动或复用；已有游戏跨屏必须先由桌面取得重建确认。"""
+        target = self.display_id
+        if target is None:
+            raise DeviceUnavailable("scrcpy 虚拟屏尚未建立")
+        tasks = self._game_tasks()
+        if tasks and any(display != target for _, display in tasks):
+            raise DeviceUnavailable("检测到已有游戏，建议在虚拟屏重建游戏；请先在助手中确认")
+        if not tasks:
+            if self._app_running():
+                raise DeviceUnavailable("检测到已有游戏，建议在虚拟屏重建游戏；请先在助手中确认")
+            self._send_control(pack_start_app(self.package))
+        deadline = time.monotonic() + 15
+        while True:
+            current = self._game_tasks()
+            if current and all(display == target for _, display in current):
+                # 小米实测：直接跨屏后进程在约 250 ms 后退出，不能把瞬时落屏当成连接成功。
+                time.sleep(0.5)
+                stable = self._game_tasks()
+                if stable and all(display == target for _, display in stable):
+                    return
+                raise DeviceUnavailable("游戏进入虚拟屏后退出，未确认连接成功；请检查游戏启动状态")
+            if time.monotonic() >= deadline:
+                raise DeviceUnavailable(f"游戏尚未进入 scrcpy 显示 {target}，未退回主屏或强停游戏")
+            time.sleep(0.2)
 
     def _open_sockets(self, port: int, timeout: float = 10.0) -> tuple[socket.socket, socket.socket]:
         deadline = time.monotonic() + timeout
