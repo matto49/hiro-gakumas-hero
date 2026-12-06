@@ -212,7 +212,7 @@ def main() -> None:
     a = ap.parse_args()
     from contextlib import nullcontext
 
-    from hiro.devices.scrcpy_session import scrcpy_session
+    from hiro.devices.scrcpy_session import is_scrcpy_device, scrcpy_session
 
     completed = False
     scope = nullcontext() if (a.offline or a.list_offline) else scrcpy_session(preserve_if=lambda: not completed)
@@ -243,8 +243,8 @@ def main() -> None:
                     else [r for p in a.list_offline if (r := read_support_list(_load(p))) is not None]
                 )
             finally:
-                if a.list and a.from_home and list_status.get("completed", True):
-                    # 正常扫完或没打开列表时回首页；扫描中止时保留现场。
+                if a.list and a.from_home and (list_status.get("completed", True) or not is_scrcpy_device()):
+                    # 正常扫完或没打开列表时回首页；扫描中止时 scrcpy 保留现场，其他设备照旧回首页（与原来一致，#395 review）。
                     from hiro.runtime import nav
                     from hiro.tool_device import open_tool_device
 

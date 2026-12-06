@@ -87,11 +87,14 @@ def test_none_frame_is_reread_too(monkeypatch):
         ([page(["a"]), page(["a"]), page([]), page([])], True),
     ],
 )
-def test_list_scan_only_releases_session_on_completion(monkeypatch, tmp_path, reads, complete):
+@pytest.mark.parametrize("device", ["scrcpy", "adb"])
+def test_list_scan_only_releases_session_on_completion(monkeypatch, tmp_path, reads, complete, device):
+    """扫描中止时 scrcpy 保留现场（不回首页）；其他设备照旧回首页（与 main 一致，#395 review）。"""
     from hiro.devices import scrcpy_session
     from hiro.produce import formation_menu
     from hiro.runtime import nav
 
+    monkeypatch.setenv("HIRO_DEVICE", device)
     m, dev = _rig(monkeypatch, reads)
     kept, home = [], []
 
@@ -109,7 +112,7 @@ def test_list_scan_only_releases_session_on_completion(monkeypatch, tmp_path, re
     m.main()
 
     assert kept == [not complete]
-    assert home == ([True] if complete else [])
+    assert home == ([True] if complete or device != "scrcpy" else [])
     assert dev.taps == ([CTRL["cancel"]] if complete else [])
 
 
