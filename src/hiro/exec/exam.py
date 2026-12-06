@@ -1433,6 +1433,7 @@ def run_exam(
     # 2026-11-25 插件架构：strategy.json 可按模式换出招插件、配数据来源（没配时下面两行什么都不改）
     from hiro import plugins as _plugins
     from hiro import strategy as _strategy
+    from hiro.runtime.loop import TakeoverInterrupted
 
     st = getattr(session, "state", None)
     produce = (st.produce if st is not None else None) or {}
@@ -1512,6 +1513,7 @@ def run_exam(
     result_info: dict = {}
     last_state = None
     progress_t, progress_remaining, stalled = time.monotonic(), None, False
+    interrupted = False
     try:
         for _ in Loop(interval=0.1):
             if (idle := time.monotonic() - progress_t) >= EXAM_STALL_S:
@@ -1751,6 +1753,9 @@ def run_exam(
             animating = animating or changed
         if not stalled:
             result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
+    except TakeoverInterrupted:
+        interrupted = True
+        raise
     finally:
         rec.log("exam_brain_end", exam=exam, turns=memory.turn, history=memory.history)
         if last_state is not None:  # 本战 R1：剩下的饮料和三属性倍率记进 finals_context，轮间 / R2 决策用（只记 r1）
@@ -1764,7 +1769,6 @@ def run_exam(
         source.end(result_info or None)
         advisor.on_round_end(result_info or None)
         if session is not None:
-            save_exam_memory(
-                session.trace.dir, memory, finished=not stalled
-            )  # 卡住退出的不算打完：主循环再进考试时读回记忆
+            # 卡住或接管退出的不算打完：主循环再进考试时读回记忆。
+            save_exam_memory(session.trace.dir, memory, finished=not (stalled or interrupted))
     return memory

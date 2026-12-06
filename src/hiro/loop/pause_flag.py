@@ -94,11 +94,19 @@ def wait_until_recording(*, flag: Path | None = None, sleep: Callable[[float], N
         return 0.0
     t0 = last = clock()
     first = True
-    while (why := reason(flag)) is not None:
-        if first or clock() - last >= log_every:
-            logger.warning("等录屏：%s 存在（%s），录屏正常后再开局（已等 %.0fs）", flag, why, clock() - t0)
-            first, last = False, clock()
-        sleep(POLL)
+    ready = None
+    try:
+        while (why := reason(flag)) is not None:
+            if first:
+                ready = flag.with_suffix(".flag.ready")
+                ready.touch()  # 启动前已经停住，同样要确认接管，预览才可接受手动输入
+            if first or clock() - last >= log_every:
+                logger.warning("等录屏：%s 存在（%s），录屏正常后再开局（已等 %.0fs）", flag, why, clock() - t0)
+                first, last = False, clock()
+            sleep(POLL)
+    finally:
+        if ready is not None:
+            ready.unlink(missing_ok=True)
     waited = clock() - t0
     if waited > 0:
         logger.warning("录屏已正常（等了 %.0fs），开局", waited)
