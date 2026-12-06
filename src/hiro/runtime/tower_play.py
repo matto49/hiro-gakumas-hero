@@ -24,7 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from hiro.devices.base import DeviceError
-from hiro.loop.errors import ResumeBlocked
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.runtime import nav, tower_cache
 from hiro.runtime.loop import DONE, STAY, Outcome
 from hiro.runtime.tower import DIALOG_WORDS, MAX_TRIES, TowerRun
@@ -251,6 +251,7 @@ class TowerPlay:
         self._partial_since: float | None = None  # 再挑戦确认框按钮没读全从什么时候开始
         self._nav_reset()
         self.exam_no = 0  # 本段打过几场考试：结果页按场次只记一次
+        self._handed_back_layer = None  # 考试中途交回主循环（HandBack）时所在的层：回来重进同一层时不重复计场次
         self._counted: tuple | None = (
             None  # (场次, 结论, 时刻)：这一场的结果已经记过（g9 11-17：再挑戦确认框淡出时结果页又被认出、又记一次）
         )
@@ -561,7 +562,9 @@ class TowerPlay:
         from hiro.exec.exam import run_exam
 
         core = self.core
-        self.exam_no += 1
+        if self._handed_back_layer is None or self._handed_back_layer != self.layer:
+            self.exam_no += 1
+        self._handed_back_layer = None
         self.ensure_loadout()
         label = f"tower-{self.layer or 'x'}"
         core.rec.log("exam_enter", image=device.screenshot(), exam=label)
@@ -571,7 +574,11 @@ class TowerPlay:
         def ended(img) -> bool:
             return exam_over(img)
 
-        run_exam(core.brain, label, core.rec, ended, session=core.s, advisor=core.advisor)
+        try:
+            run_exam(core.brain, label, core.rec, ended, session=core.s, advisor=core.advisor)
+        except HandBack:
+            self._handed_back_layer = self.layer
+            raise
         core.rec.log("exam_end", image=device.screenshot(), exam=label)
         try:
             self.record_draws(Path(core.s.trace.dir) / "steps.jsonl", label, after_seq)
@@ -748,6 +755,9 @@ class TowerPlay:
             def h(rt, f, hit):
                 if self._acted is not None and self._acted[0] != page:
                     self._acted = None  # 换到别的页面了：刚点过的那一页下次照常处理
+                if page not in ("TOWER_EXAM", "EXAM"):
+                    # 交回后没有直接重进考试（例如到了结果页、再挑戦）：之后那一场是新的一场，照常计场次
+                    self._handed_back_layer = None
                 return fn(rt, f, hit)
 
             return h
