@@ -333,14 +333,6 @@ class ScrcpyDevice:
         with contextlib.suppress(DeviceUnavailable, DeviceGone):
             self._adb("shell", "input", "keyevent", str(_KEYCODE_WAKEUP), timeout=8.0)
 
-    def _app_running(self) -> bool:
-        if not self.serial or not self.package:
-            return False
-        code, out, err = self._run([self.adb, "-s", self.serial, "shell", "pidof", self.package], 5.0)
-        if code not in (0, 1) or (code and err.strip()):
-            raise DeviceUnavailable(f"无法确认游戏进程：{err.decode('utf-8', 'replace').strip()}")
-        return code == 0 and bool(out.strip())
-
     def close_app(self) -> None:
         """关闭目标应用（am force-stop），通常在关闭虚拟屏前调用。"""
         if self.serial and self.package:
@@ -428,6 +420,7 @@ class ScrcpyDevice:
         return scrcpy_displays(self._adb("shell", "dumpsys", "display").decode("utf-8", "replace"))
 
     def _game_tasks(self) -> list[tuple[int, int]]:
+        # Unity 通知广播可以在没有游戏界面时拉起同包进程：是否占屏以 Activity 任务为准。
         text = self._adb("shell", "am", "stack", "list").decode("utf-8", "replace")
         return package_root_tasks(text, self.package)
 
@@ -447,8 +440,6 @@ class ScrcpyDevice:
         if tasks and any(display != target for _, display in tasks):
             raise DeviceUnavailable("检测到已有游戏，建议在虚拟屏重建游戏；请先在助手中确认")
         if not tasks:
-            if self._app_running():
-                raise DeviceUnavailable("检测到已有游戏，建议在虚拟屏重建游戏；请先在助手中确认")
             self._send_control(pack_start_app(self.package))
         deadline = time.monotonic() + 15
         while True:

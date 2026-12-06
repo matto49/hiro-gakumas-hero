@@ -109,7 +109,6 @@ def test_prepare_pins_session_independently_of_jobs(monkeypatch):
 
     monkeypatch.setattr(ScrcpyDevice, "_select_device", lambda _: None)
     monkeypatch.setattr(ScrcpyDevice, "_game_tasks", lambda _: [])
-    monkeypatch.setattr(ScrcpyDevice, "_app_running", lambda _: False)
     monkeypatch.setattr(ss, "find_active_session", lambda **_: None)
     calls = []
     monkeypatch.setattr(ss, "acquire_session", lambda **kw: (calls.append(kw), {"serial": "USB-ONE"}, True))
@@ -157,21 +156,55 @@ def test_existing_game_is_untouched_until_confirmed(monkeypatch):
     assert sel.prepare()["confirmation_required"] is True
 
 
-def test_confirmed_rebuild_stops_only_selected_game_then_pins(monkeypatch):
+@pytest.mark.parametrize("exit_delay_reads", [0, 2, None], ids=["immediate", "delayed", "timeout"])
+def test_confirmed_rebuild_uses_activity_exit_not_background_pid(monkeypatch, exit_delay_reads):
+    from types import SimpleNamespace
+
     from hiro.devices import scrcpy_session as ss
-    from hiro.devices.scrcpy import ScrcpyDevice
+    from hiro.devices.base import DeviceUnavailable
+    from hiro.devices.scrcpy import PACKAGE, ScrcpyDevice
 
     monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
     monkeypatch.setenv("HIRO_ADB", "USB-ONE")
     monkeypatch.setattr(ScrcpyDevice, "_select_device", lambda _: None)
-    monkeypatch.setattr(ScrcpyDevice, "_game_tasks", lambda _: [(11, 0)])
-    monkeypatch.setattr(ScrcpyDevice, "_app_running", lambda _: False)
     monkeypatch.setattr(ss, "find_active_session", lambda **_: None)
     calls = []
-    monkeypatch.setattr(ScrcpyDevice, "_adb", lambda _, *a, **kw: calls.append(a))
-    monkeypatch.setattr(ss, "acquire_session", lambda **kw: (None, {"serial": "USB-ONE"}, True))
-    assert sel.prepare(confirm_restart=True)["prepared"] is True
-    assert calls == [("shell", "am", "force-stop", "com.bandainamcoent.idolmaster_gakuen")]
+    task_reads_after_stop = 0
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(sel, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+
+    def adb(argv, _timeout):
+        nonlocal task_reads_after_stop
+        assert argv[1:3] == ["-s", "USB-ONE"]
+        args = tuple(argv[3:])
+        if args == ("shell", "am", "stack", "list"):
+            task = f"RootTask id=11 displayId=0\n taskId=11: {PACKAGE}/.MainActivity\n"
+            if not calls:
+                return 0, task.encode(), b""
+            task_reads_after_stop += 1
+            visible = exit_delay_reads is None or task_reads_after_stop <= exit_delay_reads
+            return 0, task.encode() if visible else b"", b""
+        if args == ("shell", "pidof", PACKAGE):
+            return 0, b"26603\n", b""  # force-stop 后已重生的 Unity 通知进程
+        assert args == ("shell", "am", "force-stop", PACKAGE)
+        calls.append("force-stop")
+        return 0, b"", b""
+
+    monkeypatch.setattr(ScrcpyDevice, "_subprocess", staticmethod(adb))
+    monkeypatch.setattr(ss, "acquire_session", lambda **kw: (calls.append("pin"), {"serial": "USB-ONE"}, True))
+    if exit_delay_reads is None:
+        with pytest.raises(DeviceUnavailable, match="游戏界面尚未退出"):
+            sel.prepare(confirm_restart=True)
+        assert calls == ["force-stop"]
+    else:
+        assert sel.prepare(confirm_restart=True)["prepared"] is True
+        assert calls == ["force-stop", "pin"]
+        assert task_reads_after_stop == exit_delay_reads + 1
 
 
 def test_prepared_game_reuses_hub_without_restart(monkeypatch):

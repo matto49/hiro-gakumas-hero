@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from hiro.cli.home import hiro_home
@@ -165,8 +166,7 @@ def prepare(*, confirm_restart: bool = False) -> dict:
     found = find_active_session(serial=device.serial)
     tasks = device._game_tasks()
     on_target = found is not None and tasks and all(display == found[1].get("display_id") for _, display in tasks)
-    running = bool(tasks) or device._app_running()
-    if running and not on_target:
+    if tasks and not on_target:
         if not confirm_restart:
             return {
                 "prepared": False,
@@ -180,8 +180,12 @@ def prepare(*, confirm_restart: bool = False) -> dict:
             close_session(found[0], close_app=True)
         else:
             device._adb("shell", "am", "force-stop", device.package)
-        if device._app_running():
-            raise DeviceUnavailable("游戏尚未退出，未在虚拟屏重建")
+        # force-stop 返回时，系统可能还未从任务列表移除旧 Activity。
+        deadline = time.monotonic() + 3.0
+        while device._game_tasks():
+            if time.monotonic() >= deadline:
+                raise DeviceUnavailable("游戏界面尚未退出，未在虚拟屏重建")
+            time.sleep(0.1)
     _path, info, created = acquire_session(pin=True, persistent=True)
     if not created:
         response = _rpc_once(info, {"op": "prepare_app"}, timeout=20)
