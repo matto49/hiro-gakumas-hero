@@ -658,7 +658,7 @@ def prepare(rt, mode: str, *, idol: str, support_set: int | None = None, memory_
         return None
 
     first_step = 1
-    in_step = rt.step_scope if rt is not None and hasattr(rt, "step_scope") else nullcontext
+    in_step = getattr(rt, "step_scope", nullcontext)
     while True:
         try:
             with in_step():

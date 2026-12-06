@@ -27,11 +27,11 @@ def set_takeover(enabled: bool) -> None:
 
 def manual_input(manager, body: dict) -> dict:
     job = manager.current
-    active = job is not None and job.state in LIVE + ("stopping",)
-    if active:
-        if job.id != body.get("job") or job.state != "takeover":
+    active_job = job if job is not None and job.state in LIVE + ("stopping",) else None
+    if active_job is not None:
+        if active_job.id != body.get("job") or active_job.state != "takeover":
             raise ValueError("请先接管当前任务，再操作预览")
-        if not job.flag.with_suffix(".flag.ready").exists():
+        if not active_job.flag.with_suffix(".flag.ready").exists():
             raise ValueError("正在等待自动操作停到检查点，请稍候再操作")
     elif not manager.preview_manual:
         raise ValueError("请先接管当前任务，再操作预览")
@@ -62,8 +62,8 @@ def manual_input(manager, body: dict) -> dict:
     response = _rpc_once(info, req, timeout=10)
     if not response.get("ok"):
         raise DeviceUnavailable(response.get("error") or "预览操作失败")
-    if active:
-        job.flag.with_suffix(".flag.manual").touch()
+    if active_job is not None:
+        active_job.flag.with_suffix(".flag.manual").touch()
     return {"sent": True}
 
 
