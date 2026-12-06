@@ -179,27 +179,39 @@ def _list_batched(d) -> list[dict]:
         print("停下：不在支援卡「選択」列表", flush=True)
         return []
     with ScanQueue() as queue:
-        prev_img = None
+        prev_img, prev_keys = None, None
         repeats = 0
-        for _ in range(LIST_MAX_SCREENS):
-            if prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0:
+        for n in range(LIST_MAX_SCREENS):
+            still = prev_img is not None and roi_diff(prev_img, img, grid_roi, pad=0) < 2.0
+            if still:
                 repeats += 1
                 if repeats >= 2:
                     break
-            else:
-                repeats = 0
-                entries.append((meta, queue.submit(support_list_cards, img)))
+            job = None if still else queue.submit(support_list_cards, img)
+            # 识别当前屏时先做下一次滑动；上限是采集屏数，最后一屏不再滑出范围。
+            if n + 1 < LIST_MAX_SCREENS:
+                d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
+                time.sleep(LIST_SETTLE)
+            if job is not None:
+                cards = job.result()
+                # SSR 闪光能改变卡面像素。位置和卡 ID 都一致才算同屏；有没认出的卡时不凭读数停。
+                keys = [(c["col"], c["row_y"], c["support_card_id"]) for c in cards if not c["partial"]]
+                repeats = repeats + 1 if keys and all(key[-1] for key in keys) and keys == prev_keys else 0
+                prev_keys = keys
+                # 同屏的后一次识别仍可能补上等级或突破，留给 aggregate_list 合并。
+                entries.append({**meta, "cards": cards})
                 print(f"支援卡扫描：已采集第 {len(entries)} 屏", flush=True)
             prev_img = img
-            d.swipe(*LIST_SWIPE, duration=1.0, hold=LIST_HOLD_S)
-            time.sleep(LIST_SETTLE)
+            if repeats >= 2 or n + 1 == LIST_MAX_SCREENS:
+                break
             img, meta = capture()
             if img is None or meta is None:
                 break
-        frames = [{**item, "cards": job.result()} for item, job in entries]
+    if meta is not None:
+        _, meta = capture()  # 滑动或等待识别后，不能用旧帧决定要点キャンセル
         if meta is not None and (meta.get("controls") or {}).get("cancel"):
             d.tap(*meta["controls"]["cancel"])
-    return frames
+    return entries
 
 
 def offline(paths: list[str]) -> list[dict]:

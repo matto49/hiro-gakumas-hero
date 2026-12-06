@@ -128,7 +128,9 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
     recalled_kind = None
     for kind, number, name, future in rows:
         result = future.result() if future is not None else None
-        if result is None:
+        # 切换编成号后，卡面还在过场时可能整排看起来是空的。只有同步稳定读能确认空位。
+        if result is None or result[0] == 0:
+            result = None
             try:
                 if recalled_kind != kind:
                     menu.ensure_tab(kind)
@@ -139,7 +141,7 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
                     page = _settled_step2(dev, read_formation, view="formation")
                     result = support_row(page) if page and page["number"] == number else None
                 else:
-                    icons = fm._settle_icons(dev) if read_icons is None else read_icons(dev.shoot())
+                    icons = fm._settle_icons(dev, read_icons=read_icons)
                     result = memory_row(icons) if icons else None
             except FormationWriteError as exc:
                 logger.warning("编成位：%s %d 补读失败：%s", _KIND_NAME[kind], number, exc)

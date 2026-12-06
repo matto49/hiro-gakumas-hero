@@ -2,8 +2,13 @@
 直接 r["controls"]["next"] 崩了。现在缺按钮先重截重读，还读不到就好好停下、已认出的照样返回。"""
 
 import importlib.util
+import json
 import sys
+import time
 from pathlib import Path
+
+import numpy as np
+import pytest
 
 
 def _load():
@@ -17,6 +22,7 @@ def _load():
 class Dev:
     def __init__(self):
         self.taps = []
+        self.swipes = 0
 
     def screenshot(self):
         return None
@@ -25,7 +31,7 @@ class Dev:
         self.taps.append((x, y))
 
     def swipe(self, *a, **k):
-        pass
+        self.swipes += 1
 
 
 def _run(monkeypatch, reads):
@@ -70,3 +76,71 @@ def test_none_frame_is_reread_too(monkeypatch):
              page(["b"]), page(["b"]), page(["b"])]  # fmt: skip
     _screens, dev = _run(monkeypatch, reads)
     assert (600, 1100) in dev.taps and dev.taps[-1] == (200, 1200)
+
+
+def _list_fixture(monkeypatch, views, *, pages=1, max_screens=40):
+    from hiro.vision import support_screens as ss
+
+    m = _load()
+    monkeypatch.setattr(m, "LIST_MAX_SCREENS", max_screens)
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    dev = Dev()
+    # 全帧像素值识别视口，也让 roi_diff 跑真实差值；同一卡可用不同帧模拟 SSR 闪光。
+    frames = [np.full((1280, 720), i * 12, dtype=np.uint8) for i in range(len(views))]
+    monkeypatch.setattr(dev, "screenshot", lambda: frames[min(dev.swipes, len(frames) - 1)])
+
+    def meta(img):
+        if views[int(img[0, 0]) // 12] is None:
+            return None
+        return {"page": 1, "pages": pages, "controls": CTRL}
+
+    def cards(img):
+        ids = views[int(img[0, 0]) // 12]
+        return [{**tile, "col": i, "row_y": 710} for i, tile in enumerate(page(ids)["cards"])]
+
+    def read(img):
+        info = meta(img)
+        return {**info, "cards": cards(img)} if info else None
+
+    monkeypatch.setattr(ss, "support_list_meta", meta)
+    monkeypatch.setattr(ss, "support_list_cards", cards)
+    monkeypatch.setattr(ss, "read_support_list", read)
+    monkeypatch.setattr("hiro.tool_device.open_tool_device", lambda: dev)
+    return m, dev
+
+
+def test_list_scan_ab_stops_after_two_still_screens(monkeypatch, tmp_path, record_property):
+    inventories = []
+    for enabled in (0, 1):
+        monkeypatch.setenv("HIRO_SCAN_PIPELINE", str(enabled))
+        m, dev = _list_fixture(monkeypatch, [["a"], ["a", "b"]])
+        out = tmp_path / f"support-{enabled}.json"
+        monkeypatch.setattr(sys, "argv", ["support_inventory.py", "--list", "--out", str(out)])
+        start = time.perf_counter()
+        m.main()
+        record_property(f"pipeline_{enabled}_seconds", time.perf_counter() - start)
+        inventories.append(json.loads(out.read_text(encoding="utf-8"))["cards"])
+        assert dev.swipes == 3 and dev.taps == [CTRL["cancel"]]
+    assert inventories[0] == inventories[1]
+    assert set(inventories[0]) == {"a", "b"}
+
+
+def test_list_batched_rejects_non_list_first_frame(monkeypatch):
+    m, dev = _list_fixture(monkeypatch, [None])
+    assert m._list_batched(dev) == []
+    assert dev.swipes == 0 and dev.taps == []
+
+
+def test_list_batched_respects_screen_limit(monkeypatch):
+    m, dev = _list_fixture(monkeypatch, [["a"], ["b"], ["c"], ["d"]], max_screens=3)
+    assert set(m.aggregate_list(m._list_batched(dev))["cards"]) == {"a", "b", "c"}
+    assert dev.swipes == 2 and dev.taps == [CTRL["cancel"]]
+
+
+@pytest.mark.parametrize("leaves_list", [False, True])
+def test_list_batched_handles_ssr_flash_without_tapping_detail_next(monkeypatch, leaves_list):
+    last = None if leaves_list else ["a", "b"]
+    m, dev = _list_fixture(monkeypatch, [["a"], ["a", "b"], ["a", "b"], ["a", "b"], last, ["c"]], pages=2)
+    assert set(m.aggregate_list(m._list_batched(dev))["cards"]) == {"a", "b"}
+    assert dev.swipes == 4
+    assert dev.taps == ([] if leaves_list else [CTRL["cancel"]])

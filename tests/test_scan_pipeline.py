@@ -55,13 +55,17 @@ def test_scan_queue_cancels_pending_work_on_exception():
     assert ran == [1]
 
 
-def test_formation_keeps_empty_sets_and_recalls_only_unread(monkeypatch):
+def test_formation_recalls_unread_and_empty_sets(monkeypatch):
     monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
     moves = []
     cur = 0
 
     def move(_, number):
         nonlocal cur
+        from hiro.produce.formation_writer import FormationWriteError
+
+        if number == 4 and number in moves:
+            raise FormationWriteError("复核时无法回到编成")
         cur = number
         moves.append(number)
 
@@ -73,20 +77,62 @@ def test_formation_keeps_empty_sets_and_recalls_only_unread(monkeypatch):
     slot = {"support_card_id": "s_card", "level": 1}
     monkeypatch.setattr(
         "hiro.produce.formation_writer._settled_step2",
-        lambda *_args, **_kwargs: {"number": cur, "slots": [slot]},
+        lambda *_args, **_kwargs: {"number": cur, "slots": [] if cur == 3 else [slot]},
     )
 
     def read_formation(img):
         if img == 2:
             return None
-        if img == 3:
-            return {"view": "formation", "number": 3, "slots": []}  # 空编成位
+        if img in (3, 4):
+            return {"view": "formation", "number": img, "slots": []}  # 首帧是空编成位
         return {"view": "formation", "number": img, "slots": [slot]}
 
     dev = SimpleNamespace(shoot=lambda: cur, sleep=lambda _: None)
-    result = formation_survey.survey(dev, "hif", kinds=("support",), sets=(1, 2, 3), read_formation=read_formation)
-    assert moves == [1, 2, 3, 2]
-    assert result["complete"] and [r["filled"] for r in result["sets"]] == [1, 1, 0]
+    result = formation_survey.survey(dev, "hif", kinds=("support",), sets=(1, 2, 3, 4), read_formation=read_formation)
+    assert moves == [1, 2, 3, 4, 2, 3]
+    assert not result["complete"] and [r["filled"] for r in result["sets"]] == [1, 1, 0, None]
+
+
+def test_formation_scan_ab_waits_out_blank_animation(monkeypatch, record_property):
+    def run(enabled):
+        monkeypatch.setenv("HIRO_SCAN_PIPELINE", str(enabled))
+        number = shots = 0
+
+        def move(_menu, n):
+            nonlocal number, shots
+            number, shots = n, 0
+
+        def shoot():
+            nonlocal shots
+            shots += 1
+            return number, number == 1 and shots > 3
+
+        def support(img):
+            n, occupied = img
+            return {"view": "formation", "number": n, "slots": [
+                {"support_card_id": "s1" if occupied and i == 0 else None, "level": None} for i in range(5)
+            ]}  # fmt: skip
+
+        def memory(img):
+            _n, occupied = img
+            return [{"card": "m1", "known": True}] + [{"empty": True}] * 3 if occupied else [{"empty": True}] * 4
+
+        dev = SimpleNamespace(shoot=shoot, sleep=lambda _: None)
+        monkeypatch.setattr(fm.Menu, "ensure_set", move)
+        monkeypatch.setattr(fm, "read_memory_icons", memory)
+        start = time.perf_counter()
+        inv = formation_survey.survey(dev, "hif", sets=(1, 2), read_formation=support)
+        record_property(f"pipeline_{enabled}_seconds", time.perf_counter() - start)
+        assert inv["complete"]
+        return inv["sets"]
+
+    monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: setattr(self, "last_texts", []))
+    monkeypatch.setattr(fm.Menu, "open", lambda self: None)
+    monkeypatch.setattr(fm.Menu, "ensure_mode", lambda self, _: None)
+    monkeypatch.setattr(fm.Menu, "ensure_tab", lambda self, _: None)
+    off, on = run(0), run(1)
+    assert on == off
+    assert [r["filled"] for r in on] == [1, 0, 1, 0]
 
 
 def test_memory_reads_identifies_pages_in_any_order_and_recalls_by_slot(monkeypatch):
@@ -132,28 +178,105 @@ def test_memory_reads_identifies_pages_in_any_order_and_recalls_by_slot(monkeypa
     assert rows[1]["card"] == accepted["card"] and rows[2]["suspect"] == "card_unread"
 
 
-def test_idol_scan_async_collects_cards_and_exits(monkeypatch):
-    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
-    taps = []
-    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
-    boxes = [
-        ("SSR", (60, 40, 100, 70)),
-        ("【テスト】", (200, 25, 360, 50)),
-        ("篠澤広", (200, 60, 320, 82)),
-        ("センス", (600, 75, 690, 98)),
+def test_idol_scan_ab_collects_cards_and_exits(monkeypatch, record_property):
+    images = [np.zeros((1280, 720, 3), dtype=np.uint8) for _ in range(2)]
+    boxes = {
+        id(img): [("SSR", (60, 40, 100, 70)), (f"【{title}】", (200, 25, 360, 50)),
+                  (char, (200, 60, 320, 82)), ("センス", (600, 75, 690, 98))]
+        for img, (char, title) in zip(images, (("篠澤広", "テスト"), ("花海咲季", "ステージ")))
+    }  # fmt: skip
+
+    def run(enabled):
+        monkeypatch.setenv("HIRO_SCAN_PIPELINE", str(enabled))
+        taps = []
+
+        def shoot():
+            return images[int(bool(taps) and taps[-1][0] != idol_scan.COL_X[0])]
+
+        start = time.perf_counter()
+        res = idol_scan.scan(shoot, lambda x, y: taps.append((x, y)), lambda *_: None,
+                             lambda img: boxes[id(img)], sleep=lambda _: None,
+                             max_screens=1, on_list=lambda _img: True)  # fmt: skip
+        record_property(f"pipeline_{enabled}_seconds", time.perf_counter() - start)
+        assert res["complete"] and taps[-1] == idol_scan.BACK
+        return res["idols"]
+
+    off, on = run(0), run(1)
+    assert on == off and [c["character"] for c in on] == ["篠澤広", "花海咲季"]
+
+
+def test_memory_scan_ab_drains_recalls_and_saves(monkeypatch, tmp_path, record_property):
+    row = [{"col": i, "hash": f"h{i}", "thumb": np.full((24, 48), i * 50, dtype=np.float32)} for i in range(2)]
+    monkeypatch.setattr(mp, "page_rows", lambda _img: [row])
+    monkeypatch.setattr("hiro.vision.deck.card_from_name", lambda name: {"card_id": name, "name": name, "upgrade": 0})
+    controls = [("キャンセル", 1, (200, 1135, 270, 1185)), ("決定", 1, (0, 0, 1, 1)), ("編成詳細", 1, (0, 0, 1, 1))]
+
+    def ocr(img):
+        slot, page = map(int, img[0, 0, :2])
+        if img.shape[0] != mp.DETAIL_OCR_BOTTOM:
+            return controls
+        boxes = [(f"{page}/2", 1.0, (340, 520, 380, 545))]
+        if page == 1:
+            return boxes + [("開始時に獲得", 1.0, (120, 190, 260, 210)), (f"テスト{slot}", 1.0, (120, 230, 300, 250))]
+        return boxes + [(f"Vo+{slot + 12}", 1.0, (60, 200, 200, 220))]
+
+    frames = {}
+    for slot in range(2):
+        for page in (1, 2):
+            img = np.zeros((1280, 720, 3), dtype=np.uint8)
+            img[: mp.DETAIL_OCR_BOTTOM] = page * 80
+            img[0, 0, :2] = (slot, page)
+            frames[slot, page] = img
+
+    def run(enabled):
+        monkeypatch.setenv("HIRO_SCAN_PIPELINE", str(enabled))
+        slot, page, recovered, closed = 0, 1, False, False
+        selected = []
+
+        def shoot():
+            # 第二格第一次 OCR 仍显示第一格详情。同步路径等一拍重读，异步路径按槽位回访。
+            return frames[slot if recovered else 0, page]
+
+        def click(x, y):
+            nonlocal page, closed
+            if (x, y) in (mp.PAGE_NEXT, mp.PAGE_PREV):
+                page = 2 if (x, y) == mp.PAGE_NEXT else 1
+            else:
+                assert (x, y) == (235, 1160)
+                closed = True
+
+        def sleep(seconds):
+            nonlocal recovered
+            if seconds == 1.0:
+                recovered = True
+
+        picker = mp.Picker(shoot, click, lambda *_: None, ocr=lambda img: [] if closed else ocr(img), sleep=sleep)
+
+        def select(cell):
+            nonlocal slot, recovered
+            slot = cell["col"]
+            if slot in selected:
+                recovered = True
+            selected.append(slot)
+            picker._selected_img = shoot()
+            return True, picker._selected_img
+
+        picker.select_checked = select
+        out = tmp_path / f"memory-{enabled}.json"
+        start = time.perf_counter()
+        inv = mp.scan(picker, out)
+        record_property(f"pipeline_{enabled}_seconds", time.perf_counter() - start)
+        assert inv["complete"] and inv["suspects"] == 0 and not inv["gaps"] and closed
+        assert selected == ([0, 1, 1] if enabled else [0, 1])
+        assert json.loads(out.read_text(encoding="utf-8")) == inv
+        return inv["entries"]
+
+    off, on = run(0), run(1)
+    assert on == off
+    assert [(e["slot"], e["card"]["card_id"], e.get("suspect")) for e in on] == [
+        (0, "テスト0", None),
+        (1, "テスト1", None),
     ]
-    res = idol_scan.scan(
-        shoot=lambda: frame,
-        tap=lambda x, y: taps.append((x, y)),
-        swipe=lambda *_: None,
-        ocr=lambda _img: boxes,
-        sleep=lambda _: None,
-        max_screens=1,
-        on_list=lambda _img: True,
-    )
-    assert res["complete"] is True
-    assert len(res["idols"]) == 1 and res["idols"][0]["character"] == "篠澤広"
-    assert taps[-1] == idol_scan.BACK
 
 
 def test_memory_reads_calibrates_and_tracks_page_across_slices(monkeypatch):
@@ -496,6 +619,7 @@ def test_recall_picker_closed_preserves_repaired_entries(monkeypatch, tmp_path):
     out = tmp_path / "recall-inv.json"
     inv = mp.scan(RecallPicker(), out, close=False)
     assert inv["formation_may_have_changed"] is True
+    assert inv["complete"] is False
     assert inv["entries"][0]["card"]["card_id"] == "repaired-c0"
     assert "suspect" not in inv["entries"][0]
     assert inv["entries"][1]["suspect"] == "card_unread"
