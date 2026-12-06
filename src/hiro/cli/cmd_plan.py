@@ -1,5 +1,5 @@
 """`hiro plan …`：开局编成方案（hiro.brain.formation_plan）。用信息库里最新的支援卡 / 回忆库存，按社区规则选，
-方案写到 HIRO_HOME/formation-plan.json；开局任务和写编成任务都读它（HIRO_FORMATION_PLAN）。只算、不碰游戏。"""
+方案写到当前资料库的 formation-plan.json；开局任务和写编成任务都读它（HIRO_FORMATION_PLAN）。只算、不碰游戏。"""
 
 from __future__ import annotations
 
@@ -186,12 +186,15 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
               source: str | None = None, sp_main: int | None = None, sp_sub: int | None = None) -> tuple[dict, object]:  # fmt: skip
     """读信息库里最新的库存 → 出方案 → 存（给了模式按「偶像卡 × 模式」存并设为当前方案，没给只写当前方案）。
     plan formation 和开局前自动出方案（hiro run start）共用。"""
+    path = paths.plan_path(home)
     st = open_store()
     paths.apply_to_process(home)  # 主数据路径
     from hiro.brain import formation_plan as fp
     from hiro.state.catalog import CatalogUnavailable
 
     sup, mem = st.latest_raw("supports"), memory_inventory(st, _plan_style(fp, idol))
+    if path != paths.plan_path(home):
+        raise CliError("profile_changed", "读取库存时切换了资料库", "请在当前资料库重新生成方案")
     if sup is None and mem is None:
         raise CliError(
             "no_inventory",
@@ -221,10 +224,10 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
     if source:
         plan = dict(plan, source=source)
     if fam:
-        path = fp.save_plan(home, plan, fam)
+        path = fp.save_plan(path.parent, plan, fam)
         plan = fp.load(path) or plan
     else:  # 没给模式：照以前只写当前方案
-        path = paths.plan_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
@@ -243,9 +246,9 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
 def _show(a: dict) -> dict:
     from hiro.brain import formation_plan as fp
 
-    home = ensure_home()
+    path = paths.plan_path(ensure_home())
     if a.get("idol") and a.get("mode"):
-        found = fp.find_plan(home, a["idol"], a["mode"])
+        found = fp.find_plan(path.parent, a["idol"], a["mode"])
         if found is None:
             raise CliError(
                 "no_plan",
@@ -254,7 +257,6 @@ def _show(a: dict) -> dict:
             )
         plan, path = found
         return {**summarize(plan), "path": str(path)}
-    path = paths.plan_path(home)
     if not path.exists():
         raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案")
     try:
@@ -304,7 +306,7 @@ def _set_slots(a: dict) -> dict:
     plan, changed = fp.apply_consent(plan, a["mode"], want)
     if changed:
         if (plan.get("idol") or {}).get("idol_card_id"):
-            fp.save_plan(home, plan, a["mode"])  # 按「偶像卡 × 模式」存的那份也跟着改，不然下次找方案又是旧号
+            fp.save_plan(path.parent, plan, a["mode"])  # 按「偶像卡 × 模式」存的那份也跟着改，不然下次找方案又是旧号
             plan = fp.load(path) or plan
         else:  # 旧格式、没有偶像卡编号：只改当前方案
             tmp = path.with_suffix(".tmp")

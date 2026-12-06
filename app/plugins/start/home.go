@@ -308,6 +308,7 @@ func (s *state) openDaily(h plugin.Host) {
 }
 
 func (s *state) openProduce(h plugin.Host) {
+	s.syncProfile()
 	s.recentAt, s.recentFresh = time.Time{}, false // 每次打开都重读：「接着打」的模式要看最新那局（#248 复审，N88）
 	s.recentGen++
 	s.loadRecent(h)
@@ -348,6 +349,7 @@ func dialog(c *ui.Context, open *bool, key, title, note string, body func(), pri
 }
 
 func (s *state) overlay(c *ui.Context, h plugin.Host) {
+	s.syncProfile()
 	if s.dailyOpen {
 		s.dailyDialog(c, h)
 	}
@@ -357,6 +359,7 @@ func (s *state) overlay(c *ui.Context, h plugin.Host) {
 }
 
 func (s *state) dailyDialog(c *ui.Context, h plugin.Host) {
+	s.dailyLoad(h)
 	n := len(s.dailyChosen())
 	live := h.LiveJob() != ""
 	foot := fmt.Sprintf("将按顺序做 %d 项；%s", n, s.dailySpend())

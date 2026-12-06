@@ -15,6 +15,7 @@ import (
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
 
@@ -85,9 +86,11 @@ type App struct {
 	pageSessionKey string // 页面模式里上一次算 PanelSession 时显示的插件页（插件 + 路由）
 
 	jobs        map[string]*plugin.JobView
-	live        string          // 活着的任务编号
-	recent      []plugin.Job    // 最近结束的几个任务（新的在前；首页的「上一局」「最近」用）
-	recentOK    bool            // 读到过一次 run status
+	live        string       // 活着的任务编号
+	recent      []plugin.Job // 最近结束的几个任务（新的在前；首页的「上一局」「最近」用）
+	recentOK    bool         // 读到过一次 run status
+	profileHome string
+	profileRev  uint64
 	homeSeen    map[string]bool // 首页上点过「知道了」的出错任务
 	polling     bool
 	hidden      atomic.Bool // 窗口隐藏（轮询降速）
@@ -441,6 +444,20 @@ func (a *App) Post(text string, card plugin.Card) {
 // Home 是 HIRO_HOME。
 func (a *App) Home() string { return a.d.Home }
 
+func (a *App) ProfileHome() string {
+	if a.profileRev != common.LibraryRevision.Load() {
+		return ""
+	}
+	return a.profileHome
+}
+
+func (a *App) profileRecent() []plugin.Job {
+	if a.profileRev != common.LibraryRevision.Load() {
+		return nil
+	}
+	return a.recent
+}
+
 // Now 是现在。
 func (a *App) Now() time.Time { return a.d.Now() }
 
@@ -528,6 +545,7 @@ func (s *snapHost) Busy() bool             { return s.busy }
 func (s *snapHost) Pending() bool          { return s.pending }
 func (s *snapHost) ChatJob(id string) bool { return s.chat[id] }
 func (s *snapHost) Home() string           { return s.a.d.Home }
+func (s *snapHost) ProfileHome() string    { return s.a.ProfileHome() }
 func (s *snapHost) Now() time.Time         { return s.a.d.Now() }
 
 // safeAsk 调对话助手；它 panic 时转成错误返回（#121 review）：SafeWork 接住 panic 后不会执行更新回调，

@@ -10,11 +10,12 @@ import (
 
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 // 开局页「考试出牌」（11-27 用户）：按场次选快速（UINet，每步不到 1 秒）还是搜索（GNRPA，每步约 5 秒，H.I.F 本战约 15 秒）。
 // 发起时总是带 --exam-search（选了搜索的场次，逗号分隔；都快速写 none），工具层按家族变成 HIRO_EXAM_SEARCH_*。
-// 每种模式上次怎么选的记在 HIRO_HOME/start-prefs.json，下次打开照旧。
+// 每种模式上次怎么选的记在当前资料库的 start-prefs.json，下次打开照旧。
 
 type examRound struct {
 	key, name string
@@ -57,15 +58,19 @@ type searchState struct {
 }
 
 func (ss *searchState) load(h plugin.Host) {
-	if ss.loaded {
+	home := common.ProfileHome(h)
+	path := ""
+	if home != "" {
+		path = filepath.Join(home, "start-prefs.json")
+	}
+	if ss.loaded && ss.path == path {
 		return
 	}
-	ss.loaded = true
+	ss.loaded, ss.path, ss.boost = true, path, nil
 	ss.picks = map[string]map[string]bool{}
-	if h == nil || h.Home() == "" {
+	if path == "" {
 		return
 	}
-	ss.path = filepath.Join(h.Home(), "start-prefs.json")
 	var p startPrefs
 	if b, err := os.ReadFile(ss.path); err == nil && json.Unmarshal(b, &p) == nil {
 		if p.ExamSearch != nil {
@@ -80,7 +85,7 @@ func (ss *searchState) save() {
 		return
 	}
 	b, err := json.MarshalIndent(startPrefs{ExamSearch: ss.picks, Boost: ss.boost}, "", "  ")
-	if err == nil {
+	if err == nil && os.MkdirAll(filepath.Dir(ss.path), 0o755) == nil {
 		_ = os.WriteFile(ss.path, b, 0o644)
 	}
 }

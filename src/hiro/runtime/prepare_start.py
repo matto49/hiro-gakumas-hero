@@ -43,9 +43,10 @@ def plan_path() -> Path:
 def _home_plan(path: Path) -> bool:
     """方案文件在 HIRO_HOME 下（当前方案，或任务固定下来的 plans/<模式>/<偶像卡>.json，jobs._pin_plan）。"""
     from hiro.brain import formation_plan as fp
+    from hiro.cli.paths import profile
     from hiro.cli.home import hiro_home
 
-    return path.resolve() == plan_path().resolve() and fp.home_of(path) == Path(hiro_home()).resolve()
+    return path.resolve() == plan_path().resolve() and fp.home_of(path) == profile(hiro_home()).directory.resolve()
 
 
 def _save_home_or_file(path: Path, plan: dict, mode: str) -> None:

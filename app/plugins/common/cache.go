@@ -13,6 +13,17 @@ import (
 // LibraryRevision changes when the desktop selects a different account-data source.
 var LibraryRevision atomic.Uint64
 
+// ProfileHome leaves the public plugin Host interface and its global Home unchanged.
+func ProfileHome(h plugin.Host) string {
+	if h == nil {
+		return ""
+	}
+	if scoped, ok := h.(interface{ ProfileHome() string }); ok {
+		return scoped.ProfileHome()
+	}
+	return h.Home()
+}
+
 // Entry 是资料库里一条记录的简要（catalog lookup 的 items 值）。
 type Entry struct {
 	Kind   string `json:"kind"`

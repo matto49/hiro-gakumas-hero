@@ -15,7 +15,6 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
-	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 // Settings 和 main 里 Assistant 的 Settings 同形（settings.json）。
@@ -260,7 +259,6 @@ func (s *S) Plugin() *plugin.Plugin {
 		Checks: func(h plugin.Host) []plugin.Check { return s.checks(h) },
 		OnJobEnd: func(h plugin.Host, id string, v *plugin.JobView) {
 			if v != nil && v.Job != nil && v.State == "done" && (v.Job.Kind == "scan-account" || v.Job.Kind == "collect-all") {
-				common.LibraryRevision.Add(1)
 				if !s.devices.busy {
 					s.devices.data, s.devices.err = nil, ""
 				}

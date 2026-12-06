@@ -91,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 
     from hiro.cli.cmd_info import import_inventory
+    from hiro.cli.home import hiro_home
+    from hiro.cli.paths import plan_path, refresh_plan_default
     from hiro.cli.store import open_store
     from hiro.loop.errors import ResumeBlocked
 
@@ -140,7 +142,10 @@ def main(argv: list[str] | None = None) -> int:
         return _exec(inner)
     import time
 
+    home = hiro_home()
+    previous_plan = plan_path(home)
     import_inventory("account", {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **got}, source="account_guard")
+    refresh_plan_default(home, previous_plan)
     if before is None or before == pid:
         logger.info("开局前核对账号：%s%s", pid, "（第一次识别，记下）" if before is None else "")
         return _exec(inner)

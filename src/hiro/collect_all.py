@@ -155,7 +155,15 @@ def _one_step(
             return r.returncode
         if r.returncode == 0 or (kind == "memories" and "slices" in inv):
             try:
+                if kind == "account":
+                    from hiro.cli.home import hiro_home
+                    from hiro.cli.paths import plan_path, refresh_plan_default
+
+                    home = hiro_home()
+                    previous_plan = plan_path(home)
                 res = importer(k.output, inv, source=f"collect:{job_dir.name}:{kind}")
+                if kind == "account":
+                    refresh_plan_default(home, previous_plan)
             except (OSError, ValueError, KeyError) as e:  # 导入失败让任务失败，不能吞掉后报完成（#116 第三轮）
                 print(f"一键全收集：第 {i} 步（{label}）没能入库：{e}", flush=True)
                 return r.returncode or 1

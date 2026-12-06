@@ -113,7 +113,7 @@ func (a *App) homeModel() *HomeModel {
 		m.Daily.Icon = kit.IcSparkles
 	}
 	// 最近（不含在跑的）
-	for _, j := range a.recent {
+	for _, j := range a.profileRecent() {
 		if j.ID == a.live || plugin.LiveStates[j.State] {
 			continue
 		}
@@ -263,9 +263,10 @@ func (a *App) homePending() *HomeAlert {
 // homeFailed 是上一局出错（最近一个结束的任务出错、24 小时内、没点过「知道了」）。
 func (a *App) homeFailed(now time.Time) *HomeAlert {
 	var last *plugin.Job
-	for i := range a.recent {
-		if !plugin.LiveStates[a.recent[i].State] {
-			last = &a.recent[i]
+	recent := a.profileRecent()
+	for i := range recent {
+		if !plugin.LiveStates[recent[i].State] {
+			last = &recent[i]
 			break
 		}
 	}

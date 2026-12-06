@@ -557,6 +557,26 @@ func TestModeWithoutPlanShowsEmpty(t *testing.T) {
 	}
 }
 
+func TestSwitchToEmptyProfileClearsPlanAndWriteControls(t *testing.T) {
+	h := plugintest.New(map[string]string{"plan show": planJSON, "catalog lookup": `{"items":{}}`,
+		"catalog sprite": `{"path":""}`, "info formations": `{"items":[]}`})
+	s := newState()
+	tt := ui.NewTester(panelOf(s, h), 900, 1510)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "写入游戏"); !ok {
+		t.Fatal("fixture did not render the old plan")
+	}
+	h.Resp["plan show"] = hiroapi.Result{Error: &hiroapi.CliError{Code: "no_plan", Message: "尚未生成编成方案"}}
+	prev := common.LibraryRevision.Load()
+	t.Cleanup(func() { common.LibraryRevision.Store(prev) })
+	common.LibraryRevision.Add(1)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "写入游戏"); ok || s.plan != nil || !tt.HasText("还没有编成方案") {
+		t.Fatal(tt.Texts())
+	}
+}
+
 // 「要你看一下」只放要人看的备注；讲选法的备注（「支援卡按…」「回忆按…」）收进「怎么选的」。
 func TestAttentionSplitsNotes(t *testing.T) {
 	js := strings.Replace(planJSON, `"notes":["主属性按初定 Vo"]`, `"notes":["全力型没有专门的社区篇，借用强气表","支援卡按排行榜前 100 的推荐率排"]`, 1)

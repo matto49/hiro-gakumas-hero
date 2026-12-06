@@ -12,9 +12,10 @@ import (
 	"syscall"
 
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
-// 日常页的选项（竞赛对手、商店、体力商店、免费刷新、硬币扭蛋）记在 HIRO_HOME/daily-prefs.json，下次打开、
+// 日常页的选项（竞赛对手、商店、体力商店、免费刷新、硬币扭蛋）记在当前资料库的 daily-prefs.json，下次打开、
 // 首页和输入框上面的「领日常奖励」都按上次选的（11-27 用户：原来每次打开都回到缺省，竞赛打哪个、商店买什么要重新选）。
 // 没有这个文件时是缺省（不买、不抽、打综合力最低的），和原来一样。
 
@@ -43,14 +44,18 @@ func (s *state) dailyNow() dailyPrefs {
 
 // dailyLoad 读一次存着的日常选项（读不到、写错了的项照缺省）。
 func (s *state) dailyLoad(h plugin.Host) {
-	if s.dailyLoaded {
+	s.syncProfile()
+	home := common.ProfileHome(h)
+	path := ""
+	if home != "" {
+		path = filepath.Join(home, "daily-prefs.json")
+	}
+	if s.dailyLoaded && s.dailyPath == path {
 		return
 	}
-	s.dailyLoaded = true
-	if h == nil || h.Home() == "" {
-		return
-	}
-	s.dailyPath = filepath.Join(h.Home(), "daily-prefs.json")
+	s.dailyLoaded, s.dailyPath, s.dailyErr = true, path, ""
+	s.contestPick, s.shopMode, s.shopItems, s.shopRefresh = 0, 0, "", false
+	s.shopAP, s.gachaMode, s.gachaN, s.skip = [4]bool{}, 0, [4]string{}, nil
 	var p dailyPrefs
 	if b, err := os.ReadFile(s.dailyPath); err == nil && json.Unmarshal(b, &p) == nil {
 		clamp := func(v, hi int) int {
@@ -88,6 +93,9 @@ func (s *state) dailySave() {
 		return
 	}
 	b, err := json.MarshalIndent(now, "", "  ")
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(s.dailyPath), 0o755)
+	}
 	if err == nil {
 		err = os.WriteFile(s.dailyPath, b, 0o644)
 	}

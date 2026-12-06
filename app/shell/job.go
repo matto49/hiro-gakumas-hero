@@ -43,8 +43,9 @@ func (a *App) wasLive(id, before string) bool {
 func (a *App) jobLive() bool { return a.live != "" }
 
 type statusData struct {
-	Current *plugin.Job  `json:"current"`
-	Recent  []plugin.Job `json:"recent"`
+	Current     *plugin.Job  `json:"current"`
+	Recent      []plugin.Job `json:"recent"`
+	ProfileHome string       `json:"profile_home"`
 }
 
 type eventsData struct {
@@ -70,6 +71,7 @@ func (a *App) PollJobs() {
 		}
 	}
 	call := a.d.Call
+	requestedProfile := common.LibraryRevision.Load()
 	a.d.Run.Go(func() func() {
 		var st statusData
 		stErr := call(a.ctx, []string{"run", "status"}).Decode(&st)
@@ -99,7 +101,12 @@ func (a *App) PollJobs() {
 		}
 		return func() {
 			a.polling = false
-			if stErr == nil { // 首页的「上一局」「最近」：读失败时留着上次的
+			validStatus := stErr == nil && requestedProfile == common.LibraryRevision.Load()
+			if validStatus {
+				if a.profileHome != "" && a.profileHome != st.ProfileHome && a.profileRev == requestedProfile {
+					common.LibraryRevision.Add(1)
+				}
+				a.profileHome, a.profileRev = st.ProfileHome, common.LibraryRevision.Load()
 				a.recent, a.recentOK = sortedRecent(st.Recent), true
 			}
 			before := map[string]string{}
@@ -108,7 +115,7 @@ func (a *App) PollJobs() {
 			}
 			// run status 读失败时不动在跑的任务和任务表（#262 审查：原来清空 a.live，在跑的首页闪回「空闲」、亮出「开始」）
 			var jobs []plugin.Job
-			if stErr == nil {
+			if validStatus {
 				a.live = ""
 				jobs = append([]plugin.Job{}, st.Recent...)
 				if st.Current != nil {

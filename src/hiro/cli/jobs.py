@@ -899,10 +899,12 @@ class Job:
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        from hiro.devices.selection import library_device_key, load
+
+        selected = load(home)
+        self.device_key = library_device_key(selected) if selected else None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            from hiro.devices.selection import load
-
             self.params = params = {
                 **params,
                 **resume_chain(
@@ -912,7 +914,7 @@ class Job:
                     params,
                     account=self.account,
                     switched_at=switched_at,
-                    require_account=load(home) is not None,
+                    require_account=self.device_key is not None,
                 ),
             }
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
@@ -1002,6 +1004,7 @@ class Job:
             "pid": self.proc.pid if self.proc else None,
             "pausable": self.kind.pausable,
             "account": self.account,
+            **({"device_key": self.device_key} if self.device_key else {}),
         }
 
     def _save(self) -> None:
@@ -1111,7 +1114,7 @@ class Job:
             return
         if Path(cur_env).resolve() != paths.plan_path(home).resolve():
             return
-        plans_dir = home / "plans" / fam
+        plans_dir = paths.profile(home).directory / "plans" / fam
         if not plans_dir.is_dir():
             return
         want = f"{str(idol).replace('i_card-skin-', 'i_card-')}.json"

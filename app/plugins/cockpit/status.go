@@ -44,7 +44,18 @@ var (
 
 // ---- 入口 ----
 
+func (s *state) syncProfile() {
+	rev := common.LibraryRevision.Load()
+	if rev == s.profileRevision {
+		return
+	}
+	s.profileRevision = rev
+	s.recent, s.recentAt, s.recentGet, s.recentErr = nil, time.Time{}, false, ""
+	s.shot, s.shotW, s.shotH, s.shotAt, s.shotOK, s.shotGet, s.shotErr = "", 0, 0, time.Time{}, time.Time{}, false, ""
+}
+
 func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
+	s.syncProfile()
 	if strings.HasPrefix(route, "review:") {
 		s.reviewPanel(c, h, strings.TrimPrefix(route, "review:"))
 		return
@@ -57,6 +68,7 @@ func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
 }
 
 func (s *state) page(c *ui.Context, h plugin.Host, route string) {
+	s.syncProfile()
 	if strings.HasPrefix(route, "review:") {
 		s.reviewPanel(c, h, strings.TrimPrefix(route, "review:"))
 		return
@@ -733,6 +745,7 @@ func (s *state) refreshShotNow(h plugin.Host, force bool) {
 		return
 	}
 	s.shotGet, s.shotAt = true, h.Now()
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var d struct {
 			Path   string `json:"path"`
@@ -741,6 +754,9 @@ func (s *state) refreshShotNow(h plugin.Host, force bool) {
 		}
 		err := h.Call(context.Background(), []string{"game", "screen"}).Decode(&d)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.shotGet = false
 			switch {
 			case err != nil:
@@ -897,10 +913,12 @@ func (s *state) lastCard(c *ui.Context, h plugin.Host, wide bool) {
 
 // refreshRecent 每 10 秒在后台刷一次最近的任务（run status）；刷新失败保留旧的、记下原因（CodeRabbit #79）。
 func (s *state) refreshRecent(h plugin.Host) {
+	s.syncProfile()
 	if s.recentGet || (!s.recentAt.IsZero() && h.Now().Sub(s.recentAt) <= 10*time.Second) {
 		return
 	}
 	s.recentGet, s.recentAt = true, h.Now()
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var st struct {
 			Current *plugin.Job  `json:"current"`
@@ -908,6 +926,9 @@ func (s *state) refreshRecent(h plugin.Host) {
 		}
 		err := h.Call(context.Background(), []string{"run", "status"}).Decode(&st)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.recentGet = false
 			if err != nil {
 				s.recentErr = err.Error()
