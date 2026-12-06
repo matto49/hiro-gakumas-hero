@@ -38,6 +38,11 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 - 读种子或存档里的隐藏信息。
 - 让账号密码明文出现：密码只由使用者在设置页填写；你只能 `hiro secret copy`，它不显示值。
 
+## 桌面设备选择
+
+育成设备在「设置 → 游戏」选择并保存；使用方法及实机证据见 `docs/device-selection.md`。
+`hiro device list` / `hiro device select` / `hiro device prepare` 是桌面内部接口，不开放给对话工具。不要替玩家调用 `device prepare --confirm-restart`；已有游戏时由玩家点击「重建游戏」确认，取消则保留原游戏。`doctor` 仍为只读检测。
+
 ## 查信息（只读，直接执行）
 
 | 命令 | 用途 |

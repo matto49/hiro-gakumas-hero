@@ -20,6 +20,7 @@ from pathlib import Path
 
 from hiro.cli.home import ensure_home
 from hiro.cli.jobs import KINDS, LIVE, RESUME_CHAIN, Job, jobs_dir
+from hiro.devices.base import DeviceError
 
 RECENT = 10
 PRODUCE_KINDS = ("hif", "hajime", "nia", "tower")
@@ -67,6 +68,9 @@ class Manager:
     def __init__(self, home: Path):
         self.home = home
         self.lock = threading.Lock()
+        from hiro.devices.selection import apply_selected
+
+        apply_selected(home)
         self.current: Job | None = None
         self.jobs: dict[str, Job] = {}
         self._mark_lost()
@@ -132,7 +136,7 @@ class Manager:
             self.current = job
             try:
                 job.start()
-            except OSError as e:
+            except (OSError, DeviceError) as e:
                 job.state = "failed"
                 job.reason = f"任务没能启动：{e}"
                 job.emit("failed", job.reason, reason=job.reason)
@@ -267,6 +271,25 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 res = {"ok": True, "data": {"pid": os.getpid()}}
             elif path == "status":
                 res = {"ok": True, "data": mgr.status()}
+            elif path in ("device/list", "device/select", "device/prepare"):
+                from hiro.devices import selection
+
+                try:
+                    with mgr.lock:
+                        if path == "device/list":
+                            data = selection.discover()
+                        elif path == "device/select":
+                            data = selection.select(mgr, body)
+                        else:
+                            if mgr.current is not None and mgr.current.state in (*LIVE, "stopping"):
+                                raise ValueError("有任务正在使用设备，请先结束任务再连接游戏")
+                            confirm = body.get("confirm_restart", False)
+                            if not isinstance(confirm, bool):
+                                raise ValueError("confirm_restart 必须是布尔值")
+                            data = selection.prepare(confirm_restart=confirm)
+                    res = {"ok": True, "data": data}
+                except (ValueError, DeviceError, OSError) as exc:
+                    res = _err("device", str(exc))
             elif path == "start":
                 res = mgr.start(body.get("kind", ""), body.get("params") or {}, body.get("llm_env") or {})
             elif path == "events":
