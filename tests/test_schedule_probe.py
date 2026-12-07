@@ -14,11 +14,12 @@ FIX = Path(__file__).parent / "fixtures" / "exam" / "status" / "dmmw1q-133-faint
 
 
 class Screen:
-    def __init__(self, exam_img, close_by):
+    def __init__(self, exam_img, close_by, swallow=0):
         # 「盖上来的面板」：考试帧中间一大块刷白（打开按白色大面板认，hiro.vision.schedule.panel_open）
         self.exam, self.panel = exam_img, exam_img.copy()
         self.panel[300:1100, 40:680] = 255
         self.state, self.close_by, self.taps, self.t, self.logged = "exam", close_by, [], 0.0, []
+        self.swallow, self.notes = swallow, []  # swallow：前几下打开点击被吞（选拔 2、3 开场动画，#453）
 
     def shoot(self):
         return self.exam if self.state == "exam" else self.panel
@@ -26,7 +27,10 @@ class Screen:
     def click(self, x, y):
         self.taps.append((x, y))
         if self.state == "exam" and (x, y) == sp.BONUS_TAP and self.close_by != "never_opens":
-            self.state = "panel"
+            if self.swallow > 0:
+                self.swallow -= 1
+            else:
+                self.state = "panel"
         elif self.state == "panel" and (
             (self.close_by == "text" and (x, y) == (360, 1180)) or (self.close_by == "retap" and (x, y) == sp.BONUS_TAP)
         ):
@@ -43,7 +47,15 @@ class Screen:
 
     def run(self):
         return sp.probe(self.exam, exam="qualify-1", shoot=self.shoot, click=self.click, ocr_boxes=self.ocr, is_exam=lambda im: im is self.exam,
-                        log=lambda kind, **k: self.logged.append(kind), clock=self.clock, sleep=self.sleep)  # fmt: skip
+                        log=lambda kind, **k: self.logged.append(kind), note=self.notes.append, clock=self.clock,
+                        sleep=self.sleep)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _calib(tmp_path, monkeypatch):
+    """关键点击失败 / 重试时存前后帧（hiro.exec.step）：存到临时目录，不写进仓库的 reports/。"""
+    monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
+    return tmp_path
 
 
 @pytest.fixture
@@ -68,7 +80,14 @@ def test_closes_with_close_text(exam_img):
         sp.CLOSE_X,
         (360, 1180),
     ]  # 先点底部 ✕ 两次（这个假面板不认），再点「閉じる」
-    assert s.logged == ["exam_schedule_probe_open", "exam_schedule_probe_closed"]
+    # 每次关键点击都写一条 step_press：打开 1 次，关闭 ✕（点了两下，一条）、「閉じる」各一条
+    assert s.logged == [
+        "step_press",
+        "exam_schedule_probe_open",
+        "step_press",
+        "step_press",
+        "exam_schedule_probe_closed",
+    ]
     assert out["total_ms"] >= out["open_ms"]
 
 
@@ -80,10 +99,24 @@ def test_retap_when_no_close_text(exam_img):
     )
 
 
-def test_not_opened_taps_once(exam_img):
+def test_not_opened_retaps_then_gives_up(exam_img, _calib):
+    """#453：原来只点一次、5 秒没出来就放弃。现在等稳再补点，最多 OPEN_RETRIES 次；都没开照常继续，不点关闭。"""
     s = Screen(exam_img, "never_opens")
     out = s.run()
-    assert not out["opened"] and out["closed"] and s.taps == [sp.BONUS_TAP]
+    assert not out["opened"] and out["closed"] and out["close_by"] == "not_opened"
+    assert s.taps == [sp.BONUS_TAP] * (sp.OPEN_RETRIES + 1) and out["open_taps"] == sp.OPEN_RETRIES + 1
+    assert any(f"点 {sp.OPEN_RETRIES + 1} 次" in n for n in s.notes)
+    assert len(list(_calib.rglob("*.jpg"))) == 2 * (sp.OPEN_RETRIES + 1)  # 每次点击前后各一帧，出错现场
+
+
+def test_swallowed_first_tap_opens_on_retry(exam_img, _calib):
+    """#453 群友 Win11 + MuMu H.I.F 选拔 2、3：第一下被吞，补点一次打开，照常读完、关掉。"""
+    s = Screen(exam_img, "retap", swallow=1)
+    out = s.run()
+    assert out["opened"] and out["open_taps"] == 2 and out["closed"] and out["close_by"] == "retap"
+    assert s.taps == [sp.BONUS_TAP, sp.BONUS_TAP, sp.CLOSE_X, sp.CLOSE_X, sp.BONUS_TAP]
+    assert any("点 2 次" in n for n in s.notes)
+    assert list(_calib.rglob("*.jpg"))  # 用了重试：前后帧存下来（截图设置为不保存时也存）
 
 
 def test_stuck_panel_stops(exam_img):
@@ -342,7 +375,8 @@ def test_nia_dancing_idol_is_not_opened():
                    ocr_boxes=lambda img: [], is_exam=lambda im: True, clock=lambda: t[0],
                    sleep=lambda s: t.__setitem__(0, t[0] + s))  # fmt: skip
     assert sp.screen_diff(before, dancing) >= sp.CHANGED_MIN
-    assert out["opened"] is False and out["close_by"] == "not_opened" and taps == [sp.BONUS_TAP]
+    # 没出来就不点关闭（补点打开那一块，#453），不去点出牌区下面 ✕ 的位置
+    assert out["opened"] is False and out["close_by"] == "not_opened" and taps == [sp.BONUS_TAP] * (sp.OPEN_RETRIES + 1)
 
 
 # ---------------------------------------------------------------- 倍率合理性 / 当前回合那一行（协调 11-19 N.I.A MASTER 最終）
