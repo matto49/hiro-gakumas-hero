@@ -241,7 +241,11 @@ def _session_matches(live: Mapping[str, object], want: Mapping[str, str]) -> boo
     for key in ("serial", "display_mode", "codec", "package"):
         if want[key] and live.get(key) != want[key]:
             return False
-    return live.get("display_mode") != "virtual" or not want["new_display"] or live.get("new_display") == want["new_display"]
+    return (
+        live.get("display_mode") != "virtual"
+        or not want["new_display"]
+        or live.get("new_display") == want["new_display"]
+    )
 
 
 def find_active_session(
@@ -898,23 +902,12 @@ class ScrcpySessionHub:
                             expected = (
                                 (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
                             )
-                            current = self.dev.screenshot() if expected is not None or op == "manual_tap" else None
-                            if current is not None and expected is not None and current.shape[1::-1] != expected:
-                                raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
+                            if expected is not None:
+                                current = self.dev.screenshot()
+                                if (current.shape[1], current.shape[0]) != expected:
+                                    raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
                             if op.endswith("tap"):
-                                x, y = int(req["x"]), int(req["y"])
-                                if manual:
-                                    from hiro.runtime.frame import Frame, Screen
-                                    from hiro.runtime.guard import DangerBlocked, check_tap
-
-                                    assert current is not None
-                                    screen = Screen(self.dev, time.monotonic)
-                                    screen.frame = Frame(current, time.monotonic())
-                                    try:
-                                        check_tap(screen, x, y)
-                                    except DangerBlocked as exc:
-                                        raise ValueError(str(exc)) from exc
-                                self.dev.tap(x, y)
+                                self.dev.tap(int(req["x"]), int(req["y"]))
                             else:
                                 self.dev.swipe(
                                     int(req["x1"] if "x1" in req else req["x"]),

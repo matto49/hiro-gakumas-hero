@@ -1008,7 +1008,9 @@ def _service_stop(a: dict) -> dict:
 
 
 @command(
-    "run status", Risk.READ, "查看当前任务和最近 10 个任务。paused / takeover 表示已请求；pause_ready 为 true 时才已停稳。"
+    "run status",
+    Risk.READ,
+    "查看当前任务和最近 10 个任务。paused / takeover 表示已请求；pause_ready 为 true 时才已停稳。",
 )
 def _status(a: dict) -> dict:
     return client.data("status")

@@ -123,20 +123,18 @@ def test_write_formation_does_not_mark_if_plan_changed_mid_run(setup, monkeypatc
     assert "写编成期间方案已更新" in capsys.readouterr().out
 
 
-
 @pytest.mark.parametrize("takeover", [False, True])
 def test_startup_writer_waits_before_its_next_device_input(setup, monkeypatch, takeover):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
+    import hiro.produce.formation_menu as fm
+    import hiro.tool_device as td
     from hiro.cli.jobs import KINDS, Job
     from hiro.cli.service import Manager
     from hiro.loop import pause_flag
     from hiro.runtime import guard
     from hiro.runtime.frame import Frame
-
-    import hiro.produce.formation_menu as fm
-    import hiro.tool_device as td
 
     import numpy as np
 

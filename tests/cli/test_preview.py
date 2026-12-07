@@ -201,8 +201,15 @@ def test_job_start_matches_session_before_changing_it(tmp_path, monkeypatch, exi
         existing_path.touch()
         env[scrcpy_session.SESSION_ENV] = str(existing_path)
     monkeypatch.setattr(job, "child_env", lambda: env)
-    acquired = {"serial": "TARGET", "display_mode": "virtual", "new_display": "720x1280/320",
-                "codec": "h265", "package": PACKAGE, "alive": True, "persistent": True}
+    acquired = {
+        "serial": "TARGET",
+        "display_mode": "virtual",
+        "new_display": "720x1280/320",
+        "codec": "h265",
+        "package": PACKAGE,
+        "alive": True,
+        "persistent": True,
+    }
     info = {"pid": 42, **acquired}
     if existing in ("mismatched", "selftest"):
         info.update(serial="OTHER", display_mode="main", persistent=False)
@@ -225,7 +232,9 @@ def test_job_start_matches_session_before_changing_it(tmp_path, monkeypatch, exi
     monkeypatch.setattr(scrcpy_session, "_pid_alive", lambda _pid: existing != "unreachable")
     monkeypatch.setattr(scrcpy_session, "_spawn_hub", spawn)
     monkeypatch.setattr(
-        scrcpy_session, "ping_session", lambda path, **kw: info if path == existing_path and existing != "unreachable" else None
+        scrcpy_session,
+        "ping_session",
+        lambda path, **kw: info if path == existing_path and existing != "unreachable" else None,
     )
     monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req: calls.append((info, req)) or {"ok": True})
     monkeypatch.setattr(jobs.subprocess, "Popen", popen)

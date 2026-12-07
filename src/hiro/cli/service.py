@@ -224,7 +224,10 @@ class Manager:
         if job is None:
             return _err("no_job", "现在没有任务", "hiro run start 开一个")
         events = job.events(since)
-        return {"ok": True, "data": {"job": job.id, "state": job.state, "pause_ready": job.pause_ready(), "events": events}}
+        return {
+            "ok": True,
+            "data": {"job": job.id, "state": job.state, "pause_ready": job.pause_ready(), "events": events},
+        }
 
     def control(self, action: str, jid: str | None) -> dict:
         job = self._job(jid)

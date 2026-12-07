@@ -118,6 +118,7 @@ class _Flow:
             manual = pause_flag.FLAG.with_suffix(".flag.manual")
             manual.unlink(missing_ok=True)
             ready.touch()
+            logger.info("已暂停：自动操作已停到检查点")
         try:
             if pause_flag.ENABLED:
                 while not self._go.wait(pause_flag.POLL):
