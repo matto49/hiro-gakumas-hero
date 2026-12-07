@@ -105,9 +105,11 @@ def probe(
 
     t0 = clock()
     # 按白色大面板认打开，不按整屏差（协调 11-18 N.I.A MASTER：试镜里偶像在跳舞，整屏差过阈值判成「打开了」，面板其实没出来，
-    # 读数全 None，还在出牌区下面点了 ✕ 的位置）。没开就等稳补点（#453：选拔 2、3 开场第一下被吞）
+    # 读数全 None，还在出牌区下面点了 ✕ 的位置）。没开就等稳补点（#453：选拔 2、3 开场第一下被吞）。
+    # 补点的前提是还在考试页（is_exam），不拿点击位置那块和第一帧比：开场效果正好在左上闪时，第一帧是闪的那一下，
+    # 之后那块和它差得多，会误判成「画面去了别处」不补点（审查 I1）
     r = step.press("schedule_probe_open", BONUS_TAP, expect=panel_open, kind="open", retries=OPEN_RETRIES, timeout=OPEN_WAIT,
-                   shoot=shoot, click=click, clock=clock, sleep=sleep, log=log)  # fmt: skip
+                   still_there=is_exam, shoot=shoot, click=click, clock=clock, sleep=sleep, log=log)  # fmt: skip
     opened, img = r.ok, (r.img if r.img is not None else shoot())
     t_open = clock()
     img = _settle(

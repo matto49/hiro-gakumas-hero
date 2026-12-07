@@ -460,3 +460,24 @@ def test_closed_but_exam_not_recognized_does_not_reopen():
     assert out["closed"] and out["close_by"] == "panel_gone" and s2.state == "exam"
     assert s2.taps.count(sp.BONUS_TAP) == 1
     assert s2.taps.count(sp.CLOSE_X) == 1  # 第一下已经关上：第二下 ✕ 不再盲点在考试页上（#211 review）
+
+
+@pytest.mark.synthetic
+def test_open_retaps_when_bonus_area_was_animating_at_first_tap(_calib):
+    """审查 I1（#453）：第一下点之前左上那块正好在闪（开场效果），等稳拿到的是闪的那一帧；之后画面回到正常考试页，
+    点击位置那块和第一帧差得多。还在考试页、面板没开就该补点，不能判成「目标不在了」放弃。"""
+    exam_img = np.full((1280, 720, 3), 70, np.uint8)
+    flash = exam_img.copy()
+    flash[40:140, 9:222] = 250  # BonusButtonArea 闪白
+    s = Screen(exam_img, "retap", swallow=1)
+    n = [0]
+
+    def shoot():
+        n[0] += 1
+        if s.state == "panel":
+            return s.panel
+        return flash if n[0] <= 2 else s.exam  # 第一下点之前的两帧在闪（两帧一样：等稳认成稳了）
+
+    out = sp.probe(s.exam, exam="qualify-2", shoot=shoot, click=s.click, ocr_boxes=s.ocr,
+                   is_exam=lambda im: im is s.exam or im is flash, clock=s.clock, sleep=s.sleep)  # fmt: skip
+    assert out["opened"] and out["open_taps"] == 2 and out["open_reason"] == "confirmed"
