@@ -327,8 +327,7 @@ class ScrcpyDevice:
     def close_app(self) -> None:
         """关闭目标应用（am force-stop），通常在关闭虚拟屏前调用。"""
         if self.serial and self.package:
-            with contextlib.suppress(DeviceUnavailable, DeviceGone):
-                self._adb("shell", "am", "force-stop", self.package, timeout=10.0)
+            self._adb("shell", "am", "force-stop", self.package, timeout=10.0)
 
     def connect(self) -> None:
         if self._client is not None or self._video_sock is not None:

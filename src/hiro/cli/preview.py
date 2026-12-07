@@ -4,25 +4,37 @@ from __future__ import annotations
 
 import math
 import time
-from contextlib import closing
+from pathlib import Path
 
 from hiro.cli.jobs import LIVE
 from hiro.devices.base import DeviceError, DeviceUnavailable
-from hiro.devices.scrcpy_session import ScrcpySessionClient, _rpc_once, find_active_session, is_scrcpy_device
+from hiro.devices.scrcpy_session import (
+    ScrcpySessionClient,
+    _rpc_once,
+    find_active_session,
+    is_scrcpy_device,
+    ping_session,
+    set_session_manual,
+)
 
 
-def session_info() -> tuple:
+def session_info(session_file: Path | None = None, *, include_dead: bool = False) -> tuple[Path, dict]:
+    if session_file is not None:
+        info = ping_session(session_file)
+        if info is None or (not include_dead and info.get("alive") is False):
+            raise DeviceUnavailable("任务的 scrcpy 视频会话不可用")
+        return session_file, info
     if not is_scrcpy_device():
         raise DeviceUnavailable("实时预览需要 scrcpy 设备后端")
-    found = find_active_session()
+    found = find_active_session(include_dead=include_dead)
     if found is None:
         raise DeviceUnavailable("scrcpy 游戏会话尚未启动")
     return found
 
 
-def set_takeover(enabled: bool) -> None:
-    _, info = session_info()
-    _rpc_once(info, {"op": "control_mode", "manual": enabled})
+def set_takeover(enabled: bool, session_file: Path | None = None) -> None:
+    _, info = session_info(session_file, include_dead=not enabled)
+    set_session_manual(info, enabled)
 
 
 def manual_input(manager, body: dict) -> dict:
@@ -31,7 +43,7 @@ def manual_input(manager, body: dict) -> dict:
     if active_job is not None:
         if active_job.id != body.get("job") or active_job.state != "takeover":
             raise ValueError("请先接管当前任务，再操作预览")
-        if not active_job.flag.with_suffix(".flag.ready").exists():
+        if not active_job.pause_ready():
             raise ValueError("正在等待自动操作停到检查点，请稍候再操作")
     elif not manager.preview_manual:
         raise ValueError("请先接管当前任务，再操作预览")
@@ -42,11 +54,11 @@ def manual_input(manager, body: dict) -> dict:
     values = {k: float(body[k]) for k in fields}
     if not all(math.isfinite(v) and 0 <= v < 1 for v in values.values()):
         raise ValueError("操作位置超出预览画面")
-    path, info = session_info()
-    with closing(ScrcpySessionClient(path, info)) as client:
-        h, w, _ = client.shot()
-    if (body.get("width"), body.get("height")) != (w, h):
-        raise ValueError("游戏横竖屏已切换，请在新画面中重新操作")
+    w, h = body.get("width"), body.get("height")
+    if type(w) is not int or type(h) is not int or w <= 0 or h <= 0:
+        raise ValueError("缺少有效的预览画面尺寸")
+    # Hub 在输入锁内用当前帧核对尺寸，不把整帧额外传回服务。
+    _, info = session_info(manager.preview_session_file)
     req = {
         "op": "manual_" + kind,
         "width": w,
@@ -58,7 +70,7 @@ def manual_input(manager, body: dict) -> dict:
         if not math.isfinite(duration) or not 0.02 <= duration <= 5:
             raise ValueError("拖动时长须为 0.02 到 5 秒")
         req["duration"] = duration
-    _rpc_once(info, {"op": "control_mode", "manual": True})
+    set_session_manual(info, True)
     if active_job is not None:
         active_job.flag.with_suffix(".flag.manual").touch()
     response = _rpc_once(info, req, timeout=10)
@@ -74,17 +86,17 @@ def control(manager, body: dict) -> dict:
     enabled = body["manual"]
     if not isinstance(enabled, bool):
         raise ValueError("manual 必须是布尔值")
-    set_takeover(enabled)
+    set_takeover(enabled, manager.preview_session_file)
     manager.preview_manual = enabled
     return {"manual": enabled}
 
 
-def stream(handler) -> None:
+def stream(handler, session_file: Path | None = None) -> None:
     import cv2
     import numpy as np
 
     try:
-        path, info = session_info()
+        path, info = session_info(session_file)
         client = ScrcpySessionClient(path, info)
     except DeviceError as exc:
         handler._send(503, {"ok": False, "error": {"code": "unavailable", "message": str(exc)}})

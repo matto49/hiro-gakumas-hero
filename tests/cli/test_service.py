@@ -24,12 +24,12 @@ def start(run_cli, *argv):
     return run_cli("confirm", env["data"]["pending"]["id"])
 
 
-def wait_state(run_cli, want, timeout=15):
+def wait_state(run_cli, want, timeout=15, *, pause_ready=None):
     t0 = time.time()
     while time.time() - t0 < timeout:
         _, env = run_cli("run", "status")
         cur = env["data"]["current"] or (env["data"]["recent"] or [None])[0]
-        if cur and cur["state"] in want:
+        if cur and cur["state"] in want and (pause_ready is None or cur["pause_ready"] is pause_ready):
             return cur
         time.sleep(0.2)
     raise AssertionError(f"等不到 {want}：{env}")
@@ -70,11 +70,11 @@ def test_pause_takeover_resume_use_the_flag(run_cli, service):
     _, env = start(run_cli, "selftest", "--seconds", "5")
     flag = Path(env["data"]["job"]["pause_flag"])
     run_cli("run", "pause")
-    assert flag.exists() and wait_state(run_cli, {"paused"})
+    assert flag.exists() and wait_state(run_cli, {"paused"}, pause_ready=True)
     run_cli("run", "takeover")
-    assert flag.exists() and wait_state(run_cli, {"takeover"})
+    assert flag.exists() and wait_state(run_cli, {"takeover"}, pause_ready=True)
     run_cli("run", "resume")
-    assert not flag.exists() and wait_state(run_cli, {"running"})
+    assert not flag.exists() and wait_state(run_cli, {"running"}, pause_ready=False)
     run_cli("run", "stop")
     assert wait_state(run_cli, {"stopped"})
 

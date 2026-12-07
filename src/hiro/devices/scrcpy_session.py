@@ -185,6 +185,24 @@ def _rpc_once(info: dict, req: dict, *, timeout: float = 5.0) -> dict:
             sock.close()
 
 
+def set_session_manual(info: dict, manual: bool) -> None:
+    try:
+        response = _rpc_once(info, {"op": "control_mode", "manual": manual})
+    except (OSError, EOFError) as exc:
+        raise DeviceUnavailable(f"scrcpy 接管状态无法更改：{exc}") from exc
+    if not response.get("ok"):
+        raise DeviceUnavailable(response.get("error") or "scrcpy 接管状态无法更改")
+
+
+def _pin_session(info: dict, owner_pid: int | None, persistent: bool) -> None:
+    try:
+        response = _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
+    except (OSError, EOFError) as exc:
+        raise DeviceUnavailable(f"无法保留 scrcpy 会话：{exc}") from exc
+    if not response.get("ok"):
+        raise DeviceUnavailable(response.get("error") or "无法保留 scrcpy 会话")
+
+
 def ping_session(path: Path, *, timeout: float = 1.5) -> dict | None:
     info = _read_session_info(path)
     if info is None:
@@ -207,30 +225,23 @@ def _want_filters(
     codec: str = "",
     package: str = "",
 ) -> dict[str, str]:
+    from .scrcpy import _normalize_codec
+
+    raw_codec = (codec or env.get("HIRO_SCRCPY_CODEC") or "").strip()
     return {
         "serial": (serial or env.get("HIRO_ADB") or "").strip(),
         "display_mode": (display_mode or env.get("HIRO_SCRCPY_DISPLAY") or "").strip().lower(),
         "new_display": (new_display or env.get("HIRO_SCRCPY_NEW_DISPLAY") or "").strip(),
-        "codec": (codec or env.get("HIRO_SCRCPY_CODEC") or "").strip().lower(),
+        "codec": _normalize_codec(raw_codec) if raw_codec else "",
         "package": package,
     }
 
 
 def _session_matches(live: Mapping[str, object], want: Mapping[str, str]) -> bool:
-    if want["serial"] and live.get("serial") and live["serial"] != want["serial"]:
-        return False
-    if want["display_mode"] and live.get("display_mode") and live["display_mode"] != want["display_mode"]:
-        return False
-    if (
-        (want["display_mode"] == "virtual" or (not want["display_mode"] and live.get("display_mode") == "virtual"))
-        and want["new_display"]
-        and live.get("new_display")
-        and live["new_display"] != want["new_display"]
-    ):
-        return False
-    if want["codec"] and live.get("codec") and live["codec"] != want["codec"]:
-        return False
-    return not (want["package"] and live.get("package") and live["package"] != want["package"])
+    for key in ("serial", "display_mode", "codec", "package"):
+        if want[key] and live.get(key) != want[key]:
+            return False
+    return live.get("display_mode") != "virtual" or not want["new_display"] or live.get("new_display") == want["new_display"]
 
 
 def find_active_session(
@@ -530,16 +541,19 @@ def acquire_session(
     owner_pid: int | None = None,
     persistent: bool = False,
 ) -> tuple[Path, dict, bool]:
+    from .scrcpy import DEFAULT_CODEC, DEFAULT_NEW_DISPLAY, PACKAGE, _normalize_codec
+
     src = os.environ if env is None else env
-    eff_display = display or (src.get("HIRO_SCRCPY_DISPLAY") or "virtual")
-    eff_new_display = new_display or (src.get("HIRO_SCRCPY_NEW_DISPLAY") or "720x1280/320")
-    eff_codec = codec or (src.get("HIRO_SCRCPY_CODEC") or "h265")
+    eff_display = (display or src.get("HIRO_SCRCPY_DISPLAY") or "virtual").strip().lower()
+    eff_new_display = (new_display or src.get("HIRO_SCRCPY_NEW_DISPLAY") or DEFAULT_NEW_DISPLAY).strip()
+    eff_codec = _normalize_codec(codec or src.get("HIRO_SCRCPY_CODEC") or DEFAULT_CODEC)
+    package = package or PACKAGE
     target = session_file or default_session_file(
         serial=serial,
         display_mode=eff_display,
         new_display=eff_new_display,
         codec=eff_codec,
-        package=package or "com.bandainamcoent.idolmaster_gakuen",
+        package=package,
         env=src,
     )
     with _session_lock(target):
@@ -553,7 +567,7 @@ def acquire_session(
         ):
             path, info = found
             if pin and not info.get("persistent"):
-                _rpc_once(info, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
+                _pin_session(info, owner_pid, persistent)
             return path, info, False
         if target.is_file() and (raw := _read_session_info(target)) is not None and _pid_alive(raw.get("pid")):
             # 进程还活着但刚才 ping 超时：再确认一次，且仍须校对配置与设备匹配，不跨设备/跨分辨率误复用
@@ -573,7 +587,7 @@ def acquire_session(
                         "与当前请求配置不匹配，请取消 HIRO_SCRCPY_SESSION 或先执行 --session stop"
                     )
                 if pin and not live.get("persistent"):
-                    _rpc_once(live, {"op": "pin", "owner_pid": owner_pid, "persistent": persistent})
+                    _pin_session(live, owner_pid, persistent)
                 return target, live, False
             raise DeviceUnavailable(f"已有 scrcpy 会话进程（pid={raw['pid']}）未响应，请先结束或执行 --session stop")
         info = _spawn_hub(
@@ -635,6 +649,8 @@ def close_session(
     try:
         resp = _rpc_once(info, {"op": "shutdown", "close_app": close_app}, timeout=timeout)
         ok = bool(resp.get("ok"))
+        if not ok:
+            logger.warning("关闭 scrcpy 会话失败：%s", resp.get("error") or "未收到关闭确认")
     except (OSError, EOFError, ValueError, DeviceError) as exc:
         logger.warning("关闭 scrcpy 会话失败：%s", exc)
         ok = False
@@ -690,11 +706,13 @@ def scrcpy_session(
         else:
             target_env.pop(SESSION_OWNER_ENV, None)
         keep = aborted or (preserve_if is not None and preserve_if())
-        if created and not info.get("persistent"):
+        if not info.get("persistent"):
             if keep:
-                with contextlib.suppress(OSError, EOFError, ValueError, DeviceError):
-                    _rpc_once(info, {"op": "pin", "owner_pid": 0, "persistent": True})
-            else:
+                try:
+                    _pin_session(info, None, True)
+                except DeviceError as exc:
+                    logger.warning("无法保留 scrcpy 游戏现场：%s", exc)
+            elif created:
                 close_session(path, env=target_env, close_app=None)
 
 
@@ -724,6 +742,7 @@ class ScrcpySessionHub:
         self._stop = threading.Event()
         self._done = threading.Event()
         self._shutdown_replies: list[socket.socket] = []
+        self._shutdown_response: dict = {"ok": False, "error": "scrcpy 会话清理未完成"}
         self._stream_lock = threading.Lock()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -879,12 +898,23 @@ class ScrcpySessionHub:
                             expected = (
                                 (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
                             )
-                            if expected is not None:
-                                current = self.dev.screenshot()
-                                if (current.shape[1], current.shape[0]) != expected:
-                                    raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
+                            current = self.dev.screenshot() if expected is not None or op == "manual_tap" else None
+                            if current is not None and expected is not None and current.shape[1::-1] != expected:
+                                raise ValueError("设备横竖屏刚刚切换，请重新截图定位后再操作")
                             if op.endswith("tap"):
-                                self.dev.tap(int(req["x"]), int(req["y"]))
+                                x, y = int(req["x"]), int(req["y"])
+                                if manual:
+                                    from hiro.runtime.frame import Frame, Screen
+                                    from hiro.runtime.guard import DangerBlocked, check_tap
+
+                                    assert current is not None
+                                    screen = Screen(self.dev, time.monotonic)
+                                    screen.frame = Frame(current, time.monotonic())
+                                    try:
+                                        check_tap(screen, x, y)
+                                    except DangerBlocked as exc:
+                                        raise ValueError(str(exc)) from exc
+                                self.dev.tap(x, y)
                             else:
                                 self.dev.swipe(
                                     int(req["x1"] if "x1" in req else req["x"]),
@@ -946,7 +976,7 @@ class ScrcpySessionHub:
             if self._done.is_set():
                 if reply_to is not None:
                     with contextlib.suppress(OSError):
-                        _send_msg(reply_to, {"ok": True})
+                        _send_msg(reply_to, self._shutdown_response)
                 return
             stopping = self._stop.is_set()
             if not stopping:
@@ -961,13 +991,23 @@ class ScrcpySessionHub:
         with self._input:
             self._input.notify_all()
         try:
+            errors = []
             with self._stream_lock:
                 # 等重连交还通道，再按顺序关闭应用、虚拟屏和转发。
                 if close_app:
-                    with contextlib.suppress(Exception):
+                    try:
                         self.dev.close_app()
-                with contextlib.suppress(Exception):
+                    except (DeviceError, OSError) as exc:
+                        errors.append(f"未能关闭游戏：{exc}")
+                try:
                     self.dev.close()
+                except (DeviceError, OSError) as exc:
+                    errors.append(f"未能释放串流：{exc}")
+            if errors:
+                logger.warning("%s", "；".join(errors))
+                self._shutdown_response = {"ok": False, "error": "；".join(errors)}
+            else:
+                self._shutdown_response = {"ok": True}
             with contextlib.suppress(OSError):
                 self._srv.close()
             with contextlib.suppress(OSError):
@@ -979,6 +1019,6 @@ class ScrcpySessionHub:
                     replies, self._shutdown_replies = self._shutdown_replies, []
                     for conn in replies:
                         with contextlib.suppress(OSError):
-                            _send_msg(conn, {"ok": True})
+                            _send_msg(conn, self._shutdown_response)
                 finally:
                     self._done.set()

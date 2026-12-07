@@ -1,6 +1,7 @@
 from types import SimpleNamespace as NS
 
 from hiro.cli import preview
+from hiro.devices import scrcpy_session
 from hiro.runtime import loop
 
 import pytest
@@ -10,20 +11,20 @@ def test_manual_input_requires_takeover_and_checkpoint(tmp_path, monkeypatch):
     from hiro.devices.base import DeviceGone
 
     flag = tmp_path / "pause.flag"
-    mgr = NS(current=NS(id="j1", state="running", flag=flag))
+    ready = flag.with_suffix(".flag.ready")
+    job = NS(id="j1", state="running", flag=flag, pause_ready=ready.exists)
+    mgr = NS(current=job, preview_session_file=None)
     body = {"job": "j1", "kind": "tap", "x": 0.5, "y": 0.25, "width": 720, "height": 1280}
     with pytest.raises(ValueError, match="接管"):
         preview.manual_input(mgr, body)
     mgr.current.state = "takeover"
     with pytest.raises(ValueError, match="检查点"):
         preview.manual_input(mgr, body)
-    flag.with_suffix(".flag.ready").touch()
+    ready.touch()
     sent = []
-    monkeypatch.setattr(preview, "session_info", lambda: (tmp_path / "session.json", {}))
-    monkeypatch.setattr(
-        preview, "ScrcpySessionClient", lambda *a: NS(shot=lambda: (1280, 720, b""), close=lambda: None)
-    )
+    monkeypatch.setattr(preview, "session_info", lambda _path: (tmp_path / "session.json", {}))
     monkeypatch.setattr(preview, "_rpc_once", lambda info, req, **kw: sent.append(req) or {"ok": True})
+    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req, **kw: sent.append(req) or {"ok": True})
     assert preview.manual_input(mgr, body) == {"sent": True}
     assert sent == [
         {"op": "control_mode", "manual": True},
@@ -32,8 +33,8 @@ def test_manual_input_requires_takeover_and_checkpoint(tmp_path, monkeypatch):
     manual = flag.with_suffix(".flag.manual")
     assert manual.exists()
     manual.unlink()
-    with pytest.raises(ValueError, match="横竖屏"):
-        preview.manual_input(mgr, {**body, "width": 1280, "height": 720})
+    with pytest.raises(ValueError, match="画面尺寸"):
+        preview.manual_input(mgr, {**body, "width": 0})
     with pytest.raises(ValueError, match="超出"):
         preview.manual_input(mgr, {**body, "x": float("nan")})
     swipe = {**body, "kind": "swipe", "x2": 0.6, "y2": 0.6}
@@ -120,7 +121,7 @@ def test_opening_checkpoint_pauses_without_run_watcher(tmp_path, monkeypatch):
 def test_unavailable_stream_reports_chinese_error_as_json(monkeypatch):
     from hiro.devices.base import DeviceUnavailable
 
-    def unavailable():
+    def unavailable(_path):
         raise DeviceUnavailable("scrcpy 游戏会话尚未启动")
 
     sent = []
@@ -139,17 +140,17 @@ def test_resume_clears_the_pause_flag_when_preview_is_unavailable(tmp_path, monk
     job = manager.current = Job(tmp_path, KINDS["selftest"], {})
     job.pause("用户接手", "takeover")
     assert job.flag.exists()
-    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    job.scrcpy_session_file = tmp_path / "session.json"
     if failure is None:
-        monkeypatch.setattr(preview, "find_active_session", lambda: None)
+        monkeypatch.setattr(preview, "ping_session", lambda _path: None)
     else:
-        monkeypatch.setattr(preview, "find_active_session", lambda: (tmp_path / "session.json", {}))
+        monkeypatch.setattr(preview, "ping_session", lambda _path: {})
 
         def disconnected(_info, req):
             assert req == {"op": "control_mode", "manual": False} and job.flag.exists()
             raise failure
 
-        monkeypatch.setattr(preview, "_rpc_once", disconnected)
+        monkeypatch.setattr(scrcpy_session, "_rpc_once", disconnected)
 
     reply = manager.control("resume", None)
 
@@ -160,16 +161,14 @@ def test_resume_clears_the_pause_flag_when_preview_is_unavailable(tmp_path, monk
 
 def test_failed_task_keeps_manual_game_control_without_rewriting_result(tmp_path, monkeypatch):
     job = NS(id="failed-job", state="failed")
-    mgr = NS(current=job, preview_manual=False)
+    mgr = NS(current=job, preview_manual=False, preview_session_file=None)
     mode = []
-    monkeypatch.setattr(preview, "set_takeover", mode.append)
+    monkeypatch.setattr(preview, "set_takeover", lambda enabled, _path: mode.append(enabled))
     assert preview.control(mgr, {"manual": True}) == {"manual": True}
-    monkeypatch.setattr(preview, "session_info", lambda: (tmp_path / "s.json", {}))
-    monkeypatch.setattr(
-        preview, "ScrcpySessionClient", lambda *a: NS(shot=lambda: (1280, 720, b""), close=lambda: None)
-    )
+    monkeypatch.setattr(preview, "session_info", lambda _path: (tmp_path / "s.json", {}))
     sent = []
     monkeypatch.setattr(preview, "_rpc_once", lambda info, req, **kw: sent.append(req) or {"ok": True})
+    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req, **kw: sent.append(req) or {"ok": True})
     body = {"job": "failed-job", "kind": "tap", "x": 0.5, "y": 0.25, "width": 720, "height": 1280}
     assert preview.manual_input(mgr, body) == {"sent": True}
     assert sent[-1] == {"op": "manual_tap", "width": 720, "height": 1280, "x": 360, "y": 320}
@@ -188,65 +187,75 @@ def test_idle_preview_control_cannot_bypass_a_live_task():
         preview.manual_input(mgr, {"job": "old-job"})
 
 
-@pytest.mark.parametrize(
-    "kind,existing",
-    [
-        ("tower", None),
-        ("tower", "ephemeral"),
-        ("tower", "persistent"),
-        ("tower", "unreachable"),
-        ("selftest", "ephemeral"),
-    ],
-)
-def test_job_start_releases_manual_mode_and_keeps_session(tmp_path, monkeypatch, kind, existing):
+@pytest.mark.parametrize("existing", [None, "ephemeral", "persistent", "mismatched", "unreachable", "selftest"])
+def test_job_start_matches_session_before_changing_it(tmp_path, monkeypatch, existing):
     from hiro.cli import jobs, keep_awake
-    from hiro.devices import scrcpy_session
+    from hiro.devices.base import DeviceUnavailable
+    from hiro.devices.scrcpy import PACKAGE
 
+    kind = "selftest" if existing == "selftest" else "tower"
     job = jobs.Job(tmp_path, jobs.KINDS[kind], {})
-    env = {"HIRO_DEVICE": "scrcpy"}
-    existing_path = tmp_path / "existing.json"
+    env = {"HIRO_DEVICE": "scrcpy", "HIRO_ADB": "TARGET", "HIRO_SCRCPY_CODEC": "hevc"}
+    existing_path = tmp_path / "session-explicit.json"
     if existing:
+        existing_path.touch()
         env[scrcpy_session.SESSION_ENV] = str(existing_path)
     monkeypatch.setattr(job, "child_env", lambda: env)
-    owners, calls, pings = [], [], []
-    existing_info = (
-        {"port": 1234, "persistent": existing == "persistent"} if existing in ("ephemeral", "persistent") else None
+    acquired = {"serial": "TARGET", "display_mode": "virtual", "new_display": "720x1280/320",
+                "codec": "h265", "package": PACKAGE, "alive": True, "persistent": True}
+    info = {"pid": 42, **acquired}
+    if existing in ("mismatched", "selftest"):
+        info.update(serial="OTHER", display_mode="main", persistent=False)
+    elif existing == "ephemeral":
+        info["persistent"] = False
+
+    calls, spawns, children = [], [], []
+
+    def spawn(path, **kw):
+        assert kw["pin"] and kw["persistent"] and kw["codec"] == "h265"
+        spawns.append(path)
+        return acquired
+
+    def popen(*a, **kw):
+        children.append(kw["env"][scrcpy_session.SESSION_ENV])
+        return NS(stdout=["finished\n"], wait=lambda *a: 0, pid=999)
+
+    monkeypatch.setattr(scrcpy_session, "session_dir", lambda: tmp_path)
+    monkeypatch.setattr(scrcpy_session, "_read_session_info", lambda _path: info)
+    monkeypatch.setattr(scrcpy_session, "_pid_alive", lambda _pid: existing != "unreachable")
+    monkeypatch.setattr(scrcpy_session, "_spawn_hub", spawn)
+    monkeypatch.setattr(
+        scrcpy_session, "ping_session", lambda path, **kw: info if path == existing_path and existing != "unreachable" else None
     )
-    acquired_info = {"port": 2345}
-
-    def acquire(**kw):
-        owners.append((kw["pin"], kw["persistent"]))
-        return tmp_path / "session.json", acquired_info, True
-
-    monkeypatch.setattr(scrcpy_session, "acquire_session", acquire)
-    monkeypatch.setattr(scrcpy_session, "ping_session", lambda path: pings.append(path) or existing_info)
-    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req: calls.append((info, req)))
-    monkeypatch.setattr(jobs.subprocess, "Popen", lambda *a, **k: NS(stdout=["finished\n"], wait=lambda *a: 0, pid=999))
+    monkeypatch.setattr(scrcpy_session, "_rpc_once", lambda info, req: calls.append((info, req)) or {"ok": True})
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
     monkeypatch.setattr(jobs.threading, "Thread", lambda *a, **k: NS(start=lambda: None))
     monkeypatch.setattr(keep_awake, "shared", lambda: None)
     monkeypatch.setattr(jobs, "dmm_window_rect", lambda: None)
-    monkeypatch.setattr(jobs, "_center_dmm_once", lambda *a: None)
     monkeypatch.setattr(job, "strategy_warnings", lambda: None)
-    monkeypatch.setattr(job, "_read_steps", lambda: None)
-    monkeypatch.setattr(job, "_read_frames", lambda **kw: None)
-    manual = job.flag.with_suffix(".flag.manual")
-    manual.touch()
-    job.start()
-    assert not manual.exists()
-    job.pause("test", "takeover")
-    manual.touch()
-    job.pause("test", "paused")
-    job.pause("test", "takeover")
-    assert manual.exists()
-    job.resume()
-    job._pump()
-    assert job.state == "done"
-    if kind == "selftest":
-        assert pings == owners == calls == []
-        assert env[scrcpy_session.SESSION_ENV] == str(existing_path)
+    if existing == "mismatched":
+        with pytest.raises(DeviceUnavailable, match="不匹配"):
+            job.start()
+        assert calls == spawns == children == []
         return
-    assert pings == ([existing_path] if existing else [])
-    assert owners == ([] if existing_info else [(True, True)])
-    assert env[scrcpy_session.SESSION_ENV] == str(existing_path if existing_info else tmp_path / "session.json")
-    expected = [(existing_info, {"op": "pin", "owner_pid": 0, "persistent": True})] if existing == "ephemeral" else []
-    assert calls == [*expected, (existing_info or acquired_info, {"op": "control_mode", "manual": False})]
+
+    job.start()
+    if existing == "selftest":
+        assert calls == spawns == [] and children == [str(existing_path)]
+        assert job.scrcpy_session_file is None
+        return
+    reuse = existing in ("ephemeral", "persistent")
+    assert job.scrcpy_session_file == (existing_path if reuse else spawns[0])
+    assert children == [str(job.scrcpy_session_file)]
+    expected = [(info, {"op": "pin", "owner_pid": None, "persistent": True})] if existing == "ephemeral" else []
+    assert calls == [*expected, (info if reuse else acquired, {"op": "control_mode", "manual": False})]
+
+
+def test_preview_never_falls_back_when_bound_session_is_gone(tmp_path, monkeypatch):
+    from hiro.devices.base import DeviceUnavailable
+
+    path = tmp_path / "task-session.json"
+    monkeypatch.setattr(preview, "ping_session", lambda seen: None if seen == path else {"alive": True})
+    monkeypatch.setattr(preview, "find_active_session", lambda: pytest.fail("不可重选设备"))
+    with pytest.raises(DeviceUnavailable, match="任务的 scrcpy"):
+        preview.set_takeover(False, path)

@@ -1006,7 +1006,7 @@ def _service_stop(a: dict) -> dict:
 
 
 @command(
-    "run status", Risk.READ, "现在在跑什么任务（状态：running / paused / takeover / stopping），以及最近 10 个任务。"
+    "run status", Risk.READ, "查看当前任务和最近 10 个任务。paused / takeover 表示已请求；pause_ready 为 true 时才已停稳。"
 )
 def _status(a: dict) -> dict:
     return client.data("status")
@@ -1048,7 +1048,7 @@ def _control(action: str, help_: str):
 
 
 _control("pause", "暂停当前任务：主循环停在下一个检查点，不再点击。")
-_control("takeover", "用户接手：自动操作停下，用户在游戏里手动点；之后 hiro run resume 从当前画面接着打。")
+_control("takeover", "请求手动接管：等 pause_ready 为 true 后再操作游戏；之后用 hiro run resume。")
 _control(
     "resume",
     "继续暂停 / 接手中的任务：从当前画面重新判断在哪一页，接着自动打。任务已经停了 / 出错了要接着打：用 run start <种类> --command resume 开续打任务（H.I.F 本战再加 --mode main）。",

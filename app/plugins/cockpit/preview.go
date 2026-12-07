@@ -248,7 +248,7 @@ func (s *state) scrcpyFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, wid
 	height := width * 16 / 9
 	manual := idle && p.manual
 	if !idle && v != nil && v.Job != nil {
-		manual = v.State == "takeover" && !s.busy[v.Job.ID]
+		manual = v.DisplayState() == "takeover" && !s.busy[v.Job.ID]
 	}
 	manual = manual && !p.stopped && problem == ""
 	ui.Column(c).Gap(kit.S3).Width(width).Children(func() {

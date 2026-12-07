@@ -297,7 +297,7 @@ func TestHomeKeepsLiveWhenStatusFails(t *testing.T) {
 
 // 在跑卡的状态照实写：暂停时写「已暂停」，不写死运行中（#262 审查 / CodeRabbit）。
 func TestHomeLivePillFollowsState(t *testing.T) {
-	f := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","summary":"初","started_at":%d},"recent":[]}`, at(time.Minute)),
+	f := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","pause_ready":true,"summary":"初","started_at":%d},"recent":[]}`, at(time.Minute)),
 		events: `{"state":"paused","events":[]}`}
 	a, run, _, tt := f.app(t)
 	a.PollJobs()

@@ -135,7 +135,7 @@ func stateOf(v *plugin.JobView) string {
 	if v == nil {
 		return ""
 	}
-	return v.State
+	return v.DisplayState()
 }
 
 // details 是画面右边（窄版在画面下面）那一列：阶段条、现在 / 结果、几个数、成绩、过程。
@@ -153,7 +153,9 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 		resultBlock(c, h, v)
 	}
 	tileLine(c, jobTiles(h, v))
-	if v.State == "takeover" {
+	if v.DisplayState() == "pausing" {
+		kit.Note(c, "正在完成当前操作，停稳后再操作游戏。")
+	} else if v.State == "takeover" {
 		hint := "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。"
 		if s.preview != nil && s.preview.interactive() {
 			hint = "已暂停自动操作。可直接点击或拖动预览画面，处理完成后点击「继续」。"
@@ -264,8 +266,8 @@ func frameBadge(h plugin.Host, v *plugin.JobView, t float64) (string, bool) {
 	at := time.Unix(int64(t), int64((t-float64(int64(t)))*1e9))
 	age := h.Now().Sub(at)
 	switch {
-	case v.State == "paused" || v.State == "takeover":
-		return "暂停中 · 画面停在 " + labels.Clock(t), false
+	case v.DisplayState() == "paused" || v.DisplayState() == "takeover":
+		return "已暂停 · 画面停在 " + labels.Clock(t), false
 	case v.Live() && age < FreshFrame:
 		return "实时画面 · " + ago(age) + "前", true
 	case v.Live():
@@ -830,7 +832,7 @@ func (s *state) lastCard(c *ui.Context, h plugin.Host, wide bool) {
 			name, _ := splitTitle(title(v, j.ID))
 			ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontSize(kit.FBody).FontWeight(650).TextColor(kit.Ink).Shrink(1).MaxLines(1).Ellipsis("…")
-				kit.StatePillOf(c, j.Kind, v.State)
+				kit.StatePillOf(c, j.Kind, v.DisplayState())
 			})
 			resultBlock(c, h, v)
 			tileLine(c, jobTiles(h, v))

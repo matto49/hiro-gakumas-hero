@@ -1035,6 +1035,7 @@ def test_takeover_keeps_video_live_and_serializes_manual_input(tmp_path, monkeyp
         return wait(timeout)
 
     monkeypatch.setattr(hub._input, "wait", wait_for_release)
+    monkeypatch.setattr("hiro.runtime.guard.word_at", lambda *_: None)
     try:
         info = ping_session(path)
         assert info is not None
@@ -1098,3 +1099,75 @@ def test_preview_cannot_replace_automation_orientation_basis(tmp_path, monkeypat
             viewer.close()
         hub.shutdown(close_app=False)
         fake.close()
+
+
+
+def test_manual_tap_checks_current_frame_before_injecting(tmp_path, monkeypatch):
+    from hiro.devices import scrcpy_session as ss
+    from hiro.runtime import guard
+    from hiro.runtime.frame import Frame
+
+    dev = ScrcpyDevice(serial="TEST", display="main")
+    path = tmp_path / "session.json"
+    hub = ss.ScrcpySessionHub(dev, path, pin=True)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    taps = []
+    word = ["ジュエルで購入"]
+
+    def read_word(current, x, y):
+        assert current.img is frame and (x, y) == (13, 27)
+        return word[0]
+
+    monkeypatch.setattr(dev, "connect", lambda: None)
+    monkeypatch.setattr(dev, "screenshot", lambda: frame)
+    monkeypatch.setattr(dev, "tap", lambda x, y: taps.append((x, y)))
+    monkeypatch.setattr(Frame, "has_dialog", True)
+    monkeypatch.setattr(Frame, "dialog", {"danger": True, "title": "培育データ破棄"})
+    monkeypatch.setattr(guard, "word_at", read_word)
+    hub.start()
+    try:
+        info = hub.info()
+        assert ss._rpc_once(info, {"op": "control_mode", "manual": True})["ok"]
+        req = {"op": "manual_tap", "width": 1280, "height": 720, "x": 13, "y": 27}
+        stale = ss._rpc_once(info, {**req, "width": 720, "height": 1280})
+        assert not stale["ok"] and "横竖屏" in stale["error"]
+        result = ss._rpc_once(info, req)
+        assert not result["ok"] and "破棄" in result["error"] and taps == []
+        word[0] = "キャンセル"
+        assert ss._rpc_once(info, req)["ok"] and taps == [(13, 27)]
+    finally:
+        hub.shutdown(close_app=False)
+
+
+@pytest.mark.parametrize("close_app", [True, False])
+def test_explicit_scrcpy_stop_reports_force_stop_error_but_releases_stream(tmp_path, monkeypatch, capsys, close_app):
+    from hiro.devices import scrcpy, scrcpy_session as ss
+
+    commands = []
+
+    def adb(argv, timeout):
+        commands.append(argv[3:])
+        return 1, b"", b"force-stop denied"
+
+    dev = ScrcpyDevice(serial="TEST", display="virtual", run=adb)
+    path = tmp_path / "session.json"
+    hub = ss.ScrcpySessionHub(dev, path, pin=True)
+    closed = []
+    monkeypatch.setattr(dev, "connect", lambda: None)
+    monkeypatch.setattr(dev, "close", lambda: closed.append("stream"))
+    monkeypatch.setattr(ss, "find_active_session", lambda **_: (path, hub.info()))
+    hub.start()
+    try:
+        args = ["--session", "stop"]
+        if not close_app:
+            args.append("--no-close-app")
+        assert scrcpy.main(args) == int(close_app)
+        assert hub._done.wait(3) and closed == ["stream"] and not path.exists()
+        output = capsys.readouterr()
+        if close_app:
+            assert commands == [["shell", "am", "force-stop", PACKAGE]]
+            assert "未能确认停止" in output.err and "会话已关闭" not in output.out
+        else:
+            assert commands == [] and "仅释放虚拟屏" in output.out
+    finally:
+        hub.shutdown(close_app=False)

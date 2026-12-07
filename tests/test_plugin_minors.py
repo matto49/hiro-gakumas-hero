@@ -442,7 +442,7 @@ def test_exam_memory_is_resumable_only_after_takeover(exam_env, tmp_path, interr
 
     ex = exam_env
     brain = _Brain()
-    brain.new_memory = lambda exam: ExamMemory(exam, turn=3, history=["T3 已出牌"])
+    brain.new_memory = lambda exam: ExamMemory(exam, turn=3, history=["T3 已出牌"], plan=[{"slot": 1}])
     session = _session(tmp_path)
 
     def ended(_):
@@ -457,7 +457,7 @@ def test_exam_memory_is_resumable_only_after_takeover(exam_env, tmp_path, interr
         with pytest.raises(TakeoverInterrupted):
             run()
         restored = ex.load_exam_memory(session.trace.dir, "r1")
-        assert restored is not None and restored[0].history == ["T3 已出牌"]
+        assert restored is not None and restored[0].history == ["T3 已出牌"] and restored[0].plan == []
     else:
         run()
         assert ex.load_exam_memory(session.trace.dir, "r1") is None

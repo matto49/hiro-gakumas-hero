@@ -1755,6 +1755,7 @@ def run_exam(
             result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
     except TakeoverInterrupted:
         interrupted = True
+        memory.plan.clear()  # 手动操作后重新读牌，不沿用接管前的待执行计划。
         raise
     finally:
         rec.log("exam_brain_end", exam=exam, turns=memory.turn, history=memory.history)

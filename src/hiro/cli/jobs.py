@@ -232,7 +232,7 @@ ACCOUNT_SCAN = "hiro.daily.account_scan"  # 首页顶栏读数 + プロフィー
 
 _SELFTEST = r"""
 import json, os, sys, time
-flag = os.environ.get("HIRO_PAUSE_FLAG")
+from hiro.loop import pause_flag
 print("llm=%s base=%s key=%s" % (os.environ.get("HIRO_LLM", ""), os.environ.get("OPENAI_BASE_URL", ""),
                                  "set" if os.environ.get("OPENAI_API_KEY") else "unset"), flush=True)
 trace = os.path.join("traces", sys.argv[2])
@@ -246,8 +246,7 @@ open(os.path.join(trace, "steps.jsonl"), "a", encoding="utf-8").write(json.dumps
 n = max(1, int(float(sys.argv[1]) * 5))
 i = 0
 while i < n:
-    if flag and os.path.exists(flag):
-        time.sleep(0.1); continue
+    pause_flag.wait_until_recording(sleep=lambda _: time.sleep(0.1))
     i += 1
     print(f"selftest {i}", flush=True)
     time.sleep(0.2)
@@ -890,6 +889,7 @@ class Job:
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        self.scrcpy_session_file: Path | None = None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
             self.params = params = {
@@ -974,6 +974,18 @@ class Job:
                 out.append(ev)
         return out
 
+    def pause_ready(self) -> bool:
+        return (
+            self.state in ("paused", "takeover")
+            and self.flag.exists()
+            and self.flag.with_suffix(".flag.ready").exists()
+        )
+
+    def _note_external_takeover(self) -> None:
+        # DMM / PlayCover 的手动输入不经过预览 RPC；实际交出控制权后，恢复必须弃用旧画面。
+        if self.state == "takeover" and self.scrcpy_session_file is None and self.pause_ready():
+            self.flag.with_suffix(".flag.manual").touch()
+
     def describe(self) -> dict:
         return {
             "id": self.id,
@@ -986,6 +998,7 @@ class Job:
             "exit_code": self.exit_code,
             "reason": self.reason,
             "pause_flag": str(self.flag),
+            "pause_ready": self.pause_ready(),
             "dir": str(self.dir),
             "pid": self.proc.pid if self.proc else None,
             "pausable": self.kind.pausable,
@@ -1108,18 +1121,14 @@ class Job:
     def start(self) -> None:
         env = self.child_env()
         self._awake = None
-        from hiro.devices.scrcpy_session import SESSION_ENV, _rpc_once, acquire_session, is_scrcpy_device, ping_session
+        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, is_scrcpy_device, set_session_manual
 
         self.flag.with_suffix(".flag.manual").unlink(missing_ok=True)
         if self.kind.name != "selftest" and is_scrcpy_device(env):
             # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
-            sf = Path(existing) if (existing := env.get(SESSION_ENV)) else None
-            info = ping_session(sf) if sf is not None else None
-            if info is None:
-                sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
-            elif not info.get("persistent"):
-                _rpc_once(info, {"op": "pin", "owner_pid": 0, "persistent": True})
-            _rpc_once(info, {"op": "control_mode", "manual": False})
+            sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
+            set_session_manual(info, False)
+            self.scrcpy_session_file = sf
             env[SESSION_ENV] = str(sf)
         pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
         try:
@@ -1296,6 +1305,7 @@ class Job:
         with self._end_lock:
             if self._ended:  # 已经结束了：不再改成暂停 / 接手
                 return
+            self._note_external_takeover()
             self.flag.write_text(f"{int(time.time())} {why}\n", encoding="utf-8")
             self.state = state
         self.emit(state, why)
@@ -1303,6 +1313,7 @@ class Job:
 
     def resume(self) -> None:
         with self._end_lock:
+            self._note_external_takeover()
             self.flag.unlink(missing_ok=True)
             if self._ended:
                 return

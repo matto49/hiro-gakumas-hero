@@ -140,7 +140,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 | 命令 | 用途 |
 |---|---|
-| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务 |
+| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务；暂停或接管时须等 `pause_ready: true` 才已停稳 |
 | `hiro run events [--job 编号] [--since N] [--follow]` | 任务事件：每一步的日志和结果。轮询时把上次最后一条的 `seq + 1` 作为 `--since`；`--follow` 一直跟到结束（每条事件一行） |
 | `hiro run pause` | 暂停：主循环停在下一个检查点，不再点击 |
 | `hiro job list [--limit N]` | 最近的任务（新的在前）：编号、种类、状态、出错原因。直接读 `HIRO_HOME/jobs`，服务没开也能用 |
@@ -150,7 +150,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro report bundle <编号>` | 整理出错任务的材料给开发者：zip（密钥打码）写到 `HIRO_HOME/reports/`，返回固定格式的 issue 正文、群消息和预填的新建 issue 链接；不上传 |
 | `hiro settings show` | 初星助手现在的设置（`settings.json`），密钥一律打码；`model_keys` 只说每家服务商有没有存 Key |
 | `hiro skill list` / `hiro skill read <名字>` | 初星助手内置 agent 的 skill（`HIRO_HOME/agent/skills/`）：列名字和说明、读全文 |
-| `hiro run takeover` | 使用者要自己点几下：自动操作停下 |
+| `hiro run takeover` | 请求接管；等任务确认检查点后再操作游戏 |
 | `hiro run resume` | 继续：从当前画面重新判断在哪一页，接着打 |
 | `hiro run report --job <编号>` | 一局的成绩摘要：每场考试分数、决策来源（规则 / 算法 / LLM）、LLM 次数、故障恢复次数。对局结束时事件流里也有一条 `report` |
 | `hiro run review --job <编号>` | 生成复盘页（逐回合出牌和理由，带截图），返回本机 html 路径 |

@@ -77,6 +77,12 @@ func TestPreviewClickOnlyWhileTakenOver(t *testing.T) {
 	v.State = "takeover"
 	tt.Frame()
 	tt.ClickAt(150, 250)
+	if len(inputs) != 0 {
+		t.Fatal("preview accepted input before the pause checkpoint")
+	}
+	v.Job.PauseReady = true
+	tt.Frame()
+	tt.ClickAt(150, 250)
 	if len(inputs) != 1 {
 		t.Fatalf("input count: %d", len(inputs))
 	}
@@ -127,7 +133,7 @@ func TestTakeoverHintRequiresInteractivePreview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &state{preview: tc.p}
 			h := plugintest.New(nil)
-			v := &plugin.JobView{Job: &plugin.Job{ID: "j1", Kind: "scan-memories"}, State: "takeover"}
+			v := &plugin.JobView{Job: &plugin.Job{ID: "j1", Kind: "scan-memories", PauseReady: true}, State: "takeover"}
 			tt := ui.NewTester(func(c *ui.Context) { s.details(c, h, v, v.Job.ID, false) }, 600, 600)
 			tt.Frame()
 			if !tt.HasText(tc.want) {
@@ -380,6 +386,41 @@ func TestStatusPageKeepsScrcpyRegardlessOfTaskState(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.Close()
+			}
+		}
+	}
+}
+
+func TestDmmFormationPauseWaitsForCheckpoint(t *testing.T) {
+	h := plugintest.New(nil)
+	id := "dmm-formation"
+	v := &plugin.JobView{Job: &plugin.Job{ID: id, Kind: "hajime", Summary: "初 · 开局准备"}, State: "paused"}
+	h.Jobs[id] = v
+	s := &state{}
+	tt := ui.NewTester(func(c *ui.Context) { s.jobWide(c, h, id) }, 900, 670)
+	for _, tc := range []struct {
+		ready   bool
+		label   string
+		control string
+		file    string
+	}{
+		{false, "等待暂停", "取消暂停", "dmm-pause-waiting.png"},
+		{true, "已暂停", "继续", "dmm-pause-ready.png"},
+	} {
+		v.Job.PauseReady = tc.ready
+		tt.Frame()
+		if !tt.HasText(tc.label) || !tt.HasText(tc.control) || tt.HasText("已暂停") != tc.ready {
+			t.Fatalf("checkpoint ready=%v: %v", tc.ready, tt.Texts())
+		}
+		if out := os.Getenv("HIRO_PAUSE_PREVIEW_OUT"); out != "" {
+			f, err := os.Create(filepath.Join(out, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
