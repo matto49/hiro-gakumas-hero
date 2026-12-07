@@ -150,8 +150,26 @@ class Store:
         return self._bound_account(self._device_key())
 
     def current_account(self) -> str | None:
+        return self._account_for_device(self._device_key())[0]
+
+    def _account_for_device(self, device: str | None) -> tuple[str | None, str]:
+        if device is None:
+            # meta.account is the default for the legacy entry point, not the selected device.
+            return self._auto_account(None), "legacy"
+        if account := self._bound_account(device):
+            return account, "bound"
+        if account := self._auto_account(device):
+            return account, "auto"
+        return None, "device"
+
+    def library_scope(self) -> dict:
+        """Account library used for inventory, distinct from the last scanned home values."""
         device = self._device_key()
-        return self._bound_account(device) or self._auto_account(device)
+        if self.device_only:
+            account, source = None, "device" if device is not None else "legacy"
+        else:
+            account, source = self._account_for_device(device)
+        return {"account": account, "device": device, "source": source}
 
     @staticmethod
     def _account_key(field: str, device: str | None) -> str:
@@ -162,9 +180,9 @@ class Store:
         return row[0] if row else None
 
     def _inventory_owner(self) -> str | None:
-        device = self._device_key()
-        account = None if self.device_only else self._bound_account(device) or self._auto_account(device)
-        return account or (_DEVICE_PREFIX + device if device is not None else None)
+        scope = self.library_scope()
+        device = scope["device"]
+        return scope["account"] or (_DEVICE_PREFIX + device if device is not None else None)
 
     def switch_account(self, producer_id: str) -> bool:
         """记录当前设备识别出的账号；未选择设备时才写全局账号。"""

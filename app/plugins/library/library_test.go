@@ -19,7 +19,7 @@ func host() *plugintest.Host {
 	return plugintest.New(map[string]string{
 		"catalog lookup": `{"items":{}}`,
 		"catalog sprite": `{"path":""}`,
-		"info summary":   `{"account":{"plv":52,"ap":120,"ap_max":150},"kinds":{"supports":{"count":88,"scanned_at":"2026-11-20 21:10:00"},"memories":{"count":40,"scanned_at":"2026-11-18 20:00:00"},"idols":{"count":30,"scanned_at":null}}}`,
+		"info summary":   `{"library":{"account":"PHONE-A","source":"auto"},"account":{"plv":52,"ap":120,"ap_max":150},"kinds":{"supports":{"count":88,"scanned_at":"2026-11-20 21:10:00"},"memories":{"count":40,"scanned_at":"2026-11-18 20:00:00"},"idols":{"count":30,"scanned_at":null}}}`,
 		"info supports":  `{"kind":"supports","scanned_at":"2026-11-20 21:10:00","items":[{"id":"s_card-2-0001","name":"一緒に行こう！","rarity":"SSR","attr":"Vo","level":50,"breaks":4}]}`,
 	})
 }
@@ -27,14 +27,15 @@ func host() *plugintest.Host {
 func TestInventoryAndGreetingReloadAfterLibraryChange(t *testing.T) {
 	h, p := host(), New()
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 760, 480)
-	if !strings.Contains(p.Greeting(h), "PLv 52") || !tt.HasText("88 张") {
+	if !strings.Contains(p.Greeting(h), "PLv 52") || !tt.HasText("88 张") || !tt.HasText("账号资料库：PHONE-A · 自动识别") {
 		t.Fatal(tt.Texts())
 	}
 	h.Resp["info summary"] = hiroapi.Result{OK: true, Data: json.RawMessage(
-		`{"account":{"plv":23},"kinds":{"supports":{"count":6,"scanned_at":"2026-11-20 21:10:00"}}}`)}
+		`{"library":{"account":"TABLET-B","source":"bound"},"account":{"plv":23},"kinds":{"supports":{"count":6,"scanned_at":"2026-11-20 21:10:00"}}}`)}
 	common.LibraryRevision.Add(1)
 	tt.Frame()
-	if !strings.Contains(p.Greeting(h), "PLv 23") || !tt.HasText("6 张") || tt.HasText("88 张") {
+	if !strings.Contains(p.Greeting(h), "PLv 23") || !tt.HasText("6 张") || tt.HasText("88 张") ||
+		!tt.HasText("账号资料库：TABLET-B · 手动绑定") || tt.HasText("PHONE-A") {
 		t.Fatal(tt.Texts())
 	}
 }
@@ -334,11 +335,11 @@ func TestOverviewRowsOpenLists(t *testing.T) {
 // 库存全空：空状态说为什么，主按钮「一键全收集」（发起走确认），另一个去扫描页。
 func TestOverviewEmptyOffersCollectAll(t *testing.T) {
 	h, p := host(), New()
-	h.Resp["info summary"] = hiroapi.Result{OK: true, Data: []byte(`{"account":null,"kinds":{}}`)}
+	h.Resp["info summary"] = hiroapi.Result{OK: true, Data: []byte(`{"library":{"account":null,"source":"device"},"account":null,"kinds":{}}`)}
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 640, 800)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("库存还是空的") || !tt.HasText("首页数值还没读过") {
+	if !tt.HasText("库存还是空的") || !tt.HasText("首页数值还没读过") || !tt.HasText("本设备资料库 · 尚未识别账号") {
 		t.Fatalf("空状态：%q", tt.Texts())
 	}
 	if err := plugintest.ClickButton(tt, "一键全收集"); err != nil {

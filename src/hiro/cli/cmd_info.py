@@ -269,7 +269,12 @@ def _summary(args: dict) -> dict:
         kinds["memories"] = {"count": sum(v["count"] for v in cov.values()), "complete": st.slice_summary()["done"] == len(SLICES),
                              "scanned_at": max(v["scanned_at"] for v in cov.values())}  # fmt: skip
     meta, rows = st.latest("account")
-    return {"account": rows[0] if rows else None, "kinds": kinds}
+    scope = st.library_scope()
+    return {
+        "account": rows[0] if rows else None,
+        "kinds": kinds,
+        "library": {"account": scope["account"], "source": scope["source"]},
+    }
 
 
 @command(

@@ -769,6 +769,10 @@ func (s *state) search(h plugin.Host, q string) {
 }
 
 type summary struct {
+	Library struct {
+		Account string `json:"account"`
+		Source  string `json:"source"`
+	} `json:"library"`
 	Account *struct {
 		PLv   *int `json:"plv"`
 		AP    *int `json:"ap"`
@@ -819,6 +823,20 @@ func (s *state) overview(c *ui.Context, h plugin.Host) {
 			kit.Loading(c, "正在读库存…")
 		}
 		return
+	}
+	if d.Library.Account != "" {
+		label := "账号资料库：" + d.Library.Account
+		switch d.Library.Source {
+		case "bound":
+			label += " · 手动绑定"
+		case "auto":
+			label += " · 自动识别"
+		case "legacy":
+			label += " · 未选择设备"
+		}
+		ui.Text(c, label).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Wrap()
+	} else if d.Library.Source == "device" {
+		kit.Note(c, "本设备资料库 · 尚未识别账号")
 	}
 	if line := accountLine(d); line != "" {
 		kit.Note(c, line)

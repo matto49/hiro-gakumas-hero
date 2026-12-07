@@ -152,11 +152,14 @@ def test_automatic_library_is_empty_on_first_use_and_remembers_each_device(hiro_
         st.save_slice(slice_key, [], mode="full", complete=True)
         st.save_unlocks({"modes": {"hif": {"state": "open"}}})
 
+        _, result = run_cli("info", "summary")
+        assert result["data"]["library"] == {"account": "LEGACY", "source": "legacy"}
         phone = {"backend": "scrcpy", "serial": "USB-ONE"}
         tablet = {"backend": "scrcpy", "serial": "USB-TWO"}
         sel.select(mgr, phone)
         code, result = run_cli("info", "summary")
         assert code == 0 and result["data"]["account"] is None
+        assert result["data"]["library"] == {"account": None, "source": "device"}
         assert result["data"]["kinds"]["supports"]["count"] == 0
         assert st.history("supports") == [] and st.latest_raw("supports") is None
         assert st.slice_entries(slice_key) == [] and st.slice_coverage() == {}
@@ -170,6 +173,9 @@ def test_automatic_library_is_empty_on_first_use_and_remembers_each_device(hiro_
 
         import_inventory("account", {"producer_id": "PHONE-A", "name": "手机账号"}, "scan")
         st.save_snapshot("supports", [{"id": "phone-card"}], "scan")
+        _, result = run_cli("info", "summary")
+        assert result["data"]["library"] == {"account": "PHONE-A", "source": "auto"}
+        assert st.db.execute("SELECT value FROM meta WHERE key='account'").fetchone() == ("LEGACY",)
         sel.select(mgr, tablet)
         assert st.current_account() is None and st.latest("supports") == (None, [])
         assert st.slice_coverage() == {} and st.unlocks()["modes"] == {}
@@ -181,6 +187,13 @@ def test_automatic_library_is_empty_on_first_use_and_remembers_each_device(hiro_
         assert st.current_account() == "TABLET-B" and st.latest("supports")[1] == [{"id": "tablet-card"}]
         sel.select(mgr, {**tablet, "library": "PHONE-A"})
         assert st.latest("supports")[1] == [{"id": "phone-card"}]
+        _, result = run_cli("info", "summary")
+        assert result["data"]["library"] == {"account": "PHONE-A", "source": "bound"}
+        monkeypatch.setenv("HIRO_DEVICE_INVENTORY_ONLY", "1")
+        _, result = run_cli("info", "summary")
+        assert result["data"]["library"] == {"account": None, "source": "device"}
+        assert result["data"]["kinds"]["supports"]["count"] == 0
+        monkeypatch.delenv("HIRO_DEVICE_INVENTORY_ONLY")
         sel.select(mgr, {**tablet, "library": ""})
         assert st.latest("supports")[1] == [{"id": "tablet-card"}]
         (hiro_home / "device.json").unlink()
