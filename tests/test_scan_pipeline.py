@@ -694,3 +694,16 @@ def test_pipeline_verifies_picker_open_before_swiping_next_page(monkeypatch, tmp
     inv = mp.scan(SwipeGuardPicker(), out)
     assert swipes == []
     assert inv["formation_may_have_changed"] is True
+
+
+def test_pipeline_on_by_default(monkeypatch):
+    """12-08 用户定：截图和识别并行缺省开；HIRO_SCAN_PIPELINE=0 关（排查问题时用）。"""
+    from hiro.produce import scan_pipeline
+
+    monkeypatch.delenv("HIRO_SCAN_PIPELINE", raising=False)
+    assert scan_pipeline.enabled()
+    for off in ("0", "off", "false", " 0 "):
+        monkeypatch.setenv("HIRO_SCAN_PIPELINE", off)
+        assert not scan_pipeline.enabled(), off
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    assert scan_pipeline.enabled()
