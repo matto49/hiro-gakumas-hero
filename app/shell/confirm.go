@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -57,6 +58,14 @@ func (a *App) latestWaiting() (*Message, plugin.Card) {
 func (a *App) resolve(m *Message, card plugin.Card, action string) {
 	p, ok := pendingOf(card)
 	if !ok || !a.waiting(card) {
+		return
+	}
+	if fix, _ := card["analysisFix"].(bool); fix && action == "confirm" && a.live != "" {
+		// 出错分析的修复卡不进全局锁（12-07），玩家可能在别的任务跑着时点它：确认是一次性的、服务会因为忙拒绝，卡就废了。
+		// 这时不发，卡照旧等着，写一句为什么（#424 CodeRabbit）
+		card["message"] = "有任务在跑：等它结束再点「开始」，这张修复卡还留着"
+		a.toasts = append(a.toasts, ui.Toast{Title: "有任务在跑，修复先不开始", Description: "等当前任务结束再点「开始」，这张修复卡还留着。",
+			Type: "info", Timeout: 8 * time.Second})
 		return
 	}
 	if a.ui.resolving == nil {
@@ -180,6 +189,9 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 				if e.Subtitle != "" {
 					ui.Text(c, e.Subtitle).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
 				}
+				if msg, _ := card["message"].(string); msg != "" { // 点了没开始的原因（有任务在跑时的修复卡，#424）
+					ui.Text(c, msg).FontSize(kit.FSmall).TextColor(kit.WarnInk).Wrap()
+				}
 				ui.Row(c).Gap(kit.S2).Padding(kit.S1, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 					kit.AttrTag(c, e.Attr)
 					ui.Text(c, "待确认").FontSize(kit.FLabel).FontWeight(600).TextColor(kit.WarnInk).Padding(kit.S0, kit.S3).Radius(99).Background(kit.WarnT)
@@ -276,6 +288,9 @@ func (a *App) confirmNote() string {
 	for _, ch := range a.reg.Checks(a) {
 		// 检测中、还不知道（没有修复动作）时不提醒：「好像没连上（正在检测…）」自相矛盾（#277 审查）
 		if ch.Name == "游戏" && !ch.OK && !ch.Option && !ch.Busy && ch.Fix != "" {
+			if ch.Fix != "检测连接" { // N259：连上了、差权限（辅助功能 / 管理员），照写原因，别叫人去检测连接
+				return "游戏连接还差一步：" + strings.TrimSuffix(ch.Value, "。") + "。可以先到「设置 → 游戏与账号」处理，再确认。"
+			}
 			return "游戏还没连上。先在左下角检测连接，连上了再确认。"
 		}
 	}

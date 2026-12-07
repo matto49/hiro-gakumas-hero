@@ -142,6 +142,7 @@ def test_startup_writer_waits_before_its_next_device_input(setup, monkeypatch, t
 
     mgr = Manager(setup[0].parent)
     job = mgr.current = Job(mgr.home, KINDS["hajime"], {})
+    mgr.jobs[job.id] = job
     flag = job.flag
     ready = flag.with_suffix(".flag.ready")
     for key, value in (("FLAG", flag), ("ENABLED", True), ("POLL", 0.01), ("_state", {"since": None, "total": 0.0})):
@@ -194,6 +195,7 @@ def test_startup_writer_waits_before_its_next_device_input(setup, monkeypatch, t
             assert first_tap.wait(3)
             requested = mgr.control(action, job.id)["data"]["job"]
             assert not requested["pause_ready"]
+            assert not mgr.status()["current"]["pause_ready"]
             assert calls == [("tap", 2, 2)]
             finish_first_tap.set()
             assert checkpoint.wait(3)

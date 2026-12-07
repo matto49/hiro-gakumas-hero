@@ -1340,7 +1340,7 @@ class Job:
         proc = self.proc
         if proc is None or not self.request_stop():
             return
-        self.flag.unlink(missing_ok=True)
+        # 保持暂停直到进程退出；_pump 清旗标，避免杀进程前唤醒下一次操作。
         # 结束整个进程组 / 进程树：一键全收集、开局前补扫多套了一层进程，只结束直接子进程时下一层还会接着点游戏（终审 I1）
         _signal_tree(proc, kill=False)
         self.emit("log", f"已发结束信号（进程 {proc.pid}）", control="stop")

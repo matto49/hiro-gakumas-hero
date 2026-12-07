@@ -649,9 +649,13 @@ class ProduceDeciders:
                 decider="audition_select",
             )
         votes = pf.get("votes") if pf.get("votes") is not None else (state.produce or {}).get("votes")
-        i, number, reason, _ = choose_audition(
-            self._hajime_nia_status(state), votes, tiers, failed=int(pf.get("failed") or 0)
-        )
+        st = self._hajime_nia_status(state)
+        avoid: set[int] = set()
+        from hiro.state import nia_tiers
+
+        if nia_tiers.enabled():
+            avoid = nia_tiers.failing(st.mode, pf.get("stage") or st.stage)
+        i, number, reason, _ = choose_audition(st, votes, tiers, failed=int(pf.get("failed") or 0), avoid=avoid)
         return Decision(
             Action(ActionKind.EVENT_SELECT, {"select": int(i), "audition_number": number}),
             reason,
@@ -2452,8 +2456,13 @@ class ProduceDeciders:
         # 就不再开删卡框，不然同一个决定重复 3 次被停机
         v = self._consult_visit(state, ps, shelf or [], services)
         delete = services.get("delete") or {}
+        # 删卡付得起要看记账推出的 P：本帧没读到 P 时 ps 里是沿用的旧值（删过一张之后偏高）
+        p_aff = v["p"] if v.get("p") is not None else p
         can_delete = (
-            deck_known and delete.get("available", True) and _affordable(delete, p) and "delete" not in v["no_target"]
+            deck_known
+            and delete.get("available", True)
+            and _affordable(delete, p_aff)
+            and "delete" not in v["no_target"]
         )
         # 换 / 删同序（cull_pool，用户 2026-11-03）：眠気 > 非一次性的非核心牌（思い出し笑い「能换掉的时候就应该换掉」）；
         # 牌组 > 22 张时再删 FINALS_DELETE / 冲突牌（A5 模拟删除收益），删到 22 为止。顺序：删眠気 → 买缺的必拿卡 → 删其余
@@ -2477,6 +2486,7 @@ class ProduceDeciders:
                 "cost": delete["price"],
                 "service": "delete",
                 "price_before": delete["price"],
+                "deck_size": len(ps.deck),
             }
             # 「> 22 张按模拟删除收益」只说广的删卡顺序（cull_pool 在 ≤ 22 张时只给 0–1 档）；流派删卡池不按张数筛，不这么写
             big = "flow_tier" not in c and tier >= 3
@@ -2618,11 +2628,20 @@ class ProduceDeciders:
                                        "svc_price": {}, "p_seen": ps.produce_point}  # fmt: skip
         if v["entry_p"] is None:
             v["entry_p"] = v["p_seen"] = ps.produce_point
-        p_now, p_prev = ps.produce_point, v.get("p_seen")
+        # P 是本帧新读到的才能拿来判做没做成：reduce 会沿用旧 P（本帧漏读时），把它当「P 没少」会把删成功的判成失败（CodeRabbit #394）
+        p_src = state.sources.get("produce.produce_point")
+        p_fresh = p_src is None or p_src.seq >= state.seq
+        p_now, p_prev = (ps.produce_point if p_fresh else None), v.get("p_seen")
+        if v["entry_p"] is not None and v["spent"] > 0 and p_prev is not None:
+            # 判成交的基准是已记账之后的 P：P 漏读期间 p_seen 没更新，上一笔（按价格判成的）已经花掉的钱不能再算进这一笔
+            p_prev = min(p_prev, v["entry_p"] - v["spent"])
         last = v.pop("last", None)
         v["last"] = None
         if last is not None:
-            if p_now is not None and p_prev is not None:
+            undetermined = False
+            if last.get("exec_failed") and not last.get("card_failed"):
+                ok, cost = False, last["cost"]  # hif 已确认这一步没执行成（取消选卡页 / 打不开 / 已用过）：不用等第二次
+            elif p_now is not None and p_prev is not None:
                 ok, cost = p_now < p_prev, p_prev - p_now
             else:
                 ok, cost = False, last["cost"]
@@ -2634,9 +2653,22 @@ class ProduceDeciders:
                 elif last.get("service"):
                     price = (services.get(last["service"]) or {}).get("price")
                     ok = price is not None and last.get("price_before") is not None and price > last["price_before"]
-            if not ok and last.get("service"):
-                v["no_target"].add(last["service"])  # 对话框里没选（没有该做的卡）或没做成：本次不再开
+                    if not ok and last["service"] == "delete" and last.get("deck_size") is not None and ps.deck:
+                        # ps.deck 来自动作账本（执行 ok 才扣卡），不是识屏读数：少了一张等价于这一步执行 ok
+                        ok = len(ps.deck) < last["deck_size"]  # 牌组少了一张也算删成了
+                # P 没更新、又没找到成交证据：不能判失败（沿用的旧 P / 价格不是证据）；连续两次都判不了才按没做成处理
+                undetermined = not ok and p_now is None
+            if undetermined and last.get("service") and not last.get("card_failed"):
+                n = v.setdefault("unconfirmed", {}).get(last["service"], 0) + 1
+                v["unconfirmed"][last["service"]] = n
+                if n >= 2:
+                    v["no_target"].add(last["service"])
+            elif not ok and last.get("service") and not last.get("card_failed"):
+                # 对话框里没选（确认没有该做的卡）或没做成：本次不再开。选了某张却做不成（card_failed）只记那一张（hif.op_failed），服务保留
+                v["no_target"].add(last["service"])
             if ok:
+                if last.get("service"):
+                    v.setdefault("unconfirmed", {}).pop(last["service"], None)
                 v["log"].append(f"{last['label']}（{cost}P）")
                 if p_now is None or v["entry_p"] is None:
                     v["spent"] += cost
@@ -4957,6 +4989,23 @@ def lean_deletable(card_id: str | None) -> bool:
     return bool(card_id) and cull_tier(card_id) <= 2
 
 
+def _idol_label(idol_card_id: str) -> str:
+    """偶像卡编号 → 「【卡名】偶像名」（主数据）；查不到时原样给编号。N261（12-07 Mac N.I.A 花海咲季）：没有对应的偶像档案时
+    「偶像」一节只写编号 i_card-hski-3-006，提示词开头又是「你是数字小广（篠澤広）」，LLM 理由写成「这局是集中流的篠澤広」。"""
+    from hiro.state.context import catalog
+
+    cid = idol_card_id.replace("i_card-skin-", "i_card-")
+    try:
+        row = catalog().one("IdolCard", cid) or {}
+        ch = (catalog().one("Character", row["characterId"]) or {}) if row.get("characterId") else {}
+    except Exception:  # noqa: BLE001  主数据没有这张卡 / 没构建：退回编号
+        return idol_card_id
+    who = f"{ch.get('lastName') or ''}{ch.get('firstName') or ''}"
+    if not who:
+        return idol_card_id
+    return f"【{row['name']}】{who}" if row.get("name") else who
+
+
 def _idol_section(idol_card_id: str | None, profile: IdolProfile | None, mode_id: str | None = None) -> str:
     """初 / N.I.A 提示词里的「偶像」一节：按偶像卡的流派写（协调 11-19 多偶像）。广照原来的说法；别的偶像写拿手 buff 和冲突的 buff，
     社区依据只有流派优先表（いおん）和 g8-NIAM 的循环件，没有更细的就写「暂无」。"""
@@ -4981,7 +5030,7 @@ def _idol_section(idol_card_id: str | None, profile: IdolProfile | None, mode_id
     name = (
         profile.name
         if profile is not None and profile.idol_id == (idol_card_id or "").replace("i_card-skin-", "i_card-")
-        else (idol_card_id or "未知")
+        else _idol_label(idol_card_id)
     )
     if buff is None:  # 主数据查不到这张卡的流派：不编「主打 None」
         return (

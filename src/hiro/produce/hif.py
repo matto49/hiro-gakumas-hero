@@ -26,7 +26,7 @@ from hiro.contracts import Action, ActionKind, Candidate, Decision, ExecutionRes
 from hiro.devices.active import Loop, device, sleep
 from hiro.devices.active import clock as active_clock
 from hiro.exec.exam import run_exam
-from hiro.loop.errors import ResumeBlocked
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.loop.session import Session
 from hiro.produce import ops
 from hiro.produce.ops import button_text
@@ -1374,7 +1374,9 @@ class HifCore:
             return
         cur = self.s.state
         produce = {**last["produce"], **{k: v for k, v in (cur.produce or {}).items() if v is not None}}
-        sources = {**{f"produce.{k}": Source("infer", last_seq) for k in last["produce"]}, **cur.sources}
+        # 来源帧号记 -1（低于新段所有帧）：不带 --trace 续跑时新段帧号从 1 数起，沿用上一段的帧号（如 200）会让
+        # _consult_visit 的「本帧读到」判断（来源帧号 >= state.seq）把恢复的旧 P 当本帧新读数（CodeRabbit #410）
+        sources = {**{f"produce.{k}": Source("infer", -1) for k in last["produce"]}, **cur.sources}
         mode = cur.mode if cur.mode != "unknown" else last.get("mode", cur.mode)
         self.s.state = replace(cur, produce=produce, sources=sources, mode=mode)
         p = last["produce"]
@@ -2482,7 +2484,7 @@ class HifCore:
             for _ in range(
                 self.CONSULT_P_REREADS
             ):  # 要用 P 判断买不买：读不到先重读（D43），还读不到由决策按「未识别」处理
-                if (self.s.state.produce or {}).get("produce_point") is not None:
+                if (self.s.state.produce or {}).get("produce_point") is not None and not self._consult_p_stale():
                     break
                 sleep(self.SELECT_RETRY_WAIT)
                 obs = self.s.observe(scene="CONSULT")
@@ -2528,11 +2530,18 @@ class HifCore:
                 kind, cid = type(self).last_dialog_pick[:2]
                 type(self).op_failed.setdefault(kind, set()).add(cid)
                 type(self).last_dialog_pick = None
+                # 只这一张做不成：告诉决策器的相談记账，别把整个服务当成「没有可做的卡」而禁用（下一张还要接着删 / 强化）
+                visit = getattr(self.deciders, "_consult_state", None)
+                if isinstance(visit, dict) and isinstance(visit.get("last"), dict):
+                    visit["last"]["card_failed"] = True
                 self.s.recover(
                     "tap_no_effect", f"相談 {action} 选的 {cid} 做不成（{result.error}），本局不再选它，换下一张"
                 )
-            elif service:  # 打不开 / 已用过：本次相談不再开这个服务
+            elif service:  # 打不开 / 已用过 / 取消选卡页：本次相談不再开这个服务
                 done_services.add(service)
+                visit = getattr(self.deciders, "_consult_state", None)
+                if isinstance(visit, dict) and isinstance(visit.get("last"), dict):
+                    visit["last"]["exec_failed"] = True  # 确认没执行成：决策器的相談记账直接不再开，不走「判不了两次」
                 self.s.recover("tap_no_effect", f"相談 {action} 未成功：{result.error}，本次相談不再开「{service}」")
             elif (idx := action.args.get("index")) is not None:
                 fails[idx] = fails.get(idx, 0) + (2 if "确认框里是" in (result.error or "") else 1)
@@ -2564,6 +2573,17 @@ class HifCore:
             v["last"]["label"] = f"{verb} {name or cid}"  # 下一步记账日志按实际那张
         args = {**d.action.args, "card_id": cid, "upgrade": upgrade}
         return replace(d, action=Action(d.action.kind, {k: x for k, x in args.items() if x is not None}))
+
+    def _consult_p_stale(self) -> bool:
+        """上一步做了删卡 / 强化 / 购买、这一帧却没读到 P（reduce 沿用旧值）：记账靠 P 差判成交，先重读，不拿旧 P 判做没做成。"""
+        visit = getattr(self.deciders, "_consult_state", None)
+        if not (isinstance(visit, dict) and visit.get("last")):
+            return False
+        sess = self.s
+        if sess is None:
+            return False
+        src = sess.state.sources.get("produce.produce_point")
+        return src is not None and src.seq < sess.state.seq
 
     def _consult_open_dialog(self, d: Decision, done: set) -> Decision:
         """牌组未识别时决策器不出强化 / 删卡（q9、q10 第 12 天 440P 没花）。选卡对话框里能读到整副牌组（识别 26675e4 + 执行 c9ede96），
@@ -2774,6 +2794,9 @@ class HifCore:
 
     RETRY_CONFIRM = ("再挑戦する", "決定", "はい", "OK")
 
+    def _on_exam_result(self, label: str, res: dict) -> None:
+        """结算页读数稳定后（等过入场动画；passed 仍读不出就是 None）、点再挑戦 / 离页之前调一次。子类用来记这一场结果，默认什么都不做。"""
+
     def _retry_if_failed(self, label: str, *, timeout: float = 10.0) -> bool:
         """结算页玩家「敗退」时点「再挑戦」：免费 / 再挑戦券都用；确认框里出现ジュエル就取消（用户 2026-11-01 授权）。
         返回是否已发起再挑戦。"""
@@ -2800,6 +2823,7 @@ class HifCore:
             result={k: res.get(k) for k in ("score", "rank", "passed", "exam_no", "rank_line")},
         )
         self.s.observe(scene="HIF_EXAM_RESULT", img=img, fields=res)
+        self._on_exam_result(label, res)
         if res.get("passed") is not False:
             return False
         texts = screen_texts(img)
@@ -3008,6 +3032,9 @@ class HifCore:
     _retry_interrupted = False  # 上一次再挑戦被日切换 / 数据更新框打断（_retry_took_effect 设）：考试收尾直接交回主循环
     # (label, kind, 说明)：点了「決定」、还没确认生效的那次再挑戦（生效后 _retry_used 记账）
     _retry_pending: tuple | None = None
+    # 考试中途交回主循环（HandBack：画面离开考试 / 执行层看门狗打断）时的场次：关掉框回到考试画面重进时沿用，不再按入场计数 +1
+    # （选拔在 DMM 上常读不到突破线人数）。处理过考试 / 练习课以外的页就清掉（produce.handlers.forget_resume）；初练习课也借用它
+    exam_resume_label: str | None = None
     _retry_comm_error = False  # 上一次点再挑戦遇到通信エラー（不算决定不再挑戦）
     _retry_declined: tuple | None = None  # 已决定不再挑戦的本战结算页（label, 总分, 本轮分）：同一页不再点开确认框
     # 为什么不再挑戦（停机说明用：12-03 千奈 R2 差距太大不打了，停机却写「程序没有点上再挑戦」）
@@ -3370,7 +3397,7 @@ class HifCore:
                     f.get("score"), f.get("round_score"), [(e.get("rank"), e.get("name"), e.get("score"), e.get("round_score")) for e in f.get("entries") or []])  # fmt: skip
 
     def on_exam_entered(self, ctx: Any):
-        label = self._battle_label(ctx)
+        label, self.exam_resume_label = self.exam_resume_label or self._battle_label(ctx), None
         self._last_final_page = None  # 新的一场 / 再挑戦重开：上一张结算页的决定不算数
         self.rec.log("exam_enter", image=device.screenshot(), exam=label)
         self.s.state.exam_session.label = label
@@ -3382,16 +3409,36 @@ class HifCore:
                 and find_text(device.screenshot(), "残りターン", rect=box("InProduce.BoxExamTop")) is None
             )
 
-        run_exam(self.brain, label, self.rec, ended, session=self.s, advisor=self.advisor)
+        rec = self.rec
+        assert rec is not None
+        try:
+            run_exam(self.brain, label, rec, ended, session=self.s, advisor=self.advisor)
+        except HandBack:
+            # 考试没打完就交回主循环（画面离开考试 / 执行层看门狗）：本场记忆已存成没打完，重进时读回、沿用场次
+            self.exam_resume_label = self._fix_exam_label(label)
+            raise
+        label = self._fix_exam_label(label)
+        try:
+            self._finish_exam(label)
+        except HandBack:
+            self.exam_resume_label = label  # 收尾中途被打断：回到考试画面（再挑戦）时沿用场次，不再按入场 +1
+            raise
+
+    def _fix_exam_label(self, label: str) -> str:
+        """考试里按审查日程面板改了场次（hiro.exec.schedule_probe.exam_from_panel）：计数跟着改，返回改后的场次；没改返回原样。
+        改过一次后场次已等于面板值，再调不会重复改（交回后重进的那一场）。"""
         fixed = getattr(self.s.state.exam_session, "label", None) if self.s is not None else None
         if fixed and fixed != label and re.fullmatch(r"qualify-[1-3]", str(fixed)):
-            # 考试里按审查日程面板改了场次（hiro.exec.schedule_probe.exam_from_panel）：计数跟着改，再挑戦 / 之后的场次才对
             if label.startswith("lesson-"):
                 self.lesson_count -= 1
                 type(self).lessons_done = self.lesson_count
             self.exam_count = int(fixed.rsplit("-", 1)[1])
             type(self).exams_done = self.exam_count
             label = fixed
+        return label
+
+    def _finish_exam(self, label: str) -> None:
+        """考试打完后的收尾：记结算、按规则再挑戦、点「次へ」走出结果页（最多 EXAM_END_LOOP_TIMEOUT 秒）。"""
         self.rec.log("exam_end", image=device.screenshot(), exam=label)
 
         self._retry_interrupted = False
