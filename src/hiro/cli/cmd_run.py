@@ -425,8 +425,11 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
             for w, n in picked.items():
                 plan[w] = dict(plan.get(w) or {}, set=n)
             if picked:
-                fp.save_plan(paths.profile(home).directory,
-                             dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}), kind)
+                fp.save_plan(
+                    paths.profile(home).directory,
+                    dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}),
+                    kind,
+                )
                 steps.append(
                     "自动写入"
                     + "、".join(
@@ -537,6 +540,7 @@ def pick_reserved(home: Path, kind: str, what: str, rows: list, *, idol: str | N
     """在固定编成位 18–20 里挑一个号写 what：读数里空着的 > 初星助手写过、现在没有别的偶像方案占着的 >
     玩家自己的（允许覆盖）> 别的偶像方案占着的里最早写的；同档挑小号。rows：最近一次可信的编成位读数（可以是空的）。"""
     from hiro.brain import formation_plan as fp
+
     root = paths.profile(home).directory
 
     def rank(n: int) -> tuple:

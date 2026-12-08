@@ -778,7 +778,13 @@ def _account_info(home: Path) -> tuple[str | None, float | None]:
 
 
 def resume_chain(
-    jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None,
+    jobs: Path,
+    traces: Path,
+    kind: str,
+    params: dict,
+    *,
+    account: str | None = None,
+    switched_at: float | None = None,
     require_account: bool = False,
 ) -> dict:
     """续打（command=resume）接上同一局：找同种类最近一个任务，它没打完（不是 done）就沿用它的 trace 基名和偶像卡。

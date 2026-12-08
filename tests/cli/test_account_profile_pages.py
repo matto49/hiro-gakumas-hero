@@ -7,8 +7,14 @@ from hiro.devices import selection
 
 
 def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monkeypatch):
-    for env in ("HIRO_DEVICE", "HIRO_ADB", "HIRO_SCRCPY_DISPLAY", "HIRO_SCRCPY_START_APP", "HIRO_SCRCPY_SESSION",
-                "HIRO_SCRCPY_SESSION_OWNER"):
+    for env in (
+        "HIRO_DEVICE",
+        "HIRO_ADB",
+        "HIRO_SCRCPY_DISPLAY",
+        "HIRO_SCRCPY_START_APP",
+        "HIRO_SCRCPY_SESSION",
+        "HIRO_SCRCPY_SESSION_OWNER",
+    ):
         monkeypatch.setenv(env, "")
     card = "i_card-hski-3-000"
     plan = {
@@ -28,7 +34,9 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
     old.write_text(json.dumps({"account": "MAIN", "id": "01-old", "state": "done"}), encoding="utf-8")
     other = hiro_home / "jobs" / "02-other-device" / "job.json"
     other.parent.mkdir()
-    other.write_text(json.dumps({"device_key": "serial:OTHER", "id": "02-other-device", "state": "done"}), encoding="utf-8")
+    other.write_text(
+        json.dumps({"device_key": "serial:OTHER", "id": "02-other-device", "state": "done"}), encoding="utf-8"
+    )
     manager = service.Manager(hiro_home)
 
     tablet = {"backend": "scrcpy", "serial": "NEW"}

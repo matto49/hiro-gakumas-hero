@@ -69,6 +69,7 @@ def _menu_profile(boxes: list[Box]) -> tuple[int, int] | None:
 
 def run(rt) -> dict:
     """首页读数值 → 菜单 → プロフィール 读 ID → 回首页。返回 {plv, ap, ap_max, jewel, producer_id, name}。"""
+
     def step(f):
         if (p := parse_profile(f.boxes)) is not None:
             return p
