@@ -252,6 +252,7 @@ def _err(code: str, message: str, hint: str = "") -> dict:
 def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
     token = secrets.token_hex(16)
     mgr = Manager(home)
+    prepare_start_lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
@@ -275,7 +276,9 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                     return self._send(400, _err("bad_request", "开局参数必须是字符串列表"))
                 from hiro.cli.main import run
 
-                code, res = run(["run", "start", *args])
+                # 编成使用进程内共享的选卡参数；不要阻塞 status / events。
+                with prepare_start_lock:
+                    code, res = run(["run", "start", *args])
                 res["exit"] = code
             elif path == "events":
                 res = mgr.events(body.get("job"), int(body.get("since") or 0))

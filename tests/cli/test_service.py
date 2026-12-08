@@ -1,9 +1,11 @@
 """hiro 服务：真起一个后台进程（127.0.0.1），用内置的 selftest 任务种类（只打印几行，不碰游戏）。"""
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -69,6 +71,52 @@ def test_prepare_start_rejects_invalid_input_without_writing_pending(service, hi
     env = client.call("run/prepare-start", {"args": ["hajime", "--command", "new"]})
     assert env["ok"] is False and env["exit"] == 2 and env["error"]["code"] == "bad_args"
     assert not list((hiro_home / "pending").glob("*.json"))
+
+
+def test_prepare_start_serializes_requests_without_blocking_status(hiro_home, monkeypatch):
+    from hiro.cli import client, main
+    from hiro.cli.service import make_server
+
+    first_started, second_received, second_started, release_first = (threading.Event() for _ in range(4))
+
+    def run(argv):
+        if argv[-1] == "daily":
+            first_started.set()
+            assert release_first.wait(5)
+        else:
+            second_started.set()
+        return 3, {"ok": True, "data": {"kind": argv[-1]}}
+
+    monkeypatch.setattr(main, "run", run)
+    srv, token = make_server(hiro_home)
+    handle = srv.RequestHandlerClass.do_POST
+
+    def signal_dispatch(handler):
+        if handler.path == "/run/prepare-start" and first_started.is_set():
+            second_received.set()
+        return handle(handler)
+
+    monkeypatch.setattr(srv.RequestHandlerClass, "do_POST", signal_dispatch)
+    worker = threading.Thread(target=srv.serve_forever)
+    worker.start()
+    info = {"port": srv.server_port, "token": token}
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(client._post, info, "run/prepare-start", {"args": ["daily"]})
+            try:
+                assert first_started.wait(3)
+                second = pool.submit(client._post, info, "run/prepare-start", {"args": ["selftest"]})
+                assert second_received.wait(3)
+                assert not second_started.wait(0.25)
+                assert client._post(info, "status", {}, timeout=2)["data"]["current"] is None
+            finally:
+                release_first.set()
+            assert first.result(timeout=3)["data"]["kind"] == "daily"
+            assert second.result(timeout=3)["data"]["kind"] == "selftest"
+    finally:
+        srv.shutdown()
+        worker.join()
+        srv.server_close()
 
 
 def test_selftest_job_streams_events_until_done(run_cli, service):

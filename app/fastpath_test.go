@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 状态和事件直接问 hiro 服务（本机端口 + 令牌），不再每次起一个 Python 进程。
@@ -113,6 +114,50 @@ func TestPrepareStartFallsBackOrReturnsServiceError(t *testing.T) {
 			r := h.Call(context.Background(), []string{"run", "start", "daily"})
 			if r.Error == nil || r.Error.Code != tc.code {
 				t.Fatalf("got %+v, want %s", r.Error, tc.code)
+			}
+		})
+	}
+}
+
+func TestPrepareStartTimeoutDoesNotRetryViaCLI(t *testing.T) {
+	oldClient := prepareStartClient
+	prepareStartClient = &http.Client{Timeout: 250 * time.Millisecond}
+	t.Cleanup(func() { prepareStartClient = oldClient })
+	for _, sendPartialBody := range []bool{false, true} {
+		name := "response_headers"
+		if sendPartialBody {
+			name = "response_body"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HIRO_HOME", home)
+			t.Setenv("HIRO_CLI", "")
+			t.Setenv("HIRO_AGENT_SANDBOX", "")
+			received, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(received)
+				if sendPartialBody {
+					_, _ = io.WriteString(w, `{"ok":true`)
+					w.(http.Flusher).Flush()
+				}
+				<-release
+			}))
+			defer srv.Close()
+			defer close(release)
+			port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+			info, _ := json.Marshal(serviceInfo{Port: mustAtoi(port), Token: "tok"})
+			if err := os.WriteFile(filepath.Join(home, "service.json"), info, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h := &Hiro{Command: []string{filepath.Join(home, "no-such-hiro")}}
+			r := h.Call(context.Background(), []string{"run", "start", "daily"})
+			select {
+			case <-received:
+			default:
+				t.Fatal("请求未到达服务")
+			}
+			if r.Error == nil || r.Error.Code != "prepare_start_timeout" {
+				t.Fatalf("服务已接收请求，超时后不应走 CLI：%+v", r)
 			}
 		})
 	}
