@@ -444,7 +444,7 @@ class Menu:
         self.last_texts: list = []
         self._confirmed = None  # ensure_set 刚确认的 (读数, 那一帧的字)：下一次翻号前用底部圆点核对还在这号就不再读稳
         # 点箭头后按底部圆点快速确认到号（_dots_reached）：只给只读扫描（formation_survey）打开；写编成照旧 OCR 等号变 + 读稳
-        #（复核 12-09：写错号会覆盖玩家的编成）
+        # （复核 12-09：写错号会覆盖玩家的编成）
         self.fast_steps = False
 
     def look(self):

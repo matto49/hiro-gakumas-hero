@@ -1097,7 +1097,7 @@ def _dots_from_dict(monkeypatch):
 
 def test_dot_fast_step_is_only_for_read_only_survey(game, monkeypatch):
     """复核（12-09）：写编成也走 ensure_set，写错号会覆盖玩家的编成——只读扫描才用圆点快速翻号，写编成照旧 OCR 等号变 + 读稳。"""
-    g, dev = game
+    _, dev = game
     _dots_from_dict(monkeypatch)
     menu = fm.Menu(dev)  # 缺省：写编成用的
     menu.ensure_set(1)
