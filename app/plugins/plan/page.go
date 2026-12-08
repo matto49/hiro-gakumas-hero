@@ -33,6 +33,7 @@ const SetMax = 20
 const pickHint = "选编成号"
 
 func (s *state) panel(c *ui.Context, h plugin.Host) {
+	s.syncProfile()
 	if s.plan == nil && s.err == "" && !s.noPlan && !s.loading { // 每帧都走到这里：读取进行中别再要求重读
 		s.load(h)
 	}
@@ -275,9 +276,13 @@ func (s *state) generate(h plugin.Host, idol, sc string, has bool) {
 		}
 	}
 	s.busy = true
+	rev := s.profileRevision
 	h.Go(func() func() {
 		r := h.Call(context.Background(), args)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.busy = false
 			if !r.OK && r.Error != nil {
 				s.genErr = r.Error.Message
@@ -520,12 +525,16 @@ func (s *state) startWrite(h plugin.Host, sc, modeName string, dry bool) {
 		return
 	}
 	s.writing, s.writeErr = true, ""
+	rev := s.profileRevision
 	cmd := []string{"plan", "set-slots", "--mode", sc, "--support-set", s.supSet, "--memory-set", s.memSet}
 	h.Go(func() func() {
 		var np Summary
 		r := h.Call(context.Background(), cmd)
 		err := r.Decode(&np)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.writing = false
 			if err != nil {
 				s.writeErr = "没改成方案的编成号：" + err.Error()
@@ -974,16 +983,22 @@ func modeLabel(mode string) string {
 
 // ensureSlots 读一次编成位现状（哪些号空着），写入的下拉框用。
 func (s *state) ensureSlots(h plugin.Host) {
+	s.syncProfile()
 	if s.slotsLoaded {
 		return
 	}
 	s.slotsLoaded = true
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var d struct {
 			Items []slotRow `json:"items"`
 		}
 		_ = h.Call(context.Background(), []string{"info", "formations"}).Decode(&d)
-		return func() { s.slots = d.Items }
+		return func() {
+			if rev == common.LibraryRevision.Load() {
+				s.slots = d.Items
+			}
+		}
 	})
 }
 

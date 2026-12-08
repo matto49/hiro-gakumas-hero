@@ -11,8 +11,52 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
 )
+
+type scopedPrefsHost struct {
+	*plugintest.Host
+	profileDir string
+}
+
+func (h *scopedPrefsHost) ProfileHome() string { return h.profileDir }
+
+func TestStartAndDailyPreferencesFollowProfile(t *testing.T) {
+	home := t.TempDir()
+	base := plugintest.New(map[string]string{})
+	base.HomeDir = home
+	h := &scopedPrefsHost{Host: base, profileDir: home}
+	s := &state{profileRevision: common.LibraryRevision.Load()}
+	s.dailyLoad(h)
+	s.contestPick, s.shopMode = 2, 1
+	s.dailySave()
+	s.search.load(h)
+	s.search.set("hif-q", examRounds["hif-q"][0].key, true)
+	s.search.save()
+
+	h.profileDir = filepath.Join(home, "new")
+	prior := common.LibraryRevision.Load()
+	t.Cleanup(func() { common.LibraryRevision.Store(prior) })
+	common.LibraryRevision.Add(1)
+	s.dailyLoad(h)
+	s.search.load(h)
+	if s.contestPick != 0 || s.shopMode != 0 || len(s.search.picks) != 0 {
+		t.Fatal("new profile inherited old preferences")
+	}
+	s.contestPick = 1
+	s.dailySave()
+	if _, err := os.Stat(filepath.Join(h.profileDir, "daily-prefs.json")); err != nil {
+		t.Fatal(err)
+	}
+	h.profileDir = home
+	common.LibraryRevision.Add(1)
+	s.dailyLoad(h)
+	s.search.load(h)
+	if s.contestPick != 2 || s.shopMode != 1 || !s.search.picks["hif-q"][examRounds["hif-q"][0].key] {
+		t.Fatal("switching back did not restore the original preferences")
+	}
+}
 
 // 11-27 用户：日常页的选项（竞赛打哪个、商店买什么…）不保存，每次打开都回到缺省。
 func TestDailyOptionsRemembered(t *testing.T) {

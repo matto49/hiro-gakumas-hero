@@ -42,6 +42,16 @@ def test_runs_five_steps_in_order_and_imports_each(tmp_path, monkeypatch):
     assert "--slices" in mem and "all" in mem and "--incremental" not in mem  # 回忆 12 片全读
 
 
+def test_partial_collect_does_not_add_an_account_scan_for_selected_device(tmp_path, monkeypatch):
+    from hiro.devices import selection
+
+    monkeypatch.setattr(selection, "load", lambda home: {"backend": "dmm", "serial": ""})
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    calls, imported, runner, importer = _fake()
+    assert collect_all.run(tmp_path, ["supports"], runner=runner, importer=importer) == 0
+    assert imported == ["supports"] and len(calls) == 1
+
+
 def test_failed_step_does_not_block_later_steps(tmp_path, capsys):
     """低等级账号设计（按步隔离）：一步失败不挡后面，全部跑完再汇总；有失败时任务以非 0 结束。"""
     calls, imported, runner, importer = _fake(fail_at=3)

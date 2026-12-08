@@ -728,7 +728,7 @@ for _k in ("hif", "hajime", "nia"):
     KINDS[_k] = _refresh_before_start(KINDS[_k])
 
 
-def _account_guard(kind: Kind) -> Kind:
+def _account_guard(kind: Kind, *, bound_only: bool = False) -> Kind:
     """开局前核一次游戏账号（N218，用户 12-04 定账号隔离要自动）：对局命令最外面包 hiro.account_guard——读プロデューサーID，
     换了账号就把信息库切过去、本任务停下写明。开关 HIRO_ACCOUNT_CHECK（缺省开），在调用时读。"""
     from dataclasses import replace
@@ -737,11 +737,12 @@ def _account_guard(kind: Kind) -> Kind:
 
     def argv(p: dict, d: Path) -> list[str]:
         from hiro.account_guard import enabled
+        from hiro.cli.store import bound_device_account
 
         orig = kind.argv(p, d)
-        if (
-            not enabled() or p.get("command") == "resume"
-        ):  # 续跑：游戏可能停在培育里，不能为读账号去首页（换号由 resume_chain 账号过滤兜底）
+        if p.get("command") == "resume":  # 续跑：游戏可能停在培育里，不能为读账号去首页
+            return orig
+        if (bound_only or not enabled()) and not bound_device_account(d.parent.parent):
             return orig
         return [_PY, "-m", "hiro.account_guard", *(["--continue"] if keep_going else []), "--", *orig]
 
@@ -750,6 +751,9 @@ def _account_guard(kind: Kind) -> Kind:
 
 for _k in ("hif", "hajime", "nia", "tower", "scan-idols", "scan-supports", "scan-memories", "scan-formations"):
     KINDS[_k] = _account_guard(KINDS[_k])
+
+for _k in ("write-formation", "check-settings"):
+    KINDS[_k] = _account_guard(KINDS[_k], bound_only=True)
 
 
 RESUME_CHAIN = ("hif", "hajime", "nia")  # 续打时接上同一局上一段 trace 的任务种类
@@ -774,7 +778,14 @@ def _account_info(home: Path) -> tuple[str | None, float | None]:
 
 
 def resume_chain(
-    jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None
+    jobs: Path,
+    traces: Path,
+    kind: str,
+    params: dict,
+    *,
+    account: str | None = None,
+    switched_at: float | None = None,
+    require_account: bool = False,
 ) -> dict:
     """续打（command=resume）接上同一局：找同种类最近一个任务，它没打完（不是 done）就沿用它的 trace 基名和偶像卡。
 
@@ -785,6 +796,8 @@ def resume_chain(
 
     N205（12-03 Mac 账号 3）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
     switched_at：最近一次切换账号的时刻，在那之前就停了的任务不接（老任务没记账号）。"""
+    if require_account and not account:
+        return {}
     prev = None
     for d in sorted(jobs.glob("*"), reverse=True):
         try:
@@ -794,6 +807,8 @@ def resume_chain(
         if j.get("kind") != kind:
             continue
         if j.get("exit_code") == account_guard.EXIT_SWITCHED:  # 换号停下的任务，不是要续的局
+            continue
+        if require_account and not j.get("account"):
             continue
         if account and j.get("account") and j["account"] != account:
             logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
@@ -873,7 +888,6 @@ class Job:
         on_exit: Callable[[Job], None] | None = None,
         llm_env: dict | None = None,
     ):
-        self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         llm = {k: str(v) for k, v in (llm_env or {}).items() if k in LLM_VARS and v}
         if not llm:  # 命令行 hiro confirm 开的（桌面程序会传）：按桌面设置推，和界面开局用同一个模型（设计稿 §5）
             from hiro.cli.llm_env import env_from_settings
@@ -885,11 +899,22 @@ class Job:
             params = {**params, "no_llm": True}
         self._llm_env = llm  # 只进子进程的环境，不写 job.json、不进事件（OPENAI_API_KEY）
         self.kind, self.params = kind, params
-        self.dir = jobs_dir(home) / self.id
-        self.dir.mkdir(parents=True)
+        root = jobs_dir(home)
+        while True:
+            self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+            self.dir = root / self.id
+            try:
+                self.dir.mkdir()
+            except FileExistsError:
+                continue  # 同一秒的随机尾号可能撞上；已有任务目录不能复用
+            break
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        from hiro.devices.selection import library_device_key, load
+
+        selected = load(home)
+        self.device_key = library_device_key(selected) if selected else None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
             self.params = params = {
@@ -901,6 +926,7 @@ class Job:
                     params,
                     account=self.account,
                     switched_at=switched_at,
+                    require_account=self.device_key is not None,
                 ),
             }
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
@@ -990,6 +1016,7 @@ class Job:
             "pid": self.proc.pid if self.proc else None,
             "pausable": self.kind.pausable,
             "account": self.account,
+            **({"device_key": self.device_key} if self.device_key else {}),
         }
 
     def _save(self) -> None:
@@ -1099,7 +1126,7 @@ class Job:
             return
         if Path(cur_env).resolve() != paths.plan_path(home).resolve():
             return
-        plans_dir = home / "plans" / fam
+        plans_dir = paths.profile(home).directory / "plans" / fam
         if not plans_dir.is_dir():
             return
         want = f"{str(idol).replace('i_card-skin-', 'i_card-')}.json"

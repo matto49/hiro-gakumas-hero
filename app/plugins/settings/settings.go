@@ -15,6 +15,7 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 // Settings 和 main 里 Assistant 的 Settings 同形（settings.json）。
@@ -204,10 +205,12 @@ type S struct {
 	secretNote string
 
 	// 游戏连接（Context 在后台线程读，改和读都要拿 devMu）
-	devMu    sync.Mutex
-	device   string
-	deviceOK *bool
-	probedAt time.Time
+	devices        devicePicker
+	deviceIdentity common.DeviceIdentity
+	devMu          sync.Mutex
+	device         string
+	deviceOK       *bool
+	probedAt       time.Time
 	// lastProbeOK / lastProbeAt 只记真正试连的结果和时间（侧栏在跑时写「上次检测」用）；关游戏等改的是当前连接状态，不动这两个（#276 CodeRabbit）
 	lastProbeOK *bool
 	lastProbeAt time.Time
@@ -257,6 +260,11 @@ func (s *S) Plugin() *plugin.Plugin {
 		Footer: func(c *ui.Context, h plugin.Host) { s.footer(c, h) },
 		Checks: func(h plugin.Host) []plugin.Check { return s.checks(h) },
 		OnJobEnd: func(h plugin.Host, id string, v *plugin.JobView) {
+			if v != nil && v.Job != nil && v.State == "done" && (v.Job.Kind == "scan-account" || v.Job.Kind == "collect-all") {
+				if !s.devices.busy {
+					s.devices.data, s.devices.err = nil, ""
+				}
+			}
 			s.closeGameAfter(h, v)
 			s.reprobeAfterJob(h, v)
 		},
@@ -395,9 +403,14 @@ func (s *S) footer(c *ui.Context, h plugin.Host) {
 	case text == "":
 		text = "未检测连接（点击检测）"
 	}
-	if kit.RowButton(c, "device", text, false).Padding(kit.S0, 0).Children(func() {
+	name := s.deviceIdentity.Label(h)
+	display := text
+	if name != "" {
+		display = name
+	}
+	if kit.RowButton(c, "device", display, false).Padding(kit.S0, 0).Tooltip(display + " · " + text).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(dot)
-		ui.Text(c, text).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
+		ui.Text(c, display).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
 	}).Clicked() {
 		s.Probe(h)
 	}
@@ -724,25 +737,13 @@ func (s *S) wizard(c *ui.Context, h plugin.Host) {
 				case 0:
 					s.envSection(c, h)
 				case 1:
+					s.deviceSelection(c, h, true)
 					// N5（G1 实测）：进这一步就自己试连一次，不用玩家先点「试连」
 					if s.deviceOK == nil && !s.probing && s.probedAt.IsZero() {
 						s.Probe(h)
 					}
 					kit.Note(c, gameHint()) // 按平台只写一句（11-30 critique：Mac、Windows 两套说明同时显示）
-					s.deviceLine(c, h)
-					// 没连上时「检测连接」是这一步的主按钮，「下一步」降成「先跳过」（11-30 critique：橙色主按钮在引导玩家跳过）
-					if s.deviceConnected() {
-						if kit.Secondary(c, "重新检测").Key("probe").AlignSelf(ui.Start).Disabled(s.probing).Clicked() {
-							s.Probe(h)
-						}
-					} else {
-						label := "检测连接"
-						if s.probing {
-							label = "检测中…"
-						}
-						if kit.PrimaryOff(c, label, s.probing).Key("probe").AlignSelf(ui.Start).Clicked() && !s.probing {
-							s.Probe(h)
-						}
+					if !s.deviceConnected() {
 						kit.Note(c, "暂时连不上也可以先跳过，之后在侧栏底部点击重试。")
 					}
 				case 2:
@@ -1424,11 +1425,7 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 		ui.Text(c, "AI 用在哪").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink).Padding(kit.S3, 0, 0, 0)
 		s.aiModeSection(c)
 	case 2:
-		ui.Text(c, "游戏连接").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
-		s.deviceLine(c, h)
-		if kit.Secondary(c, "检测连接").Key("probe").Disabled(s.probing || h.LiveJob() != "").Clicked() {
-			s.Probe(h)
-		}
+		s.deviceSelection(c, h, false)
 		ui.Text(c, "游戏账号密码（可选）").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink).Padding(kit.S3, 0, 0, 0)
 		s.secretsSection(c, h)
 		if s.d.StationPanel != nil {

@@ -38,6 +38,10 @@ _FRAME_HDR = struct.Struct(">II")
 
 
 def is_scrcpy_device(env: Mapping[str, str] | None = None) -> bool:
+    if env is None:
+        from .selection import apply_selected
+
+        apply_selected()
     src = os.environ if env is None else env
     return (src.get("HIRO_DEVICE") or "").strip().lower() == "scrcpy"
 
@@ -739,6 +743,7 @@ class ScrcpySessionHub:
             "adb": self.dev.adb,
             "virtual": self.dev.virtual,
             "persistent": self._persistent,
+            "display_id": getattr(self.dev, "display_id", None),
         }
 
     def _ensure_owner_watcher(self) -> None:
@@ -814,6 +819,8 @@ class ScrcpySessionHub:
                             "codec": self.dev.codec,
                             "virtual": self.dev.virtual,
                             "persistent": self._persistent,
+                            "display_id": getattr(self.dev, "display_id", None),
+                            "clients": self._clients,
                         },
                     )
                     continue
@@ -845,7 +852,10 @@ class ScrcpySessionHub:
                     return
 
                 try:
-                    if op in ("tap", "swipe"):
+                    if op == "prepare_app":
+                        self.dev.prepare_app()
+                        _send_msg(conn, {"ok": True})
+                    elif op in ("tap", "swipe"):
                         expected = (req["width"], req["height"]) if "width" in req and "height" in req else frame_size
                         if expected is not None:
                             current = self.dev.screenshot()

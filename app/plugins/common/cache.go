@@ -5,9 +5,24 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
+
+// LibraryRevision 在当前资料库变化时递增，用于让各插件刷新缓存。
+var LibraryRevision atomic.Uint64
+
+// ProfileHome 返回当前资料库目录；宿主未实现按资料库隔离时退回 Home。
+func ProfileHome(h plugin.Host) string {
+	if h == nil {
+		return ""
+	}
+	if scoped, ok := h.(interface{ ProfileHome() string }); ok {
+		return scoped.ProfileHome()
+	}
+	return h.Home()
+}
 
 // Entry 是资料库里一条记录的简要（catalog lookup 的 items 值）。
 type Entry struct {

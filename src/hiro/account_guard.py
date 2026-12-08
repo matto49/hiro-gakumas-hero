@@ -91,15 +91,27 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 
     from hiro.cli.cmd_info import import_inventory
+    from hiro.cli.home import hiro_home
+    from hiro.cli.paths import plan_path, refresh_plan_default
     from hiro.cli.store import open_store
     from hiro.loop.errors import ResumeBlocked
 
-    before = open_store().current_account()
+    store = open_store()
+    try:
+        bound = store.bound_account()
+        before = bound or store.current_account()
+    finally:
+        store.db.close()
     try:
         got = _try_read()
+        if bound and got.get("producer_id") and got.get("producer_id") != bound:
+            got = _try_read()
     except ResumeBlocked as e:  # 要人接手的停机：不能放行去开局
         return _stop(str(e), 1)
     pid = got.get("producer_id")
+    if bound and pid != bound:
+        message = "游戏账号与本设备绑定的资料库不一致" if pid else "未读出游戏账号，无法核对本设备绑定的资料库"
+        return _stop(f"{message}；请确认游戏账号，或在「设置 → 游戏与账号」更改绑定", EXIT_SWITCHED)
     if pid and before and pid != before:
         # 换号前防 OCR 误读：和旧 ID 只差一个字 / 只差易混淆字符，当同一账号；否则再读一次，两次一致才算换号
         if _similar(pid, before):
@@ -130,7 +142,10 @@ def main(argv: list[str] | None = None) -> int:
         return _exec(inner)
     import time
 
+    home = hiro_home()
+    previous_plan = plan_path(home)
     import_inventory("account", {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **got}, source="account_guard")
+    refresh_plan_default(home, previous_plan)
     if before is None or before == pid:
         logger.info("开局前核对账号：%s%s", pid, "（第一次识别，记下）" if before is None else "")
         return _exec(inner)

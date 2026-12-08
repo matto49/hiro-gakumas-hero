@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from hiro.cli import client
+from hiro.cli import client, paths
 from hiro.cli.jobs import KINDS, LIVE, LLM_VARS
 from hiro.cli.registry import Arg, CliError, Risk, command
 from hiro.state.modes import DEFAULT_FAMILY
@@ -269,7 +269,9 @@ def _check_formation_plan(a: dict) -> None:
             "--overwrite 要和 --idol 一起用（按这张偶像卡在这个模式的编成方案写进点名的号）",
             "带上 --idol <偶像卡编号> 再发起",
         )  # #192 CodeRabbit：没给偶像时走旧方案文件的核对，同意会被悄悄忽略
-    if consent and (env_plan == "off" or (env_plan and Path(env_plan).resolve() != paths.plan_path(home).resolve())):
+    current_plan = paths.plan_path(home)
+    profile_root = current_plan.parent
+    if consent and (env_plan == "off" or (env_plan and Path(env_plan).resolve() != current_plan.resolve())):
         raise CliError(
             "bad_overwrite",
             "现在用的是指定的方案文件（HIRO_FORMATION_PLAN），--overwrite 用不上",
@@ -277,9 +279,8 @@ def _check_formation_plan(a: dict) -> None:
         )  # #192 review：别悄悄忽略玩家的同意
     if env_plan == "off":
         return
-    # 显式指定了别的方案文件：照以前只核对偶像。指向当前方案的（paths.apply_to_process 补进进程环境的缺省值，
-    # 常驻服务出过一次方案后就一直在）不算显式
-    if env_plan and Path(env_plan).resolve() != paths.plan_path(home).resolve():
+    # 环境变量指向当前资料库的默认方案时，仍按当前资料库处理。
+    if env_plan and Path(env_plan).resolve() != current_plan.resolve():
         _check_plan_file(Path(env_plan), idol, kind, given)
         return
     todo = [w for w in ("support", "memory") if not given[w]]  # 开局给了编成号的那样直接用游戏里编好的，不用写
@@ -299,22 +300,22 @@ def _check_formation_plan(a: dict) -> None:
     if idol:
         # 这张卡在这个模式的方案文件在、但读不出来：别当成没方案自动出一份、也别让 find_plan 退回当前方案后 save_plan 写到这个路径上，
         # 都会把它盖掉。放在 find_plan 之前查（CodeRabbit #270 cmd_run.py:281、#273）
-        key = fp.plan_key_path(home, idol, kind)
+        key = fp.plan_key_path(profile_root, idol, kind)
         if key.is_file() and fp.load(key) is None:
             raise CliError(
                 "plan_unreadable",
                 "这张偶像卡在这个模式的编成方案读不出来",
                 f"文件是 {key}，自动出新方案会覆盖它；要留着先备份或修好，不要了就删掉它再开局",
             )
-    found = fp.find_plan(home, idol, kind) if idol else None
+    found = fp.find_plan(profile_root, idol, kind) if idol else None
     if found is None:
         if not idol:
-            _check_plan_file(paths.plan_path(home), idol, kind, given)
+            _check_plan_file(current_plan, idol, kind, given)
             return
         from hiro.cli.cmd_plan import make_plan
         from hiro.cli.registry import CliError as _E
 
-        s_set, m_set = fp.inherited_sets(home, kind)  # 没指定的沿用这个模式上一份方案的位号
+        s_set, m_set = fp.inherited_sets(profile_root, kind)  # 没指定的沿用这个模式上一份方案的位号
         if sv := explicit["support"]:
             s_set = int(sv)
         if mv := explicit["memory"]:
@@ -339,7 +340,7 @@ def _check_formation_plan(a: dict) -> None:
         raise not_written(plan, name, f"已按社区攻略给「{name}」出了这个模式的开局编成方案")
     plan, path = found
     if path != paths.plan_path(home):
-        fp.activate(home, plan)  # 开局核对、写编成都读当前方案
+        fp.activate(profile_root, plan)  # 开局核对、写编成都读当前方案
     base, (plan, _) = plan, fp.apply_consent(plan, kind, consent)
     name = (plan.get("idol") or {}).get("name") or idol
     if _auto_formation() and _prepare_in_job(a, home, plan, kind, todo, base=base):
@@ -424,7 +425,11 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
             for w, n in picked.items():
                 plan[w] = dict(plan.get(w) or {}, set=n)
             if picked:
-                fp.save_plan(home, dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}), kind)
+                fp.save_plan(
+                    paths.profile(home).directory,
+                    dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}),
+                    kind,
+                )
                 steps.append(
                     "自动写入"
                     + "、".join(
@@ -448,8 +453,6 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
         return False
     if "memory" in missing or "memory" in fp.unwritten(plan, kind, todo):
         # 要写回忆：库存扫描之后又打过培育、或方案比扫描旧，就在出确认卡之前说清楚（手动写编成那条路同样的检查，CodeRabbit #95）
-        from hiro.cli import paths
-
         _check_memory_freshness(paths.plan_path(home), home)
     a["prepare"] = True
     a["prepare_what"] = ",".join(todo)
@@ -502,10 +505,9 @@ def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str
     for w, n in picked.items():
         plan[w] = dict(plan.get(w) or {}, set=n)
     if picked:
-        fp.save_plan(home, dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}), kind)
+        planned = dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()})
+        fp.save_plan(paths.profile(home).directory, planned, kind)
     if "memory" in left:
-        from hiro.cli import paths
-
         _check_memory_freshness(paths.plan_path(home), home)
 
     def blank(w: str) -> bool:
@@ -539,10 +541,12 @@ def pick_reserved(home: Path, kind: str, what: str, rows: list, *, idol: str | N
     玩家自己的（允许覆盖）> 别的偶像方案占着的里最早写的；同档挑小号。rows：最近一次可信的编成位读数（可以是空的）。"""
     from hiro.brain import formation_plan as fp
 
+    root = paths.profile(home).directory
+
     def rank(n: int) -> tuple:
         if any(r.get("kind") == what and r.get("set") == n and r.get("filled") == 0 for r in rows):
             return (0, "", n)
-        held = fp.holders(home, kind, what, n, skip=idol)
+        held = fp.holders(root, kind, what, n, skip=idol)
         if held:
             return (3, held[-1], n)
         return (1 if slot_written_by_us(home, kind, what, n) else 2, "", n)
@@ -564,10 +568,10 @@ def slot_written_by_us(home: Path, kind: str, what: str, n) -> bool:
 
     if n is None:
         return False
-    if int(n) in fp.recorded_slots(home, kind, what):
+    current = paths.plan_path(home)
+    if int(n) in fp.recorded_slots(current.parent, kind, what):
         return True
-    files = list((home / "plans" / kind).glob("*.json")) if (home / "plans" / kind).is_dir() else []
-    for f in [*files, paths.plan_path(home)]:
+    for f in [*(current.parent / "plans" / kind).glob("*.json"), current]:
         w = ((fp.load(f) or {}).get("written") or {}).get(kind) or {}
         if what in (w.get("what") or ()) and w.get(f"{what}_set") == n:
             return True
@@ -735,10 +739,14 @@ def _wrote_formation_since(scanned_at: str | None, mode: str) -> bool:
         t0 = time.mktime(time.strptime(scanned_at or "", "%Y-%m-%d %H:%M:%S"))
     except ValueError:
         return True
-    for f in jobs_dir(hiro_home()).glob("*/job.json"):
+    home = hiro_home()
+    scope = paths.profile(home)
+    for f in jobs_dir(home).glob("*/job.json"):
         try:
             j = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        if not scope.owns(j):
             continue
         p = j.get("params") or {}
         # 写编成任务（对照不算），和带 prepare 的开局任务（任务里先写编成，CodeRabbit #95）都算

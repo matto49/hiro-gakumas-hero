@@ -65,9 +65,11 @@ func defaultDiff(kind string) string {
 type idol = common.IdolItem
 
 type state struct {
-	moreOpen bool // 开局页「更多设置」（刷回忆、考试出牌）展开了
-	mode     int
-	resume   bool
+	profileRevision uint64
+	deviceIdentity  common.DeviceIdentity
+	moreOpen        bool // 开局页「更多设置」（刷回忆、考试出牌）展开了
+	mode            int
+	resume          bool
 	// 刷回忆（只有「初」，HIRO_FARM=bad，实验）：BAD 育成、目标评价 B；farmTarget 是转写目标技能卡 id（可空）
 	farm       bool
 	farmTarget string
@@ -198,7 +200,7 @@ func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.Explain
 
 // New 建开局插件。
 func New() *plugin.Plugin {
-	s := &state{mode: 1}
+	s := &state{mode: 1, profileRevision: common.LibraryRevision.Load()}
 	cat := common.Shared
 	return &plugin.Plugin{
 		ID:    "start",
@@ -545,7 +547,24 @@ func intOr(p *int) string {
 
 // ---- 面板 ----
 
+func (s *state) syncProfile() {
+	if rev := common.LibraryRevision.Load(); s.profileRevision != rev {
+		*s = state{mode: 1, profileRevision: rev}
+	}
+}
+
+func (s *state) deviceButtonLabel(h plugin.Host) string {
+	if label := s.deviceIdentity.Label(h); label != "" {
+		return "已选育成设备：" + label + " · 更改"
+	}
+	return "选择育成设备"
+}
+
 func (s *state) panel(c *ui.Context, h plugin.Host) {
+	s.syncProfile()
+	if kit.Secondary(c, s.deviceButtonLabel(h)).Clicked() {
+		h.OpenPanel("settings", "game")
+	}
 	s.search.load(h) // 「更多设置」收起时也要按存着的考试出牌算摘要和命令（#270 审查：原来只在展开时读）
 	m := modes[s.mode]
 	kit.Section(c, "模式")
@@ -960,17 +979,22 @@ func shortIdol(name string) string {
 }
 
 func (s *state) loadRecent(h plugin.Host) {
+	s.syncProfile()
 	if s.recentLoading || (!s.recentAt.IsZero() && h.Now().Sub(s.recentAt) < time.Minute) {
 		return
 	}
 	s.recentLoading = true
 	gen := s.recentGen
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var st struct {
 			Recent []plugin.Job `json:"recent"`
 		}
 		err := h.Call(context.Background(), []string{"run", "status"}).Decode(&st)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.recentLoading, s.recentAt, s.recentFail = false, h.Now(), err != nil
 			if err == nil { // 读失败保留上次读到的（#248 复审：原来清成空，「接着打」就退回 H.I.F）
 				s.recentOK = true

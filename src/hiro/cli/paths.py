@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import hiro
@@ -11,17 +13,56 @@ import hiro
 REPO = Path(hiro.__file__).resolve().parents[2]
 
 
+@dataclass(frozen=True)
+class Profile:
+    directory: Path
+    account: str | None = None
+    device: str | None = None
+
+    def owns(self, job: dict) -> bool:
+        if self.device is None:
+            return True
+        if self.account is not None:
+            return job.get("account") == self.account
+        return not job.get("account") and job.get("device_key") == self.device
+
+
+def profile(home: Path) -> Profile:
+    """按当前资料库决定目录；同账号共用目录，尚未识别时使用本设备目录。"""
+    from hiro.cli.store import Store
+    from hiro.devices.selection import library_device_key, load
+
+    selected = load(home)
+    if selected is None:
+        return Profile(home)
+    device = library_device_key(selected)
+    account = None
+    db = home / "hiro.db"
+    if db.is_file():
+        store = Store(db)
+        try:
+            account = store.current_account()
+        finally:
+            store.db.close()
+    kind, key = ("accounts", account) if account else ("devices", device)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", key)
+    return Profile(home / "profiles" / kind / name, account, device)
+
+
 def plan_path(home: Path) -> Path:
-    return home / "formation-plan.json"
+    return profile(home).directory / "formation-plan.json"
 
 
-def runtime_env(home: Path) -> dict[str, str]:
-    """要补的环境变量：主数据（安装脚本下到仓库的 resources/game_data）、自建素材、编成方案（放在 HIRO_HOME）。"""
+def _asset_env() -> dict[str, str]:
     return {
         "HIRO_KAA_GAME_DATA": str(REPO / "resources" / "game_data"),
         "HIRO_USER_ASSETS": str(REPO / "resources" / "user_assets"),
-        "HIRO_FORMATION_PLAN": str(plan_path(home)),
     }
+
+
+def runtime_env(home: Path) -> dict[str, str]:
+    """任务进程用的素材路径与当前资料库方案。"""
+    return {**_asset_env(), "HIRO_FORMATION_PLAN": str(plan_path(home))}
 
 
 def apply_defaults(env: dict, home: Path) -> dict:
@@ -33,4 +74,12 @@ def apply_defaults(env: dict, home: Path) -> dict:
 
 def apply_to_process(home: Path) -> None:
     """命令行进程自己也要读主数据（出编成方案）时用。"""
-    apply_defaults(os.environ, home)  # type: ignore[arg-type]
+    for k, v in _asset_env().items():
+        if not os.environ.get(k):
+            os.environ[k] = v
+
+
+def refresh_plan_default(home: Path, previous: Path) -> None:
+    """扫描识别出账号后，跟随新的资料库；显式指定的方案和 off 保持原样。"""
+    if os.environ.get("HIRO_FORMATION_PLAN") == str(previous):
+        os.environ["HIRO_FORMATION_PLAN"] = str(plan_path(home))

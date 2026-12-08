@@ -21,6 +21,7 @@ from pathlib import Path
 
 from hiro.cli.home import ensure_home
 from hiro.cli.jobs import KINDS, LIVE, RESUME_CHAIN, Job, jobs_dir
+from hiro.devices.base import DeviceError
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,9 @@ class Manager:
     def __init__(self, home: Path):
         self.home = home
         self.lock = threading.Lock()
+        from hiro.devices.selection import apply_selected
+
+        apply_selected(home)
         self.current: Job | None = None
         self.jobs: dict[str, Job] = {}
         self._mark_lost()
@@ -86,17 +90,24 @@ class Manager:
                 p.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
                 (p.parent / "pause.flag").unlink(missing_ok=True)
 
-    def _recent(self) -> list[dict]:
+    def _recent(self, scope=None) -> list[dict]:
+        from hiro.cli.paths import profile
+
+        scope = scope or profile(self.home)
         recs = []
-        for p in sorted(jobs_dir(self.home).glob("*/job.json"), reverse=True)[:RECENT]:
+        for p in sorted(jobs_dir(self.home).glob("*/job.json"), reverse=True):
             job = self.jobs.get(p.parent.name)
             if job:
-                recs.append(job.describe())
-                continue
-            try:
-                recs.append(json.loads(p.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                continue
+                rec = job.describe()
+            else:
+                try:
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+            if scope.owns(rec):
+                recs.append(rec)
+                if len(recs) >= RECENT:
+                    break
         return recs
 
     def _resume_task_hint(self) -> str | None:
@@ -116,8 +127,17 @@ class Manager:
         )
 
     def status(self) -> dict:
+        from hiro.cli.paths import profile
+
         cur = self.current if self.current and self.current.state in LIVE + ("stopping",) else None
-        return {"current": cur.describe() if cur else None, "recent": self._recent()}
+        scope = profile(self.home)
+        out = {
+            "current": cur.describe() if cur else None,
+            "recent": self._recent(scope),
+        }
+        if scope.device is not None:
+            out["profile_home"] = str(scope.directory)
+        return out
 
     def start(self, kind: str, params: dict, llm_env: dict | None = None) -> dict:
         if kind not in KINDS:
@@ -135,7 +155,7 @@ class Manager:
             self.current = job
             try:
                 job.start()
-            except OSError as e:
+            except (OSError, DeviceError) as e:
                 job.state = "failed"
                 job.reason = f"任务没能启动：{e}"
                 job.emit("failed", job.reason, reason=job.reason)
@@ -145,6 +165,12 @@ class Manager:
 
     def _exited(self, job: Job) -> None:
         self._exited_report(job)
+        if job.kind.name == "collect-all" and job.exit_code == 0 and job.device_key:
+            from hiro.cli.paths import profile
+
+            scope = profile(self.home)
+            if scope.device == job.device_key:
+                job.account = scope.account
         # 设置「存储空间」：不保存截图时正常结束的删光，再按保留天数 / 自动清理上限清理（用户 11-28）。
         # 放到后台线程：清理要遍历整个 HIRO_HOME、可能删几个 GB，同步跑会卡住结束事件和状态，这期间开不了下一个任务（#215 review）
         ok = job.exit_code == 0 and job.state != "stopping"  # 状态这时还没改
@@ -271,6 +297,26 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 res = {"ok": True, "data": {"pid": os.getpid()}}
             elif path == "status":
                 res = {"ok": True, "data": mgr.status()}
+            elif path in ("device/list", "device/select", "device/prepare", "device/alias", "device/bind"):
+                from hiro.devices import selection
+
+                try:
+                    with mgr.lock:
+                        if path == "device/list":
+                            data = {**selection.discover(), **selection.library_options(mgr.home)}
+                        elif path == "device/select":
+                            data = selection.select(mgr, body)
+                        elif path == "device/alias":
+                            data = selection.rename(mgr.home, body)
+                        elif path == "device/bind":
+                            data = selection.bind(mgr, body)
+                        else:
+                            if mgr.current is not None and mgr.current.state in (*LIVE, "stopping"):
+                                raise ValueError("有任务正在使用设备，请先结束任务再连接游戏")
+                            data = selection.prepare(confirm_restart=bool(body.get("confirm_restart")))
+                    res = {"ok": True, "data": data}
+                except (ValueError, DeviceError, OSError) as exc:
+                    res = _err("device", str(exc))
             elif path == "start":
                 res = mgr.start(body.get("kind", ""), body.get("params") or {}, body.get("llm_env") or {})
             elif path == "run/prepare-start":

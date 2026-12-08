@@ -167,20 +167,21 @@ func decode(s string, v any) error { return json.Unmarshal([]byte(s), v) }
 var scenarios = [][2]string{{"hif", "H.I.F"}, {"hajime", "初"}, {"nia", "N.I.A"}}
 
 type state struct {
-	plan     *Summary
-	loading  bool
-	reload   bool // 读取进行中又有人要重读（任务结束）：这次读完再读一次，最终显示最新状态
-	err      string
-	noPlan   bool   // 还没生成过方案（CLI 的 no_plan）：画空状态，不当出错（11-30 改后 critique P1）
-	cardSeen string // 没方案时对话里出过的方案卡（Created）：每张只触发一次重读，读回来还是 no_plan 也不会每帧重读
-	scenario int
-	modeSet  bool // 编成页的模式已经按读到的方案定过（或用户自己选过）：不再跟着方案改
-	attr     int  // 0 自动 1 Vo 2 Da 3 Vi
-	spMain   int  // 主属性 SP 卡至少几张（缺省 2）
-	spSub    int  // 副属性 SP 卡至少几张（缺省 1）
-	busy     bool
-	genOpen  bool   // 方案卡里「重新生成…」展开了
-	genErr   string // 生成时的错误：写在生成按钮旁边，不放页顶
+	profileRevision uint64
+	plan            *Summary
+	loading         bool
+	reload          bool // 读取进行中又有人要重读（任务结束）：这次读完再读一次，最终显示最新状态
+	err             string
+	noPlan          bool   // 还没生成过方案（CLI 的 no_plan）：画空状态，不当出错（11-30 改后 critique P1）
+	cardSeen        string // 没方案时对话里出过的方案卡（Created）：每张只触发一次重读，读回来还是 no_plan 也不会每帧重读
+	scenario        int
+	modeSet         bool // 编成页的模式已经按读到的方案定过（或用户自己选过）：不再跟着方案改
+	attr            int  // 0 自动 1 Vo 2 Da 3 Vi
+	spMain          int  // 主属性 SP 卡至少几张（缺省 2）
+	spSub           int  // 副属性 SP 卡至少几张（缺省 1）
+	busy            bool
+	genOpen         bool   // 方案卡里「重新生成…」展开了
+	genErr          string // 生成时的错误：写在生成按钮旁边，不放页顶
 	// 写入游戏选的编成号（方案读到时取方案里的；和方案不一样时写入前先 plan set-slots 改方案）、下拉框显示的那一项；
 	// setsFor 是取过号的那份方案（Created|Mode），同一份重读时不覆盖玩家选的号。slots 是读过的编成位现状（哪些空着）
 	supSet, memSet   string
@@ -213,8 +214,14 @@ type slotRow struct {
 }
 
 func newState() *state {
-	return &state{scenario: 1, spMain: 2, spSub: 1, reg: map[string]*regSlots{}, regLoading: map[string]bool{}, regErr: map[string]string{},
+	return &state{profileRevision: common.LibraryRevision.Load(), scenario: 1, spMain: 2, spSub: 1, reg: map[string]*regSlots{}, regLoading: map[string]bool{}, regErr: map[string]string{},
 		open: map[string]bool{}}
+}
+
+func (s *state) syncProfile() {
+	if s.profileRevision != common.LibraryRevision.Load() {
+		*s = *newState()
+	}
 }
 
 // New 建编成方案插件。
@@ -260,6 +267,7 @@ func New() *plugin.Plugin {
 
 // onJobEnd 是任务结束时的善后（原 OnJobEnd）。
 func (s *state) onJobEnd(h plugin.Host, v *plugin.JobView) {
+	s.syncProfile()
 	if v == nil || v.Job == nil {
 		return
 	}
@@ -390,16 +398,21 @@ func compactTiles(c *ui.Context, h plugin.Host, p *Summary, names map[string]*co
 }
 
 func (s *state) load(h plugin.Host) {
+	s.syncProfile()
 	if s.loading {
 		s.reload = true
 		return
 	}
 	s.loading = true
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var p Summary
 		r := h.Call(context.Background(), []string{"plan", "show"})
 		err := r.Decode(&p)
 		return func() {
+			if rev != common.LibraryRevision.Load() {
+				return
+			}
 			s.loading = false
 			if s.reload { // 读的途中又要重读：这份可能是任务结束前的，应用完再读一次
 				s.reload = false

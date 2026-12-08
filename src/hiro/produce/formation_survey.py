@@ -249,12 +249,13 @@ def main() -> int:
     import os
 
     from hiro.brain.formation_names import record_seen
+    from hiro.brain.formation_plan import home_of
 
     raw = (os.environ.get("HIRO_FORMATION_PLAN") or "conf/formation-plan.json").strip()
     try:  # 编成登记：游戏里每个号现在叫什么、有几格（用户 11-28）；方案关掉（off）时不记，免得写到当前目录
         if raw.lower() != "off":
             for mode in out.get("modes") or [args.mode]:
-                record_seen(Path(raw).parent, mode, [r for r in out["sets"] if r.get("mode", mode) == mode])
+                record_seen(home_of(Path(raw)), mode, [r for r in out["sets"] if r.get("mode", mode) == mode])
     except OSError as e:
         logging.getLogger(__name__).warning("编成登记没写成：%s", e)
     for s in out.get("skipped") or []:

@@ -5,6 +5,8 @@
 from hiro import account_guard as ag
 from hiro.cli.store import Store
 
+import pytest
+
 
 def _run(monkeypatch, tmp_path, current, seen):
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
@@ -61,6 +63,36 @@ def test_scan_continues_after_switch(monkeypatch, tmp_path):
     monkeypatch.setattr(ag, "_exec", lambda argv: calls.append(argv) or 0)
     assert ag.main(["--continue", "--", "python", "-m", "hiro.produce.idol_scan"]) == 0
     assert calls and Store(tmp_path / "hiro.db").current_account() == "LHLB56ZP"
+
+
+@pytest.mark.parametrize("seen,allowed", [("GAMEAAA1", True), ("GAMEAAA2", False), (None, False)])
+def test_bound_library_requires_verified_game_account(monkeypatch, tmp_path, seen, allowed):
+    from hiro.cli.cmd_info import import_inventory
+    from hiro.devices import selection
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    monkeypatch.setenv("HIRO_ADB", "TEST")
+    st = Store(tmp_path / "hiro.db")
+    try:
+        st.switch_account("GAMEAAA1")
+        original = st.save_snapshot("account", [{"name": "Before"}], "scan")
+        selection.save(tmp_path, {"backend": "scrcpy", "serial": "TEST"})
+        st.bind_library("serial:TEST", "GAMEAAA1")
+        monkeypatch.setattr(ag, "_read_account", lambda: {"producer_id": seen, "name": "Fresh"})
+        ran = []
+        monkeypatch.setattr(ag, "_exec", lambda argv: ran.append(argv) or 0)
+        assert ag.main(["--continue", "--", "scan"]) == (0 if allowed else ag.EXIT_SWITCHED)
+        assert bool(ran) is allowed
+        assert st.current_account() == "GAMEAAA1"
+        if not allowed:
+            with pytest.raises(ValueError, match="账号"):
+                import_inventory("account", {"producer_id": seen, "name": "Wrong"}, source="scan")
+            assert st.latest("account")[0]["snapshot"] == original
+        st.bind_library("serial:TEST", "")
+        assert st.current_account() == ("GAMEAAA1" if allowed else None)
+    finally:
+        st.db.close()
 
 
 def test_jobs_wrap_scans_with_continue(monkeypatch, tmp_path):

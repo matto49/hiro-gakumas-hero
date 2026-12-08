@@ -19,4 +19,12 @@ def ingest(job) -> None:
     except (OSError, ValueError, KeyError) as e:
         job.emit("import_failed", f"扫描结果导入失败：{e}")
         return
+    if kind == "account" and r.get("account"):
+        job.account = r["account"]
+    elif getattr(job, "device_key", None):
+        from hiro.cli.paths import profile
+
+        scope = profile(job.dir.parent.parent)
+        if scope.device == job.device_key:
+            job.account = scope.account
     job.emit("imported", f"已更新信息库：{r['count']} 条", kind=kind, count=r["count"])

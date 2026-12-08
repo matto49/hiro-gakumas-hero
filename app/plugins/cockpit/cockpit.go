@@ -22,7 +22,8 @@ import (
 const MaxStreamSteps = 30
 
 type state struct {
-	busy map[string]bool // 正在发控制命令的任务
+	profileRevision uint64
+	busy            map[string]bool // 正在发控制命令的任务
 	// stopArm 是点过一次「停止」、在等第二下的任务和点的时间（用户 12-01 定：停止要二次确认，误点会停掉一局 40 分钟的培育）
 	stopArm map[string]time.Time
 	review  map[string]string

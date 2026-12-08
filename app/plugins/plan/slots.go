@@ -14,6 +14,7 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/labels"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 // regSlot 是编成登记里的一个号。
@@ -69,11 +70,12 @@ func (s *state) loadReg(h plugin.Host, mode string) {
 	}
 	s.regLoading[mode] = true
 	gen := s.regGen
+	rev := s.profileRevision
 	h.Go(func() func() {
 		var d regSlots
 		err := h.Call(context.Background(), []string{"plan", "slots", "--mode", mode}).Decode(&d)
 		return func() {
-			if gen != s.regGen { // 读的途中登记清空过（写了编成）：这份是旧的，丢掉，下次画的时候重读
+			if rev != common.LibraryRevision.Load() || gen != s.regGen { // 换库或清空前发出的结果不再适用
 				return
 			}
 			s.regLoading[mode] = false

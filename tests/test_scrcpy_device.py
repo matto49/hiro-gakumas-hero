@@ -36,6 +36,11 @@ _PACKET_FLAG_CONFIG = 1 << 62
 _PACKET_FLAG_KEY_FRAME = 1 << 61
 
 
+@pytest.fixture(autouse=True)
+def isolated_device_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path / "hiro-home"))
+
+
 def test_windows_scrcpy_hub_launch_does_not_disable_no_window(monkeypatch):
     monkeypatch.setattr(scrcpy_session.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
@@ -240,7 +245,28 @@ def test_h265_virtual_display_end_to_end_rotation_and_controls(tmp_path: Path):
     adb_calls: list[list[str]] = []
     launched: list[_FakeProc] = []
 
+    android = {"displays": 0, "tasks": 0}
+
     def fake_run(argv: list[str], timeout: float):
+        if argv[-2:] == ["dumpsys", "display"]:
+            android["displays"] += 1
+            return (
+                0,
+                (b"" if android["displays"] == 1 else b'DisplayInfo{"scrcpy", displayId 42, real 720 x 1280}'),
+                b"",
+            )
+        if argv[-3:] == ["am", "stack", "list"]:
+            android["tasks"] += 1
+            return (
+                0,
+                (
+                    b""
+                    if android["tasks"] == 1
+                    else f"RootTask id=11 displayId=42\n taskId=11: {PACKAGE}/.MainActivity".encode()
+                ),
+                b"",
+            )
+
         adb_calls.append(argv)
         if argv[1:] == ["devices"]:
             return 0, b"List of devices attached\nR52W300TEST\tdevice\n", b""
@@ -470,8 +496,21 @@ def _make_hub_rig(tmp_path: Path, *, pin: bool = False, filename: str = "session
     cfg, vcl = _split_annexb_config(_encode_frame(720, 1280, (40, 160, 80), "h265"), "h265")
     fake = _FakeScrcpyServer(CODEC_H265, 720, 1280, cfg, vcl)
     events: list[str] = []
+    inventory = {"displays": 0, "tasks": 0}
 
     def fake_run(argv: list[str], timeout: float):
+        if "dumpsys" in argv and "display" in argv:
+            inventory["displays"] += 1
+            return 0, b"" if inventory["displays"] == 1 else b'DisplayInfo{"scrcpy", displayId 42, ...}', b""
+        if "stack" in argv and "list" in argv:
+            inventory["tasks"] += 1
+            return (
+                0,
+                b""
+                if inventory["tasks"] == 1
+                else f"RootTask id=11 displayId=42\n taskId=11: {PACKAGE}/.MainActivity".encode(),
+                b"",
+            )
         if "get-state" in argv:
             return 0, b"device\n", b""
         if "forward" in argv and "--remove" in argv:

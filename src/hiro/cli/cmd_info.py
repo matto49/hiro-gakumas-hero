@@ -197,6 +197,8 @@ def import_inventory(kind: str, inv: dict, source: str) -> dict:
 
         scanned_at = datetime.fromtimestamp(inv["generated"]).strftime("%Y-%m-%d %H:%M:%S")
     out: dict = {}
+    if kind == "account" and not inv.get("producer_id") and st.bound_account():
+        raise ValueError("未读出游戏账号，请停在游戏首页后重新扫描")
     if kind == "account" and (pid := inv.get("producer_id")):
         # 默认切换：读到哪个账号，信息库就切到哪个账号（之后的扫描记在它名下、查询只看它的）
         if st.switch_account(pid):
@@ -267,7 +269,13 @@ def _summary(args: dict) -> dict:
         kinds["memories"] = {"count": sum(v["count"] for v in cov.values()), "complete": st.slice_summary()["done"] == len(SLICES),
                              "scanned_at": max(v["scanned_at"] for v in cov.values())}  # fmt: skip
     meta, rows = st.latest("account")
-    return {"account": rows[0] if rows else None, "kinds": kinds}
+    scope = st.library_scope()
+    library = {"account": scope["account"], "source": scope["source"]}
+    if scope["account"] and (alias := st.metadata(f"account_alias:{scope['account']}")):
+        library["alias"] = alias
+    if scope["device"] and (alias := st.metadata(f"device_alias:{scope['device']}")):
+        library["device_alias"] = alias
+    return {"account": rows[0] if rows else None, "kinds": kinds, "library": library}
 
 
 @command(
