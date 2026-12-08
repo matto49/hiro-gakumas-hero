@@ -25,7 +25,9 @@ EMPTY_CONFIRM_GAP = (
     0.4  # 看着是空编成：隔这么久再截一帧核对（实机连拍 12-09：翻号后约 0.6 s 格子滑完，ensure_set 读稳编号时已过）
 )
 EMPTY_STABLE_DIFF = 2.0  # 两帧格区平均像素差不超过这个算不动
-_EMPTY_ROI = {"support": (640, 930), "memory": (222, 352)}  # 格区 y 范围（720x1280）：支援卡 5 格 / 回忆 4 个大图标
+_SUPPORT_ROI = (640, 930)  # 支援卡 5 格所在的 y 范围（720x1280）；回忆用大图标的 MEMORY_ICON_Y..+SIZE
+EMPTY_ICON_MEAN_MIN = 200  # 回忆「未設定」图标是亮灰白（实机均值 245–250）；黑帧（锁屏时拿黑帧顶上）是 0
+EMPTY_ICON_STD_MIN = 5.0  # 空图标有一点纹理（实机标准差 11–12）；纯色帧是 0
 
 
 def support_row(page: dict) -> tuple[int, list]:
@@ -40,6 +42,7 @@ def memory_row(reads: list[dict]) -> tuple[int, list]:
 
 def _looks_empty(kind: str, img, read_icons) -> list | None:
     """这一帧看着是空编成：支援卡 5 格都是「＋」（像素），回忆 4 个大图标都是「未設定」灰底。是就返回空的 cards，不是 None。"""
+    import cv2
     import numpy as np
 
     if not isinstance(img, np.ndarray) or img.shape[:2] != (1280, 720):
@@ -50,8 +53,19 @@ def _looks_empty(kind: str, img, read_icons) -> list | None:
         return [None] * len(FORMATION_TILES) if formation_tiles_empty(img) else None
     from hiro.produce import formation_menu as fm
 
-    reads = (read_icons or fm.read_memory_icons)(img)
-    return memory_row(reads)[1] if reads and all(r.get("empty") for r in reads) else None
+    if read_icons is not None:  # 调用方给了自己的读法（测试替身）：照它的 empty
+        reads = read_icons(img)
+        return memory_row(reads)[1] if reads and all(r.get("empty") for r in reads) else None
+    # 只看 4 个大图标的灰度（不跑整套图标识别，复核 12-09：有卡的号每号多识别一遍约 0.14 s）：
+    # 和 read_memory_icons 一样按标准差 < MEMORY_EMPTY_STD 判「未設定」，另外要亮（排除黑帧）、有点纹理（排除纯色帧）
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    y, size = fm.MEMORY_ICON_Y, fm.MEMORY_ICON_SIZE
+    for x in fm.MEMORY_ICON_X:
+        icon = gray[y : y + size, x : x + size]
+        std = float(icon.std())
+        if not (EMPTY_ICON_STD_MIN <= std < fm.MEMORY_EMPTY_STD and float(icon.mean()) >= EMPTY_ICON_MEAN_MIN):
+            return None
+    return [None] * len(fm.MEMORY_ICON_X)
 
 
 def _confirmed_empty(dev, kind: str, img, read_icons) -> tuple[int, list] | None:
@@ -67,7 +81,12 @@ def _confirmed_empty(dev, kind: str, img, read_icons) -> tuple[int, list] | None
     cards = _looks_empty(kind, img2, read_icons)
     if cards is None:
         return None
-    y1, y2 = _EMPTY_ROI[kind]
+    if kind == "support":
+        y1, y2 = _SUPPORT_ROI
+    else:
+        from hiro.produce import formation_menu as fm
+
+        y1, y2 = fm.MEMORY_ICON_Y, fm.MEMORY_ICON_Y + fm.MEMORY_ICON_SIZE
     if float(np.abs(img[y1:y2].astype(np.int16) - img2[y1:y2].astype(np.int16)).mean()) > EMPTY_STABLE_DIFF:
         return None
     return 0, cards

@@ -883,3 +883,41 @@ def test_empty_memory_sets_confirmed_by_pixels_without_going_back(monkeypatch):
     out = formation_survey.survey(dev, "nia", kinds=("memory",), sets=(1, 2, 3), read_icons=icons)
     assert moves == [1, 2, 3] and settled == []
     assert out["complete"] and [r["filled"] for r in out["sets"]] == [4, 0, 0]
+
+
+@pytest.mark.fixtures
+@pytest.mark.parametrize(
+    ("kind", "name"), [("support", "hajime-support13-acct3.jpg"), ("memory", "nia-memory17-empty-dmm-20261208.jpg")]
+)
+def test_empty_looking_frames_that_differ_are_not_confirmed(kind, name):
+    """复核（12-09）：两帧都像空编成、但格区在变（过场 / 贴图晚到）：不确认。回忆原来核对的 y 范围写成了图标的 x（222–352），看不到图标。"""
+    img = _formation_frame(name)
+    y1, y2 = {"support": (640, 930), "memory": (345, 475)}[kind]  # 只动格子 / 大图标那一条（别的地方不变）
+    moved = img.copy()
+    moved[y1:y2] = np.roll(img[y1:y2], 6, axis=1)  # 格子横移 6 像素：仍像空的，但格区两帧差很大
+    dev = SimpleNamespace(shoot=lambda: moved, sleep=lambda _: None)
+    assert formation_survey._looks_empty(kind, moved, None) is not None
+    assert formation_survey._confirmed_empty(dev, kind, img, None) is None
+
+
+def test_black_frames_are_not_an_empty_memory_set():
+    """复核（12-09）：Mac 锁屏时截图拿全黑帧顶上：回忆 4 个图标标准差都是 0，原来算全空，两帧 0.4 s 就确认成空编成。"""
+    black = np.zeros((1280, 720, 3), np.uint8)
+    dev = SimpleNamespace(shoot=lambda: black, sleep=lambda _: None)
+    assert formation_survey._confirmed_empty(dev, "memory", black, None) is None
+    white = np.full((1280, 720, 3), 255, np.uint8)
+    assert formation_survey._looks_empty("memory", white, None) is None
+
+
+@pytest.mark.fixtures
+def test_memory_empty_check_is_pixels_only(monkeypatch):
+    """复核（12-09）：判空只看 4 个图标灰度，不跑整套图标识别（有卡的号原来每号在主线程多识别一遍，约 0.14 s）。"""
+
+    def boom(img):
+        raise AssertionError("判空不该调识别")
+
+    monkeypatch.setattr(fm, "read_memory_icons", boom)
+    empty = _formation_frame("nia-memory17-empty-dmm-20261208.jpg")
+    full = _formation_frame("hif-memory1.jpg")
+    assert formation_survey._looks_empty("memory", empty, None) == [None] * 4
+    assert formation_survey._looks_empty("memory", full, None) is None
