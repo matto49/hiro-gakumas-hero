@@ -1050,7 +1050,7 @@ def test_switching_tab_drops_the_cached_set(game, monkeypatch):
     menu.ensure_tab("memory")
     n = _count_ocr(dev)
     menu.ensure_set(3)
-    assert n["ocr"] >= 5  # 换了页签：不用上一页签的缓存
+    assert n["ocr"] >= 3  # 换了页签：不用上一页签的缓存（开头读稳 2 次 + 点后认页 1 次；用缓存时只有 1 次）
 
 
 def test_cached_set_needs_the_same_menu_page_not_just_the_dots():
@@ -1069,3 +1069,22 @@ def test_cached_set_needs_the_same_menu_page_not_just_the_dots():
     other = cv2.resize(cv2.imread(str(other_p)), (720, 1280))
     assert fm._same_menu_page(menu_img, menu_img.copy())
     assert not fm._same_menu_page(menu_img, other)
+
+
+def test_arrow_step_waits_on_dots_then_reads_page_once(game, monkeypatch):
+    """探索（12-09）：点箭头后要整屏 OCR 等号变（≥1 次）+ 读稳（2 次 + 0.5 s），而读号本来就优先信底部圆点（N217）。
+    现在点完先看圆点（像素）：连续两帧是目标号（同一页）就只做 1 次 OCR 认页。"""
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(1)
+    n = _count_ocr(dev)
+    assert menu.ensure_set(4)["number"] == 4 and g.number == 4
+    assert n["ocr"] <= 3  # 翻 3 步：每步 1 次（原来每步 ≥ 3 次）
+
+
+def test_arrow_step_falls_back_when_dots_unreadable(game, monkeypatch):
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: None)
+    menu = fm.Menu(dev)
+    assert menu.ensure_set(4)["number"] == 4 and g.number == 4  # 圆点读不出：照旧 OCR 等号变 + 读稳
