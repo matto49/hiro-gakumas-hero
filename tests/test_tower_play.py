@@ -168,8 +168,9 @@ def test_idol_code_from_master():
 class FakeLayers:
     """层选择页：layers {层: (星, 锁)}；居中 center；拖 d px 挪 round(d / px_per_layer) 层（吸附），往下拖看更高的层。"""
 
-    def __init__(self, layers, center, px_per_layer=200):
+    def __init__(self, layers, center, px_per_layer=200, unread_locked=False):
         self.layers, self.center, self.px = layers, center, px_per_layer
+        self.unread_locked = unread_locked  # 居中的是锁着的层时层号读不出（12-08 Mac 实机：灰色大字「STAGE 4」）
         self.now = 0.0
         self.taps, self.swipes = [], []
 
@@ -188,7 +189,8 @@ class FakeLayers:
     def hit(self):
         stars, locked = self.layers[self.center]
         above = locked and self.layers.get(self.center - 1, (0, True))[1]  # 最前沿以上的层没有「挑戦する」
-        return NS(fields={"idol": "月村手毬", "stage": self.center, "stars": stars, "locked": locked,
+        stage = None if locked and self.unread_locked else self.center
+        return NS(fields={"idol": "月村手毬", "stage": stage, "stars": stars, "locked": locked,
                           "challenge": None if above else [480, 988]})  # fmt: skip
 
 
@@ -237,6 +239,39 @@ def test_layers_nothing_to_play_stops(tmp_path):
     with pytest.raises(ResumeBlocked, match="没有能打的层"):
         _drive(p, game)
     assert game.taps == []
+
+
+def test_layers_overshoot_onto_unread_locked_layer_goes_back_down(tmp_path):
+    """12-08 Mac 偶像之路 5a0a：第 2 层三星后滑向第 3 层，一下挪了两层，居中是锁着的第 4 层——灰色层号读不出（stage None），
+    处理器一直等，60 s 停机。锁着的层在最前沿上面：层号读不出也往下滑一层，回到能读的层再按层号走。"""
+    p = _play(tmp_path)
+    game = FakeLayers({1: (3, False), 2: (3, False), 3: (0, False), 4: (0, True), 5: (0, True), 6: (0, True)}, 4,
+                      unread_locked=True)  # fmt: skip
+    assert _drive(p, game) == 3 and p.layer == 3
+    assert game.swipes and game.swipes[0][1] < game.swipes[0][0]  # 往上拖 = 看更低的层
+
+
+def test_unread_locked_layer_waits_one_frame_first(tmp_path):
+    """层号读不出的锁着的层：先等一帧（可能还在吸附 / 动画），还是读不出才往下滑。"""
+    p = _play(tmp_path)
+    game = FakeLayers({1: (3, False), 2: (0, True)}, 2, unread_locked=True)
+    rt = game.rt()
+    game.now = 100.0
+    assert p.on_layers(rt, None, game.hit()) is tp.STAY and not game.swipes
+
+
+def test_unread_locked_real_frame_fields():
+    """实机帧（Mac 12-08 14:39）：居中锁着的第 4 层，层号读不出、读出锁着、没有挑戦する。"""
+    from hiro.vision.pages import classify_page
+
+    import cv2
+
+    f = Path(__file__).parent / "fixtures" / "tower" / "pages" / "layers-locked-center-unread-mac-20261208.png"
+    if not f.exists():
+        pytest.skip("私有实机帧不在")
+    hit = classify_page(cv2.imread(str(f)))
+    assert hit and hit[0] == "TOWER_LAYERS"
+    assert hit[1]["stage"] is None and hit[1]["locked"] is True and hit[1]["challenge"] is None
 
 
 def test_layers_without_challenge_button_waits_one_frame(tmp_path):

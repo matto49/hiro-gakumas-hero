@@ -357,7 +357,21 @@ class TowerPlay:
         if fields.get("idol") and fields["idol"] != self.idol_name:
             raise ResumeBlocked(f"层选择页是「{fields['idol']}」，不是要打的「{self.idol_name}」")
         if fields.get("stage") is None:
-            return STAY  # 还没读全：等下一帧
+            if not fields.get("locked"):
+                return STAY  # 还没读全：等下一帧
+            # 12-08 Mac 5a0a：滑一下挪了两层，居中是锁着的层，灰色层号读不出——原来一直等，60 s 停机。
+            # 锁着的层都在最前沿上面：先等一帧（可能还在吸附），还是读不出就往下滑一层，回到读得出层号的层再按层号走
+            if not nv.get("unread"):
+                nv["unread"] = True
+                return STAY
+            if nv["moves"] >= NAV_MAX_MOVES:
+                raise ResumeBlocked(f"层选择页滑了 {nv['moves']} 次，居中还是锁着、层号读不出的层，停下报告")
+            dist = int(min(NAV_SWIPE_MAX, max(NAV_PX_MIN, nv["px"])))
+            logger.info("偶像之路：居中的层锁着、层号读不出（在最前沿上面），往下滑一层（拖 %d px）", dist)
+            rt.device.swipe(NAV_X, NAV_DOWN_Y, NAV_X, NAV_DOWN_Y - dist, duration=NAV_SWIPE_S, hold=NAV_HOLD_S)
+            nv.update(pending=None, at=_now(rt), moves=nv["moves"] + 1, unread=False)
+            return DONE
+        nv["unread"] = False
         if fields.get("challenge") is None and nv.get("nobtn") != fields["stage"]:
             nv["nobtn"] = fields[
                 "stage"
