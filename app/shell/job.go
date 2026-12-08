@@ -103,10 +103,14 @@ func (a *App) PollJobs() {
 			a.polling = false
 			validStatus := stErr == nil && requestedProfile == common.LibraryRevision.Load()
 			if validStatus {
-				if a.profileHome != "" && a.profileHome != st.ProfileHome && a.profileRev == requestedProfile {
+				profileHome := st.ProfileHome
+				if profileHome == "" {
+					profileHome = a.d.Home
+				}
+				if a.profileHome != "" && a.profileHome != profileHome && a.profileRev == requestedProfile {
 					common.LibraryRevision.Add(1)
 				}
-				a.profileHome, a.profileRev = st.ProfileHome, common.LibraryRevision.Load()
+				a.profileHome, a.profileRev = profileHome, common.LibraryRevision.Load()
 				a.recent, a.recentOK = sortedRecent(st.Recent), true
 			}
 			before := map[string]string{}

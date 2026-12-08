@@ -38,9 +38,11 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
         json.dumps({"device_key": "serial:OTHER", "id": "02-other-device", "state": "done"}), encoding="utf-8"
     )
     manager = service.Manager(hiro_home)
+    assert "profile_home" not in manager.status()
 
     tablet = {"backend": "scrcpy", "serial": "NEW"}
     selection.save(hiro_home, tablet)
+    assert manager.status()["profile_home"] == str(paths.profile(hiro_home).directory)
     code, result = run_cli("plan", "show")
     assert code == 1 and result["error"]["code"] == "no_plan"
     code, result = run_cli("plan", "slots", "--mode", "hif")

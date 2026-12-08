@@ -131,11 +131,13 @@ class Manager:
 
         cur = self.current if self.current and self.current.state in LIVE + ("stopping",) else None
         scope = profile(self.home)
-        return {
+        out = {
             "current": cur.describe() if cur else None,
             "recent": self._recent(scope),
-            "profile_home": str(scope.directory),
         }
+        if scope.device is not None:
+            out["profile_home"] = str(scope.directory)
+        return out
 
     def start(self, kind: str, params: dict, llm_env: dict | None = None) -> dict:
         if kind not in KINDS:
