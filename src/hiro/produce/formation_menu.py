@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import time
 from collections.abc import Callable
 
 from hiro.produce.formation_writer import Device, FormationWriteError, fix_memory, fix_plan, fix_support
@@ -368,6 +369,25 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
 # ---------------------------------------------------------------- 导航
 BACK_TRIES = 4  # 从别的画面退回首页 / 编成页最多点几次
 BACK_WORDS = ("閉じる", "キャンセル", "戻る")  # 只点这些不改东西的按钮（按这个顺序找）
+HOME_ICON = (85, 1211)  # 本战「開始確認」页左下角 ⌂（Common.ButtonHome 在实机帧上的中心）
+START_CONFIRM_TRIES = 4  # 从本战开始确认页回首页（⌂ / ホーム移動確認 OK）最多点几次，另计、不占 BACK_TRIES
+
+
+def _home_move_ok(texts) -> tuple[int, int] | None:
+    """「ホーム移動確認」框（本战开始确认页点 ⌂ 后弹出）的 OK；读不到 OK 时点固定位置。不是这个框返回 None。
+    OK 的找法同 runtime.finish（框里带「OK」、在下半屏）。"""
+    from hiro.loop.resume_rules import HOME_MOVE_OK, is_home_move_confirm
+
+    if not is_home_move_confirm([t for t, _ in texts]):
+        return None
+    ok = next((b for t, b in texts if "OK" in t.upper() and _center(b)[1] > 1000), None)
+    return _center(ok) if ok is not None else HOME_MOVE_OK
+
+
+def _is_finals_start(texts) -> bool:
+    """N282（12-08 DMM 3c27）：H.I.F 选拔打完游戏停在本战「開始確認」页，左下 ⌂ 是图标、OCR 读不到「ホーム」，原来退不回来。
+    按页头「開始確認」+「選択中の選抜試験メモリー」认（按钮「H.I.F本戦へ」橙底白字常读不出，不靠它）。"""
+    return _find(texts, "開始確認", y_max=120) is not None and _find(texts, "選抜試験メモリー") is not None
 
 
 def _back_button(texts):
@@ -411,12 +431,17 @@ class Menu:
         return img, texts, read_menu(img, texts)
 
     def wait_menu(self, ok: Callable[[dict], bool] = lambda m: True, why: str = "编成菜单"):
+        texts: list = []
         for _ in range(WAIT_TRIES):
-            img, texts, m = self.look()  # noqa: RUF059
+            img, texts, m = self.look()
             if m is not None and ok(m):
                 return img, m
             self.dev.sleep(WAIT_GAP)
         self.dev.snap(img, f"menu-wait-fail-{why}")
+        # #479：失败帧以前没存下来，查不清是 OCR 读空了还是画面换了。日志里留最后一帧读到的字（初星助手的事件里看得到）
+        logger.info(
+            "等不到%s：最后一帧 OCR %d 段：%s", why, len(texts), "、".join(t for t, _ in texts[:15]) or "（空）"
+        )
         raise FormationWriteError(f"等不到{why}")
 
     def open(self) -> dict:
@@ -429,20 +454,40 @@ class Menu:
 
         # 上一个任务刚点了回主页、画面还在过场时只看一眼就停（11-25 DMM：扫完偶像卡紧接着写编成）：先等几秒
         img, texts, m = self.look()
-        for _ in range(BACK_TRIES):
+        backs = start_taps = 0
+        while backs < BACK_TRIES and start_taps < START_CONFIRM_TRIES:
             if m is not None:
                 return m
             if (_find(texts, "ホーム", y_min=1050) and _find(texts, "コンテスト", y_min=1050)) or _find(
                 texts, "プロデュース編成"
             ) is not None:
                 break
-            # G0b（11-26）：停在选择列表、弹窗这类画面时，先点不改东西的按钮退回来，不让玩家自己去点；永远不点「決定」
+            # N282：本战开始确认页点了 ⌂ 弹「ホーム移動確認」→ OK（只是回首页，本战之后仍可从「プロデュース > 本戦」开）。
+            # 先认它：框里也有「閉じる」，交给下面的 _back_button 会关掉框、回到開始確認页打转。不占 BACK_TRIES，点完多等一会儿（DMM 回首页慢）
+            if (ok := _home_move_ok(texts)) is not None:
+                logger.info("编成菜单：ホーム移動確認，点 OK %s 回首页", ok)
+                self.dev.click(*ok)
+                start_taps += 1
+                self.dev.sleep(WAIT_GAP * 4)
+                img, texts, m = self.look()
+                continue
+            # G0b（11-26）：停在选择列表、弹窗这类画面时，先点不改东西的按钮退回来，不让玩家自己去点；永远不点「決定」。
+            # 排在开始确认页前面：开始确认页上叠着「詳細」等弹窗时，背后的页头还读得到，要先关弹窗
             back = _back_button(texts)
-            if back is None:
-                break
-            self.dev.click(*_center(back))
-            self.dev.sleep(WAIT_GAP)
-            img, texts, m = self.look()
+            if back is not None:
+                self.dev.click(*_center(back))
+                backs += 1
+                self.dev.sleep(WAIT_GAP)
+                img, texts, m = self.look()
+                continue
+            if _is_finals_start(texts):
+                logger.info("编成菜单：游戏停在本战开始确认页，点左下 ⌂ %s 回首页（不点「本戦へ」）", HOME_ICON)
+                self.dev.click(*HOME_ICON)
+                start_taps += 1
+                self.dev.sleep(WAIT_GAP * 2)
+                img, texts, m = self.look()
+                continue
+            break
         if m is not None:
             return m
         for i in range(HOME_TRIES):
@@ -452,6 +497,11 @@ class Menu:
                     return m
             if at_home(texts) or _find(texts, "プロデュース編成") is not None:
                 break
+            # CodeRabbit #494：点了 ⌂ 后截到过场空帧，上面的循环就退出了；确认框晚一拍出来时在这里点 OK（认不出的画面照旧不点）
+            if start_taps < START_CONFIRM_TRIES and (ok := _home_move_ok(texts)) is not None:
+                logger.info("编成菜单：ホーム移動確認（过场后才弹出），点 OK %s 回首页", ok)
+                self.dev.click(*ok)
+                start_taps += 1
             if i < HOME_TRIES - 1:
                 self.dev.sleep(WAIT_GAP * 2)
         if not at_home(texts) and _find(texts, "プロデュース編成") is None:
@@ -900,7 +950,9 @@ def open_picker(
     if kind == "memory":
         # 现场看 4 格是不是都空（终审 I4：快照可能过期）：都空时顶栏读到的才是回忆本身的属性
         # 只在调用方要进空编成（给了 use_set）时看：别的调用方用不上，也不该多截一张图
-        where["empty"] = use_set is not None and all(t.get("empty") for t in read_memory_icons(dev.shoot()))
+        # #478：读稳了再判（_settle_icons：全空要连续几帧一样）——刚翻过来卡面还在过场时整排看着是空的，
+        # 现在还会去核对快照里不知道空不空的编成位，单帧误判成空会把带偏移的读数当成回忆本身的
+        where["empty"] = use_set is not None and all(t.get("empty") for t in _settle_icons(dev) or [{}])
         slot = MEMORY_TILES[0]
     else:
         page = _settled_step2(dev, read_formation, view="formation")
@@ -931,6 +983,28 @@ def back_to(dev: Device, where: dict) -> None:
     menu.ensure_set(where["set"])
 
 
+SNAP_MAX = 30  # tool_device 每个设备最多存几张排查帧（补读失败时每格存一张，别把任务目录写满）
+
+
+def _calib_writer():
+    """排查帧 → calib_root()/<时间>-编成菜单/NN-tag.jpg（初星助手的任务就是任务目录下的 calib/），第一次存时才建目录。
+    #479：原来 tool_device 不接 calib，wait_menu 等失败时的 snap 什么都不写，编成补读失败离线查不了。"""
+    from hiro.imgio import calib_root, imwrite
+
+    folder = calib_root() / f"{time.strftime('%Y%m%d-%H%M%S')}-编成菜单"
+    n = [0]
+
+    def calib(img, tag: str) -> None:
+        if n[0] >= SNAP_MAX:
+            return
+        n[0] += 1
+        folder.mkdir(parents=True, exist_ok=True)
+        # 用 imgio.imwrite：目录名带中文，cv2.imwrite 在 Windows 上会静默不写（同 tools/write_formation.py）
+        imwrite(folder / f"{n[0]:02d}-{tag}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+    return calib
+
+
 def tool_device(d) -> Device:
     """hiro.tool_device 的设备 → 编成菜单 / 写编成用的 Device（同 tools/write_formation.py）。"""
     from hiro.devices.active import sleep
@@ -939,4 +1013,4 @@ def tool_device(d) -> Device:
 
     return WriterDevice(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
                         ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=sleep,
-                        type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
+                        calib=_calib_writer(), type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
