@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 from hiro.cli.home import hiro_home
@@ -28,7 +29,7 @@ def validate(value: dict) -> dict:
     if not isinstance(value, dict):
         raise ValueError("设备配置必须是对象")
     backend, serial = value.get("backend"), value.get("serial", "")
-    if backend not in LABELS or not isinstance(serial, str):
+    if not isinstance(backend, str) or backend not in LABELS or not isinstance(serial, str):
         raise ValueError("请选择支持的设备类型")
     if serial and (not re.fullmatch(r"[A-Za-z0-9_.:\[\]%-]+", serial) or serial.startswith("-")):
         raise ValueError("ADB 序列号或地址格式不正确")
@@ -46,11 +47,6 @@ def load(home: Path | None = None) -> dict | None:
     return validate(json.loads(p.read_text(encoding="utf-8")))
 
 
-def current(env=None, home: Path | None = None) -> dict:
-    env = os.environ if env is None else env
-    return load(home) or {"backend": env.get("HIRO_DEVICE") or "auto", "serial": env.get("HIRO_ADB") or ""}
-
-
 def library_device_key(target: dict) -> str:
     return f"serial:{target['serial']}" if target["serial"] else f"backend:{target['backend']}"
 
@@ -60,19 +56,99 @@ def library_options(home: Path) -> dict:
 
     path = home / "hiro.db"
     if not path.is_file():
-        return {"libraries": [], "library_bindings": {}}
+        return {"libraries": [], "library_bindings": {}, "device_aliases": {}, "auto_accounts": {}}
     store = Store(path)
-    try:
-        return {"libraries": store.library_accounts(), "library_bindings": store.library_bindings()}
-    finally:
-        store.db.close()
+    with closing(store.db):
+        return {
+            "libraries": store.library_accounts(),
+            "library_bindings": store.library_bindings(),
+            "device_aliases": store.metadata_by_prefix("device_alias:"),
+            "auto_accounts": store.metadata_by_prefix("account:"),
+        }
+
+
+def identity() -> dict:
+    """当前设备与资料库的显示名；不搜索 ADB，也不连接游戏。"""
+    from hiro.cli.store import Store
+
+    home = hiro_home()
+    target = load(home)
+    if target is None:
+        return {}
+    key = library_device_key(target)
+    device = target["serial"] or LABELS[target["backend"]]
+    db = home / "hiro.db"
+    if not db.is_file():
+        return {"device": device}
+    store = Store(db)
+    with closing(store.db):
+        account = store.current_account()
+        return {
+            "device": store.metadata(f"device_alias:{key}") or device,
+            "account": (store.metadata(f"account_alias:{account}") or account) if account else "",
+        }
+
+
+def _validate_device_key(key: str) -> None:
+    scope, _, value = key.partition(":")
+    if scope == "serial":
+        validate({"backend": "scrcpy", "serial": value})
+    elif scope != "backend" or value not in ("mumu", "leidian", "dmm", "maatools"):
+        raise ValueError("请选择有效的设备")
+
+
+def rename(home: Path, body: dict) -> dict:
+    from hiro.cli.store import Store
+
+    kind, key, alias = body.get("kind"), body.get("id"), body.get("name")
+    if kind not in ("device", "account") or not isinstance(key, str) or not isinstance(alias, str):
+        raise ValueError("别名目标或名称无效")
+    if kind == "device":
+        _validate_device_key(key)
+    store = Store(home / "hiro.db")
+    with closing(store.db):
+        alias = alias.strip()
+        store.set_alias(kind, key, alias)
+    return {"alias": alias}
+
+
+def _require_idle(manager, action: str) -> None:
+    from hiro.cli.jobs import LIVE
+
+    if manager.current is not None and manager.current.state in (*LIVE, "stopping"):
+        raise ValueError(f"有任务正在使用设备，请先结束或停止任务再{action}")
+
+
+def _bind_library(home: Path, key: str, account: str) -> None:
+    from hiro.cli.store import Store
+
+    db = home / "hiro.db"
+    if not account and not db.is_file():
+        return
+    store = Store(db)
+    with closing(store.db):
+        store.bind_library(key, account)
+
+
+def bind(manager, body: dict) -> dict:
+    key, account = body.get("id"), body.get("library")
+    if not isinstance(key, str) or not isinstance(account, str):
+        raise ValueError("资料库选择无效")
+    _validate_device_key(key)
+    if (target := load(manager.home)) is not None and library_device_key(target) == key:
+        _require_idle(manager, "更改当前设备的资料库绑定")
+    _bind_library(manager.home, key, account)
+    return {"library": account}
 
 
 def apply_selected(home: Path | None = None, env=None) -> None:
     env = os.environ if env is None else env
     target = load(home)
-    if target is None:
-        return
+    if target is not None:
+        _apply(target, env)
+
+
+def _apply(target: dict, env) -> None:
     changed_target = (env.get("HIRO_DEVICE"), env.get("HIRO_ADB", "")) != (target["backend"], target["serial"])
     changed_display = target["backend"] == "scrcpy" and (env.get("HIRO_SCRCPY_DISPLAY") or "virtual") != "virtual"
     if changed_target or changed_display:
@@ -91,7 +167,7 @@ def save(home: Path, target: dict) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(target, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
-    apply_selected(home)
+    _apply(target, os.environ)
 
 
 def parse_adb_devices(text: str) -> list[dict]:
@@ -136,8 +212,9 @@ def discover() -> dict:
         for key, label in LABELS.items()
     ]
     saved = load()
+    target = saved or {"backend": os.environ.get("HIRO_DEVICE") or "auto", "serial": os.environ.get("HIRO_ADB") or ""}
     return {
-        "current": saved or current(),
+        "current": target,
         "configured": saved is not None,
         "backends": backends,
         "devices": rows,
@@ -146,9 +223,6 @@ def discover() -> dict:
 
 
 def select(manager, body: dict) -> dict:
-    from hiro.cli.jobs import LIVE
-    from hiro.cli.store import Store
-
     from .scrcpy_session import find_active_session, is_scrcpy_device
 
     target = validate(body)
@@ -156,9 +230,7 @@ def select(manager, body: dict) -> dict:
     library = body.get("library")
     if not switching and library is None:
         return {"current": target}
-    if manager.current is not None and manager.current.state in (*LIVE, "stopping"):
-        action = "切换设备" if switching else "更改资料库绑定"
-        raise ValueError(f"有任务正在使用设备，请先结束或停止任务再{action}")
+    _require_idle(manager, "切换设备" if switching else "更改资料库绑定")
     if switching:
         if is_scrcpy_device():
             active = find_active_session()
@@ -181,18 +253,9 @@ def select(manager, body: dict) -> dict:
     if library is not None:
         if not isinstance(library, str):
             raise ValueError("资料库选择无效")
-        db = manager.home / "hiro.db"
-        if library and not db.is_file():
-            raise ValueError("找不到该账号资料库；请先扫描首页数值")
-        if db.is_file():
-            store = Store(db)
-            try:
-                store.bind_library(library_device_key(target), library)
-            finally:
-                store.db.close()
+        _bind_library(manager.home, library_device_key(target), library)
     if switching:
         save(manager.home, target)
-        manager.preview_manual = False
     return {"current": target}
 
 

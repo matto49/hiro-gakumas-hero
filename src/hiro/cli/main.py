@@ -44,7 +44,7 @@ PENDING_EXIT = 3  # 待确认：信封 ok=true，data.pending 有编号
 # 桌面程序以 Codex / Claude 命令行当对话后端时设 HIRO_AGENT_SANDBOX=1：这些命令一律拒绝（除了 ACT 命令）
 # 删文件的存储命令虽然是 READ 级（不碰游戏），也不让对话模式自己跑：只能玩家在设置页点（CodeRabbit #215）；
 # 更新游戏数据也只由玩家在设置页点（P2）
-AGENT_READONLY_DENY = {"confirm", "cancel", "device select", "device prepare", "secret copy", "secret set", "secret delete", "storage delete",
+AGENT_READONLY_DENY = {"confirm", "cancel", "device select", "device prepare", "device alias", "device bind", "secret copy", "secret set", "secret delete", "storage delete",
                        "storage clear-cache", "storage prune", "storage move-home", "data update", "schedule init"}  # fmt: skip
 
 

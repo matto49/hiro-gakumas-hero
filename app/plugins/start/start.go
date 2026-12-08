@@ -66,6 +66,7 @@ type idol = common.IdolItem
 
 type state struct {
 	profileRevision uint64
+	deviceIdentity  common.DeviceIdentity
 	moreOpen        bool // 开局页「更多设置」（刷回忆、考试出牌）展开了
 	mode            int
 	resume          bool
@@ -552,9 +553,16 @@ func (s *state) syncProfile() {
 	}
 }
 
+func (s *state) deviceButtonLabel(h plugin.Host) string {
+	if label := s.deviceIdentity.Label(h); label != "" {
+		return "已选育成设备：" + label + " · 更改"
+	}
+	return "选择育成设备"
+}
+
 func (s *state) panel(c *ui.Context, h plugin.Host) {
 	s.syncProfile()
-	if kit.Secondary(c, "选择育成设备").Clicked() {
+	if kit.Secondary(c, s.deviceButtonLabel(h)).Clicked() {
 		h.OpenPanel("settings", "game")
 	}
 	s.search.load(h) // 「更多设置」收起时也要按存着的考试出牌算摘要和命令（#270 审查：原来只在展开时读）

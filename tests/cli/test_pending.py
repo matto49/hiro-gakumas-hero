@@ -86,7 +86,14 @@ def test_agent_sandbox_env_refuses_confirm_secrets_and_act(run_cli, act_cmd, mon
     _, env = run_cli("test", "poke")
     pid = env["data"]["pending"]["id"]
     monkeypatch.setenv("HIRO_AGENT_SANDBOX", "1")
-    for argv in (("confirm", pid), ("test", "poke"), ("secret", "copy", "game-password"), ("cancel", pid)):
+    for argv in (
+        ("confirm", pid),
+        ("test", "poke"),
+        ("secret", "copy", "game-password"),
+        ("cancel", pid),
+        ("device", "alias", "--kind", "device", "--id", "serial:PHONE", "--name", "new"),
+        ("device", "bind", "--id", "serial:PHONE", "--library", "MAIN"),
+    ):
         code, env = run_cli(*argv)  # noqa: RUF059
         assert env["ok"] is False and env["error"]["code"] == "agent_readonly", argv
         assert "HIRO_ACTION" in env["error"]["hint"]

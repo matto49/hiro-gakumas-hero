@@ -106,17 +106,79 @@ class Store:
                 self.db.execute("ALTER TABLE slice_coverage ADD COLUMN resume TEXT")
 
     def library_accounts(self) -> list[dict]:
-        """按已扫描的账号列出可绑定的库存；公共游戏资料不参与绑定。"""
-        return [
-            {"id": account, "name": json.loads(data).get("name") or ""}
-            for account, data in self.db.execute("""
-                SELECT s.account, COALESCE(r.data, '{}')
-                FROM (SELECT account, MAX(CASE WHEN kind='account' THEN id END) AS profile_id
-                      FROM snapshots WHERE account IS NOT NULL AND account<>'' AND account NOT LIKE ? GROUP BY account) s
-                LEFT JOIN rows r ON r.snapshot_id=s.profile_id AND r.idx=0
-                ORDER BY s.account
-            """, (_DEVICE_PREFIX + "%",))
-        ]
+        """只列账号资料库；未识别账号的设备库存不能被绑定。"""
+        aliases = self.metadata_by_prefix("account_alias:")
+        counts: dict[str, dict] = {}
+        for account, kind, count, scanned_at in self.db.execute(
+            """
+            SELECT account, kind, count, scanned_at FROM snapshots
+            WHERE id IN (SELECT MAX(id) FROM snapshots WHERE account IS NOT NULL
+                         AND account<>'' AND account NOT LIKE ?
+                         AND kind IN ('supports', 'memories', 'idols') GROUP BY account, kind)
+        """,
+            (_DEVICE_PREFIX + "%",),
+        ):
+            counts.setdefault(account, {})[kind] = {"count": count, "scanned_at": scanned_at}
+        for account, count, scanned_at in self.db.execute("""
+            SELECT c.account, COUNT(m.idx), MAX(c.scanned_at) FROM slice_coverage c
+            LEFT JOIN memory_slices m ON m.account=c.account AND m.slice=c.slice
+            GROUP BY c.account
+        """):
+            counts.setdefault(account, {}).setdefault("memories", {"count": count, "scanned_at": scanned_at})
+        libraries = []
+        for account, data in self.db.execute(
+            """
+            SELECT s.account, COALESCE(r.data, '{}')
+            FROM (SELECT account, MAX(CASE WHEN kind='account' THEN id END) AS profile_id
+                  FROM snapshots WHERE account IS NOT NULL AND account<>'' AND account NOT LIKE ? GROUP BY account) s
+            LEFT JOIN rows r ON r.snapshot_id=s.profile_id AND r.idx=0
+            ORDER BY s.account
+        """,
+            (_DEVICE_PREFIX + "%",),
+        ):
+            profile = json.loads(data)
+            libraries.append(
+                {
+                    "id": account,
+                    "name": profile.get("name") or "",
+                    "alias": aliases.get(account, ""),
+                    "plv": profile.get("plv"),
+                    "ap": profile.get("ap"),
+                    "ap_max": profile.get("ap_max"),
+                    "counts": counts.get(account, {}),
+                }
+            )
+        return libraries
+
+    def metadata_by_prefix(self, prefix: str) -> dict[str, str]:
+        return {
+            key.removeprefix(prefix): value
+            for key, value in self.db.execute(
+                "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+            )
+        }
+
+    def metadata(self, key: str) -> str:
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else ""
+
+    def set_alias(self, kind: str, identity: str, alias: str) -> None:
+        if kind == "account":
+            self._require_library(identity)
+        key = f"{kind}_alias:{identity}"
+        with self.db:
+            if alias:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, alias))
+            else:
+                self.db.execute("DELETE FROM meta WHERE key=?", (key,))
+
+    def _require_library(self, account: str) -> None:
+        if (
+            not account
+            or account.startswith(_DEVICE_PREFIX)
+            or not self.db.execute("SELECT 1 FROM snapshots WHERE account=? LIMIT 1", (account,)).fetchone()
+        ):
+            raise ValueError("找不到该账号资料库；请先扫描首页数值")
 
     def library_bindings(self) -> dict[str, str]:
         return dict(self.db.execute("SELECT device, account FROM device_libraries"))
@@ -126,10 +188,7 @@ class Store:
             if not account:
                 self.db.execute("DELETE FROM device_libraries WHERE device=?", (device,))
                 return
-            if account.startswith(_DEVICE_PREFIX) or not self.db.execute(
-                "SELECT 1 FROM snapshots WHERE account=? LIMIT 1", (account,)
-            ).fetchone():
-                raise ValueError("找不到该账号资料库；请先扫描首页数值")
+            self._require_library(account)
             self.db.execute("INSERT OR REPLACE INTO device_libraries VALUES (?, ?)", (device, account))
 
     def _device_key(self) -> str | None:
@@ -141,9 +200,7 @@ class Store:
     def _bound_account(self, device: str | None) -> str | None:
         if device is None:
             return None
-        row = self.db.execute(
-            "SELECT account FROM device_libraries WHERE device=?", (device,)
-        ).fetchone()
+        row = self.db.execute("SELECT account FROM device_libraries WHERE device=?", (device,)).fetchone()
         return row[0] if row else None
 
     def bound_account(self) -> str | None:
@@ -176,8 +233,7 @@ class Store:
         return f"{field}:{device}" if device is not None else field
 
     def _auto_account(self, device: str | None) -> str | None:
-        row = self.db.execute("SELECT value FROM meta WHERE key=?", (self._account_key("account", device),)).fetchone()
-        return row[0] if row else None
+        return self.metadata(self._account_key("account", device)) or None
 
     def _inventory_owner(self) -> str | None:
         scope = self.library_scope()
@@ -194,7 +250,8 @@ class Store:
         changed = producer_id != prev
         with self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (self._account_key("account", device), producer_id)
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                (self._account_key("account", device), producer_id),
             )
             if changed and prev is not None:
                 self.db.execute(

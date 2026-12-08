@@ -294,7 +294,7 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 res = {"ok": True, "data": {"pid": os.getpid()}}
             elif path == "status":
                 res = {"ok": True, "data": mgr.status()}
-            elif path in ("device/list", "device/select", "device/prepare"):
+            elif path in ("device/list", "device/select", "device/prepare", "device/alias", "device/bind"):
                 from hiro.devices import selection
 
                 try:
@@ -303,6 +303,10 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                             data = {**selection.discover(), **selection.library_options(mgr.home)}
                         elif path == "device/select":
                             data = selection.select(mgr, body)
+                        elif path == "device/alias":
+                            data = selection.rename(mgr.home, body)
+                        elif path == "device/bind":
+                            data = selection.bind(mgr, body)
                         else:
                             if mgr.current is not None and mgr.current.state in (*LIVE, "stopping"):
                                 raise ValueError("有任务正在使用设备，请先结束任务再连接游戏")

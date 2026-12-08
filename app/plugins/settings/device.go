@@ -29,25 +29,30 @@ type deviceSearch struct {
 		Name   string `json:"name"`
 		State  string `json:"state"`
 	} `json:"devices"`
-	SearchError string `json:"search_error"`
-	Libraries   []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"libraries"`
+	SearchError     string            `json:"search_error"`
+	Libraries       []accountLibrary  `json:"libraries"`
 	LibraryBindings map[string]string `json:"library_bindings"`
+	DeviceAliases   map[string]string `json:"device_aliases"`
+	AutoAccounts    map[string]string `json:"auto_accounts"`
 }
 
 type devicePicker struct {
 	data          *deviceSearch
+	revision      uint64
 	draft         deviceTarget
 	query         string
 	busy          bool
 	legacy        bool
+	manualAddress bool
 	prompt        virtualDisplayPrompt
 	err           string
 	note          string
 	libraryTarget string
 	library       string
+	aliasSlot     string
+	aliasText     string
+	bindSlot      string
+	attachAccount string
 }
 
 func (s *S) searchDevices(h plugin.Host) {
@@ -55,6 +60,7 @@ func (s *S) searchDevices(h plugin.Host) {
 		return
 	}
 	s.devices.busy, s.devices.err = true, ""
+	s.devices.revision = common.LibraryRevision.Load()
 	h.Go(func() func() {
 		var data deviceSearch
 		err := h.Call(context.Background(), []string{"device", "list"}).Decode(&data)
@@ -66,6 +72,7 @@ func (s *S) searchDevices(h plugin.Host) {
 			}
 			s.devices.data, s.devices.draft = &data, data.Current
 			s.devices.libraryTarget = ""
+			s.devices.aliasSlot, s.devices.bindSlot, s.devices.attachAccount = "", "", ""
 		}
 	})
 }
@@ -101,14 +108,9 @@ func (s *S) saveDevice(h plugin.Host) {
 			}
 			s.devices.data.Current, s.devices.draft = saved.Current, saved.Current
 			s.devices.data.Configured = true
-			if deviceChanged || bindingChanged {
-				common.LibraryRevision.Add(1)
-			}
+			s.devices.revision = common.LibraryRevision.Add(1)
 			if bindingChanged {
-				if s.devices.data.LibraryBindings == nil {
-					s.devices.data.LibraryBindings = make(map[string]string)
-				}
-				s.devices.data.LibraryBindings[key] = library
+				s.devices.setBinding(key, library)
 				if !deviceChanged {
 					s.devices.note = "设备的资料库绑定已保存。"
 					return
@@ -156,8 +158,8 @@ func (p *devicePicker) librarySelection(c *ui.Context) {
 	selected := labels[0]
 	for _, library := range p.data.Libraries {
 		label := library.ID
-		if library.Name != "" {
-			label = library.Name + " · " + library.ID
+		if name := library.label(); name != library.ID {
+			label = name + " · " + library.ID
 		}
 		labels, ids = append(labels, label), append(ids, library.ID)
 		if library.ID == p.library {
@@ -171,14 +173,14 @@ func (p *devicePicker) librarySelection(c *ui.Context) {
 			break
 		}
 	}
-	kit.Note(c, "新设备从空库开始；要直接共用已有库存，请选择对应的账号资料库。")
 }
 
-func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
+func (s *S) deviceSelection(c *ui.Context, h plugin.Host, wizard bool) {
 	p := &s.devices
-	if p.data == nil && !p.busy && p.err == "" {
+	if !p.busy && p.err == "" && (p.data == nil || p.revision != common.LibraryRevision.Load()) {
 		s.searchDevices(h)
 	}
+	s.activePairing(c, h, wizard)
 	kit.Card(c).Key("device-selection").Gap(kit.S3).Padding(kit.S4).Children(func() {
 		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "育成设备").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink).Grow(1)
@@ -186,59 +188,14 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 				s.searchDevices(h)
 			}
 		})
-		p.prompt.View(c, h, func() { s.Probe(h) }, func() {
-			s.devMu.Lock()
-			s.device = "已取消连接，游戏保持原样"
-			s.devMu.Unlock()
-		})
-		if p.busy {
-			kit.Note(c, "正在读取设备…")
+		if p.busy && p.data == nil {
+			kit.Loading(c, "正在读取设备…")
 		}
 		if p.err != "" {
 			kit.Callout(c, "device-error", kit.CalloutBad, "设备操作失败", p.err, false)
 		}
 		if p.data == nil {
 			return
-		}
-		current := p.data.Current.Backend
-		if current == "" || current == "auto" {
-			current = "自动（启动设置）"
-		}
-		for _, backend := range p.data.Backends {
-			if backend.ID == current {
-				current = backend.Name
-				break
-			}
-		}
-		kit.Note(c, "当前："+current+" "+p.data.Current.Serial)
-		ui.SearchField(c, &p.query).Placeholder("筛选设备名称或序列号").FillWidth()
-		q := strings.ToLower(strings.TrimSpace(p.query))
-		for _, device := range p.data.Devices {
-			if q != "" && !strings.Contains(strings.ToLower(device.Name+" "+device.Serial), q) {
-				continue
-			}
-			label := device.Name + " · " + device.Serial
-			button := kit.RowButton(c, "device-"+device.Serial, label, device.Serial == p.draft.Serial).
-				Disabled(p.busy || device.State != "device").Padding(kit.S3).Gap(kit.S3)
-			if button.Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Children(func() {
-					ui.Text(c, device.Name).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Wrap()
-					kit.Note(c, device.Serial)
-				})
-				state := map[string]string{"device": "已连接", "unauthorized": "未授权 USB 调试", "offline": "离线", "no": "无访问权限"}[device.State]
-				kit.Note(c, state)
-			}).Clicked() {
-				p.draft.Serial = device.Serial
-				if !androidBackend(p.draft.Backend) {
-					p.draft.Backend = "scrcpy"
-				}
-			}
-		}
-		if len(p.data.Devices) == 0 {
-			kit.Note(c, "未发现 Android 设备；可连接并授权 USB 调试后重搜，或使用下面的其他后端。")
-		}
-		if p.data.SearchError != "" {
-			kit.Note(c, p.data.SearchError)
 		}
 		ui.Text(c, "连接方式").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 		showBackends := func(legacy bool) {
@@ -262,23 +219,77 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 		}
 		showBackends(false)
 		kit.Disclosure(c, "legacy-adb", "ADB 采集（不推荐）", "速度较慢，兼容旧设备", &p.legacy, func() { showBackends(true) })
-		if androidBackend(p.draft.Backend) {
-			ui.TextInput(c, &p.draft.Serial).Placeholder("ADB 序列号或已配对的无线地址，例如 192.168.1.10:5555").FillWidth()
-		}
-		p.librarySelection(c)
-		if p.draft.Backend == "scrcpy" {
-			kit.Note(c, "已有游戏时建议重建；未运行时直接在虚拟屏启动。")
-		}
-		if p.data.Current.Backend == "scrcpy" && !p.prompt.Required {
-			if kit.Primary(c, "连接游戏").Disabled(p.busy || p.prompt.Busy || s.probing || h.LiveJob() != "").Clicked() {
-				s.connectDevice(h)
+		ui.SearchField(c, &p.query).Placeholder("按别名、型号或序列号筛选").FillWidth()
+		q := strings.ToLower(strings.TrimSpace(p.query))
+		for _, device := range p.data.Devices {
+			key := "serial:" + device.Serial
+			name := p.data.deviceName(key)
+			if q != "" && !strings.Contains(strings.ToLower(name+" "+device.Name+" "+device.Serial), q) {
+				continue
 			}
+			current := p.data.Configured && libraryDeviceKey(p.data.Current) == key
+			row := kit.Card(c).Key(key).Gap(kit.S2).Padding(kit.S3)
+			if current {
+				row = row.Background(kit.Surface2)
+			}
+			row.Children(func() {
+				ui.Row(c).Gap(kit.S2).Wrap().AlignItems(ui.Center).Children(func() {
+					label := name + " · " + device.Serial
+					if kit.RowButton(c, key+"-select", label, device.Serial == p.draft.Serial).
+						Disabled(p.busy || device.State != "device").Grow(1).Padding(kit.S2).Children(func() {
+						ui.Column(c).Grow(1).Shrink(1).Children(func() {
+							ui.Text(c, name).FontSize(kit.FSmall).FontWeight(650).TextColor(kit.Ink).Wrap()
+							detail := device.Serial
+							if device.Name != name && device.Name != device.Serial {
+								detail = device.Name + " · " + detail
+							}
+							kit.Note(c, detail)
+						})
+					}).Clicked() {
+						p.draft.Serial = device.Serial
+						if !androidBackend(p.draft.Backend) {
+							p.draft.Backend = "scrcpy"
+						}
+					}
+					if current {
+						kit.Tag(c, "当前设备", kit.GoodInk, kit.GoodT)
+					} else if device.State != "device" {
+						kit.Note(c, map[string]string{"unauthorized": "未授权 USB 调试", "offline": "离线", "no": "无访问权限"}[device.State])
+					}
+					p.aliasButton(c, "device-"+key, p.data.DeviceAliases[key], "改设备别名")
+				})
+				p.aliasForm(c, h, "device-"+key, "device", key)
+				p.bindingLine(c, h, "device-"+key, key)
+			})
+		}
+		if len(p.data.Devices) == 0 {
+			kit.Note(c, "未发现 Android 设备。可连接并授权 USB 调试后重搜，或选择其他连接方式。")
+		}
+		if p.data.SearchError != "" {
+			kit.Note(c, p.data.SearchError)
+		}
+		if androidBackend(p.draft.Backend) {
+			kit.Disclosure(c, "manual-device-address", "手动输入设备地址", "", &p.manualAddress, func() {
+				ui.TextInput(c, &p.draft.Serial).Placeholder("ADB 序列号或已配对的无线地址，例如 192.168.1.10:5555").FillWidth()
+			})
+		}
+		if !p.data.Configured || p.draft != p.data.Current {
+			if p.draft.Serial == "" && (p.draft.Backend == "dmm" || p.draft.Backend == "maatools" ||
+				p.draft.Backend == "mumu" || p.draft.Backend == "leidian") {
+				key := libraryDeviceKey(p.draft)
+				ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
+					kit.Note(c, p.data.deviceName(key))
+					p.aliasButton(c, "draft-"+key, p.data.DeviceAliases[key], "改设备别名")
+				})
+				p.aliasForm(c, h, "draft-"+key, "device", key)
+			}
+			p.librarySelection(c)
 		}
 
 		ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
 			ready := p.draft.Backend != "" && p.draft.Backend != "auto" &&
 				(p.draft.Serial != "" || p.draft.Backend == "mumu" || p.draft.Backend == "leidian" || !androidBackend(p.draft.Backend))
-			if kit.Primary(c, "使用此设备").Disabled(!ready || p.busy || p.prompt.Busy || s.probing || h.LiveJob() != "" || h.Pending()).Clicked() {
+			if kit.Secondary(c, "使用此设备").Disabled(!ready || p.busy || p.prompt.Busy || s.probing || h.LiveJob() != "" || h.Pending()).Clicked() {
 				s.saveDevice(h)
 			}
 			if p.note != "" {
@@ -286,6 +297,9 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 			}
 		})
 	})
+	if !wizard {
+		s.accountLibraries(c, h)
+	}
 }
 
 func (s *S) connectDevice(h plugin.Host) {

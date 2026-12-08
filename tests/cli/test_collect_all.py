@@ -280,8 +280,10 @@ def test_account_step_failure_preserves_later_results_without_importing(tmp_path
     calls, imported, runner, importer = _fake(fail_at=1)
     assert collect_all.run(tmp_path, None, runner=runner, importer=importer) == 2
     assert len(calls) == 5 and imported == []
-    assert all((tmp_path / f"{i}-{kind}" / "out.json").is_file()
-               for i, kind in enumerate(("idols", "supports", "formations", "memories"), 2))
+    assert all(
+        (tmp_path / f"{i}-{kind}" / "out.json").is_file()
+        for i, kind in enumerate(("idols", "supports", "formations", "memories"), 2)
+    )
     assert "继续扫描，结果只保存在本次任务目录" in capsys.readouterr().out
 
 
@@ -315,7 +317,7 @@ def test_failed_account_scan_saves_under_device_without_overwriting_bound_librar
 
     assert collect_all.run(job, ["account", "supports"], runner=runner) == 2
     assert store.latest("supports")[1] == [{"id": "account-card"}]
-    assert store.library_accounts() == [{"id": "ACCOUNT", "name": ""}]
+    assert [(library["id"], library["name"]) for library in store.library_accounts()] == [("ACCOUNT", "")]
     assert store.current_account() == "ACCOUNT"
     with store.db:
         store.db.execute("DELETE FROM meta WHERE key=?", ("account:" + key,))

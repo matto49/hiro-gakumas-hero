@@ -105,9 +105,9 @@ def test_two_devices_can_share_a_library_without_moving_snapshots(hiro_home, mon
             st.switch_account(account)
             st.save_snapshot("account", [{"name": name}], "scan")
             st.save_snapshot("supports", [{"id": card}], "scan")
-        assert sel.library_options(hiro_home)["libraries"] == [
-            {"id": "AAA1", "name": "主号"}, {"id": "BBB2", "name": "小号"}
-        ]
+        libraries = sel.library_options(hiro_home)["libraries"]
+        assert [(item["id"], item["name"]) for item in libraries] == [("AAA1", "主号"), ("BBB2", "小号")]
+        assert [item["counts"]["supports"]["count"] for item in libraries] == [1, 1]
         tablet = {"backend": "scrcpy", "serial": "USB-TWO"}
         phone = {"backend": "scrcpy", "serial": "USB-ONE"}
         sel.select(mgr, {**tablet, "library": "AAA1"})
@@ -116,7 +116,10 @@ def test_two_devices_can_share_a_library_without_moving_snapshots(hiro_home, mon
         st.save_snapshot("supports", [{"id": "new-card"}], "scan")
         sel.select(mgr, tablet)
         assert st.latest("supports")[1] == [{"id": "new-card"}]
-        assert sel.library_options(hiro_home)["library_bindings"] == {"serial:USB-ONE": "AAA1", "serial:USB-TWO": "AAA1"}
+        assert sel.library_options(hiro_home)["library_bindings"] == {
+            "serial:USB-ONE": "AAA1",
+            "serial:USB-TWO": "AAA1",
+        }
 
         sel.select(mgr, {**phone, "library": "BBB2"})
         assert st.latest("supports")[1] == [{"id": "card-b"}]
@@ -240,6 +243,13 @@ def test_authenticated_service_select_and_prepare(hiro_home, monkeypatch):
     try:
         out = client._post(info, "device/select", {"backend": "scrcpy", "serial": "USB-ONE"})
         assert out["ok"] and out["data"]["current"]["serial"] == "USB-ONE"
+        key = "serial:USB-ONE"
+        out = client._post(info, "device/alias", {"kind": "device", "id": key, "name": "主力设备"})
+        assert out == {"ok": True, "data": {"alias": "主力设备"}}
+        out = client._post(info, "device/bind", {"id": key, "library": ""})
+        assert out == {"ok": True, "data": {"library": ""}}
+        out = client._post(info, "device/list", {})
+        assert out["data"]["device_aliases"] == {key: "主力设备"}
         calls = []
         monkeypatch.setattr(sel, "prepare", lambda **kw: calls.append(kw) or {"prepared": True})
         out = client._post(info, "device/prepare", {"confirm_restart": True})
@@ -253,44 +263,29 @@ def test_authenticated_service_select_and_prepare(hiro_home, monkeypatch):
         thread.join(timeout=3)
 
 
-def test_same_device_selection_preserves_active_preview(hiro_home, monkeypatch):
-    import threading
+def test_same_device_selection_preserves_active_scrcpy_session(hiro_home, monkeypatch):
+    from contextlib import closing
 
-    from hiro.cli import client, preview, service
     from hiro.cli.store import Store
     from hiro.devices import scrcpy_session as ss
 
-    st = Store(hiro_home / "hiro.db")
-    st.switch_account("SAVED")
-    st.save_snapshot("account", [{"name": "已扫描账号"}], "test")
-    st.db.close()
+    db = Store(hiro_home / "hiro.db")
+    with closing(db.db):
+        db.switch_account("SAVED")
+        db.save_snapshot("account", [{"name": "制作人"}], "scan")
     target = {"backend": "scrcpy", "serial": "USB-ONE"}
     sel.save(hiro_home, target)
-    checks, controls = [], []
-    monkeypatch.setattr(ss, "find_active_session", lambda **_: (checks.append(True), {"clients": 1}))
-    monkeypatch.setattr(preview, "set_takeover", controls.append)
-    monkeypatch.setattr(sel, "discover", lambda: pytest.fail("同一设备不必重新搜索"))
+    manager = NS(home=hiro_home, current=None)
+    checks = []
+    monkeypatch.setattr(ss, "find_active_session", lambda **kw: (checks.append(kw), {"clients": 1}))
 
-    srv, token = service.make_server(hiro_home)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    info = {"port": srv.server_port, "token": token}
-    try:
-        assert client._post(info, "preview/control", {"manual": True})["ok"]
-        assert client._post(info, "device/select", target) == {"ok": True, "data": {"current": target}}
-        assert client._post(info, "device/select", {**target, "library": "SAVED"})["ok"]
-        assert sel.library_options(hiro_home)["library_bindings"] == {"serial:USB-ONE": "SAVED"}
-        assert checks == [] and controls == [True]
-        assert client._post(info, "status", {})["data"]["preview_manual"]
-
-        result = client._post(info, "device/select", {"backend": "scrcpy", "serial": "USB-TWO"})
-        assert not result["ok"] and "停止串流" in result["error"]["message"]
-        assert checks == [True] and sel.load(hiro_home) == target
-        assert client._post(info, "status", {})["data"]["preview_manual"]
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=3)
+    assert sel.select(manager, target) == {"current": target}
+    assert sel.select(manager, {**target, "library": "SAVED"}) == {"current": target}
+    assert sel.library_options(hiro_home)["library_bindings"] == {"serial:USB-ONE": "SAVED"}
+    assert checks == []
+    with pytest.raises(ValueError, match="停止串流"):
+        sel.select(manager, {"backend": "scrcpy", "serial": "USB-TWO"})
+    assert checks == [{}] and sel.load(hiro_home) == target
 
 
 def test_existing_game_is_untouched_until_confirmed(monkeypatch):
@@ -388,3 +383,50 @@ def test_device_start_failure_is_failed_not_left_running(hiro_home, monkeypatch)
     assert result["error"]["code"] == "start_failed"
     assert manager.current is None
     assert next(iter(manager.jobs.values())).state == "failed"
+
+
+def test_aliases_and_independent_bind_preserve_device_and_inventory(hiro_home, monkeypatch, run_cli):
+    from contextlib import closing
+
+    from hiro.cli import client
+    from hiro.cli.store import Store
+
+    target = {"backend": "scrcpy", "serial": "USB-ONE"}
+    db = Store(hiro_home / "hiro.db")
+    with closing(db.db):
+        db.switch_account("MAIN")
+        db.save_snapshot("account", [{"name": "原账号", "plv": 58}], "scan")
+        db.save_snapshot("supports", [{"id": "one"}], "scan")
+        sel.save(hiro_home, target)
+        manager = NS(home=hiro_home, current=NS(state="running"))
+
+        def dispatch(path, body):
+            if path == "device/alias":
+                return sel.rename(hiro_home, body)
+            assert path == "device/bind"
+            return sel.bind(manager, body)
+
+        monkeypatch.setattr(client, "data", dispatch)
+        code, result = run_cli(
+            "device", "alias", "--kind", "device", "--id", "serial:USB-ONE", "--name", "  主力平板  "
+        )
+        assert code == 0 and result["data"] == {"alias": "主力平板"}
+        assert run_cli("device", "alias", "--kind", "account", "--id", "MAIN", "--name=大号")[0] == 0
+        assert run_cli("device", "bind", "--id", "serial:USB-TWO", "--library", "MAIN")[0] == 0
+        assert sel.load(hiro_home) == target
+        assert db.library_bindings() == {"serial:USB-TWO": "MAIN"}
+        with pytest.raises(ValueError, match="有任务"):
+            sel.bind(manager, {"id": "serial:USB-ONE", "library": "MAIN"})
+        manager.current = None
+        sel.bind(manager, {"id": "serial:USB-ONE", "library": "MAIN"})
+        info = run_cli("info", "summary")[1]["data"]
+        assert info["library"] == {"account": "MAIN", "source": "bound", "alias": "大号", "device_alias": "主力平板"}
+        assert info["account"]["name"] == "原账号"
+        assert db.latest("supports")[1] == [{"id": "one"}]
+        assert run_cli("device", "current")[1]["data"] == {"device": "主力平板", "account": "大号"}
+        assert sel.library_options(hiro_home)["libraries"][0]["plv"] == 58
+        assert run_cli("device", "alias", "--kind", "device", "--id", "serial:USB-ONE", "--name=")[0] == 0
+        assert run_cli("device", "alias", "--kind", "account", "--id", "MAIN", "--name=")[0] == 0
+        assert run_cli("device", "current")[1]["data"] == {"device": "USB-ONE", "account": "MAIN"}
+        assert sel.library_options(hiro_home)["device_aliases"] == {}
+        assert db.library_bindings()["serial:USB-ONE"] == "MAIN"

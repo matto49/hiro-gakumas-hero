@@ -60,6 +60,7 @@ type state struct {
 	route           string   // 上一帧画的是哪个标签
 	pendingQ        string   // 搜索中又提交的词：这次搜完接着搜它
 	sum             *summary // 概况：账号数值和三类库存（s.lists["_summary"] 是「读过了」的标记，任务结束删掉就重读）
+	nameRevision    uint64
 	libraryRevision uint64
 
 	greet        string
@@ -770,8 +771,10 @@ func (s *state) search(h plugin.Host, q string) {
 
 type summary struct {
 	Library struct {
-		Account string `json:"account"`
-		Source  string `json:"source"`
+		Account     string `json:"account"`
+		Source      string `json:"source"`
+		Alias       string `json:"alias"`
+		DeviceAlias string `json:"device_alias"`
 	} `json:"library"`
 	Account *struct {
 		PLv   *int `json:"plv"`
@@ -789,6 +792,13 @@ type summary struct {
 // loadSum 读概况（账号数值和三类库存扫到哪天）；读过、在读、出过错（等重试）都不再读。
 func (s *state) loadSum(h plugin.Host) {
 	s.syncLibrary()
+	names := common.DeviceNamesRevision.Load()
+	if s.nameRevision != names {
+		s.nameRevision = names
+		delete(s.lists, "_summary")
+		delete(s.loading, "_summary")
+		delete(s.errs, "_summary")
+	}
 	if s.lists["_summary"] == nil && !s.loading["_summary"] && s.errs["_summary"] == "" {
 		s.loading["_summary"] = true
 		rev := s.libraryRevision
@@ -796,7 +806,7 @@ func (s *state) loadSum(h plugin.Host) {
 			var d summary
 			err := h.Call(context.Background(), []string{"info", "summary"}).Decode(&d)
 			return func() {
-				if rev != common.LibraryRevision.Load() {
+				if rev != common.LibraryRevision.Load() || names != common.DeviceNamesRevision.Load() {
 					return
 				}
 				delete(s.loading, "_summary")
@@ -825,7 +835,14 @@ func (s *state) overview(c *ui.Context, h plugin.Host) {
 		return
 	}
 	if d.Library.Account != "" {
-		label := "账号资料库：" + d.Library.Account
+		name := d.Library.Alias
+		if name == "" {
+			name = d.Library.Account
+		}
+		label := "账号资料库：" + name
+		if d.Library.DeviceAlias != "" {
+			label = "账号资料库：" + d.Library.DeviceAlias + " · " + name
+		}
 		switch d.Library.Source {
 		case "bound":
 			label += " · 手动绑定"
@@ -836,7 +853,11 @@ func (s *state) overview(c *ui.Context, h plugin.Host) {
 		}
 		ui.Text(c, label).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Wrap()
 	} else if d.Library.Source == "device" {
-		kit.Note(c, "本设备资料库 · 尚未识别账号")
+		label := "本设备资料库 · 尚未识别账号"
+		if d.Library.DeviceAlias != "" {
+			label = d.Library.DeviceAlias + " · " + label
+		}
+		kit.Note(c, label)
 	}
 	if line := accountLine(d); line != "" {
 		kit.Note(c, line)

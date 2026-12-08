@@ -4,6 +4,13 @@ from hiro.cli import client
 from hiro.cli.registry import Arg, Risk, command
 
 
+@command("device current", Risk.READ, "当前设备与资料库显示名", agent=False)
+def _current(a: dict) -> dict:
+    from hiro.devices.selection import identity
+
+    return identity()
+
+
 @command("device list", Risk.READ, "搜索连接到电脑的 Android 设备并列出可用后端", agent=False)
 def _list(a: dict) -> dict:
     return client.data("device/list")
@@ -22,6 +29,32 @@ def _list(a: dict) -> dict:
 )
 def _select(a: dict) -> dict:
     return client.data("device/select", a)
+
+
+@command(
+    "device alias",
+    Risk.READ,
+    "设置设备或账号别名（空名称清除）",
+    agent=False,
+    args=(
+        Arg("--kind", "别名类别", choices=("device", "account"), required=True),
+        Arg("--id", "设备键或制作人 ID", required=True),
+        Arg("--name", "别名", required=True),
+    ),
+)
+def _alias(a: dict) -> dict:
+    return client.data("device/alias", a)
+
+
+@command(
+    "device bind",
+    Risk.READ,
+    "更改设备的资料库绑定，不切换设备",
+    agent=False,
+    args=(Arg("--id", "设备键", required=True), Arg("--library", "制作人 ID；空字符串表示自动识别", required=True)),
+)
+def _bind(a: dict) -> dict:
+    return client.data("device/bind", a)
 
 
 @command(

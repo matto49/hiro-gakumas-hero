@@ -40,6 +40,18 @@ func TestInventoryAndGreetingReloadAfterLibraryChange(t *testing.T) {
 	}
 }
 
+func TestInventoryUsesIndependentAliasLabels(t *testing.T) {
+	h, p := host(), New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 760, 480)
+	h.Resp["info summary"] = hiroapi.Result{OK: true, Data: json.RawMessage(
+		`{"library":{"account":"PHONE-A","source":"auto","device_alias":"书房平板","alias":"大号"}}`)}
+	common.DeviceNamesRevision.Add(1)
+	tt.Frame()
+	if !tt.HasText("账号资料库：书房平板 · 大号 · 自动识别") || tt.HasText("账号资料库：PHONE-A · 自动识别") {
+		t.Fatal(tt.Texts())
+	}
+}
+
 func cardView(t *testing.T, card plugin.Card) *ui.Tester {
 	h, p := host(), New()
 	v := p.Cards["info"]

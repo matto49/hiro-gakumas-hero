@@ -270,11 +270,12 @@ def _summary(args: dict) -> dict:
                              "scanned_at": max(v["scanned_at"] for v in cov.values())}  # fmt: skip
     meta, rows = st.latest("account")
     scope = st.library_scope()
-    return {
-        "account": rows[0] if rows else None,
-        "kinds": kinds,
-        "library": {"account": scope["account"], "source": scope["source"]},
-    }
+    library = {"account": scope["account"], "source": scope["source"]}
+    if scope["account"] and (alias := st.metadata(f"account_alias:{scope['account']}")):
+        library["alias"] = alias
+    if scope["device"] and (alias := st.metadata(f"device_alias:{scope['device']}")):
+        library["device_alias"] = alias
+    return {"account": rows[0] if rows else None, "kinds": kinds, "library": library}
 
 
 @command(
