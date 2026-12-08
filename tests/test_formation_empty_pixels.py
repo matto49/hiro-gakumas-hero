@@ -3,10 +3,10 @@
 import os
 from pathlib import Path
 
+from hiro.vision import support_screens as ss
+
 import cv2
 import pytest
-
-from hiro.vision import support_screens as ss
 
 FIX = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "formation_menu"
 

@@ -21,6 +21,11 @@ logger = logging.getLogger(__name__)
 _KIND_NAME = {"support": "支援卡", "memory": "回忆"}  # 日志会显示在游戏运行现状页上：不写内部名（#226 CodeRabbit）
 
 SETS = range(1, 21)
+EMPTY_CONFIRM_GAP = (
+    0.4  # 看着是空编成：隔这么久再截一帧核对（实机连拍 12-09：翻号后约 0.6 s 格子滑完，ensure_set 读稳编号时已过）
+)
+EMPTY_STABLE_DIFF = 2.0  # 两帧格区平均像素差不超过这个算不动
+_EMPTY_ROI = {"support": (640, 930), "memory": (222, 352)}  # 格区 y 范围（720x1280）：支援卡 5 格 / 回忆 4 个大图标
 
 
 def support_row(page: dict) -> tuple[int, list]:
@@ -31,6 +36,41 @@ def support_row(page: dict) -> tuple[int, list]:
 
 def memory_row(reads: list[dict]) -> tuple[int, list]:
     return sum(1 for r in reads if not r.get("empty")), [r.get("card") if r.get("known") else None for r in reads]
+
+
+def _looks_empty(kind: str, img, read_icons) -> list | None:
+    """这一帧看着是空编成：支援卡 5 格都是「＋」（像素），回忆 4 个大图标都是「未設定」灰底。是就返回空的 cards，不是 None。"""
+    import numpy as np
+
+    if not isinstance(img, np.ndarray) or img.shape[:2] != (1280, 720):
+        return None
+    if kind == "support":
+        from hiro.vision.support_screens import FORMATION_TILES, formation_tiles_empty
+
+        return [None] * len(FORMATION_TILES) if formation_tiles_empty(img) else None
+    from hiro.produce import formation_menu as fm
+
+    reads = (read_icons or fm.read_memory_icons)(img)
+    return memory_row(reads)[1] if reads and all(r.get("empty") for r in reads) else None
+
+
+def _confirmed_empty(dev, kind: str, img, read_icons) -> tuple[int, list] | None:
+    """翻到号后那一帧看着是空编成：隔 EMPTY_CONFIRM_GAP 再截一帧，还是空、格区也没动，就确认是空编成（不做 OCR、不翻回去补读）。
+    12-09 实机连拍（Mac 账号 3，formation-burst）：编号读稳时格子已在过场或停稳，过场中的帧不像空格；没有「先空、过一会儿冒出卡」。
+    B2（12-08）空支援卡编成原来约 17.5 s / 号（翻回去连读 4 次整屏 OCR）。"""
+    import numpy as np
+
+    if _looks_empty(kind, img, read_icons) is None:
+        return None
+    dev.sleep(EMPTY_CONFIRM_GAP)
+    img2 = dev.shoot()
+    cards = _looks_empty(kind, img2, read_icons)
+    if cards is None:
+        return None
+    y1, y2 = _EMPTY_ROI[kind]
+    if float(np.abs(img[y1:y2].astype(np.int16) - img2[y1:y2].astype(np.int16)).mean()) > EMPTY_STABLE_DIFF:
+        return None
+    return 0, cards
 
 
 def _back_to_menu(menu) -> bool:
@@ -72,7 +112,9 @@ def survey(
             try:
                 menu.ensure_set(n)
                 name = fm.header_name(getattr(menu, "last_texts", None) or [])
-                if kind == "support":
+                if (empty := _confirmed_empty(dev, kind, dev.shoot(), read_icons)) is not None:
+                    filled, cards = empty  # 两帧都是空格：不做稳定读（12-09 提速；开局前找空编成也受益）
+                elif kind == "support":
                     page = _settled_step2(dev, read_formation, view="formation")
                     filled, cards = support_row(page) if page else (None, [])
                 else:
@@ -138,6 +180,10 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
                     menu.ensure_set(number)
                     name = fm.header_name(getattr(menu, "last_texts", None) or [])
                     img = dev.shoot()
+                    if img is not None and (empty := _confirmed_empty(dev, kind, img, read_icons)) is not None:
+                        rows.append((kind, number, name, empty))
+                        logger.info("编成位：%s %d 是空编成（两帧都是空格）", _KIND_NAME[kind], number)
+                        continue
                     if img is not None:
                         future = queue.submit(read, img, number)
                 except FormationWriteError as exc:
@@ -148,8 +194,11 @@ def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
     out = []
     recalled_kind = None
     for kind, number, name, future in rows:
+        if isinstance(future, tuple):  # 首扫时两帧像素确认过的空编成
+            out.append({"kind": kind, "set": number, "filled": future[0], "name": name, "cards": future[1]})
+            continue
         result = future.result() if future is not None else None
-        # 切换编成号后，卡面还在过场时可能整排看起来是空的。只有同步稳定读能确认空位。
+        # 切换编成号后，卡面还在过场时可能整排看起来是空的。只有同步稳定读（或首扫的两帧像素确认）能确认空位。
         if result is None or result[0] == 0:
             result = None
             try:

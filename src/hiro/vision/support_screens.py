@@ -189,7 +189,10 @@ def _tile_empty(img: MatLike, x: int, y: int) -> bool:
     cx, cy = TILE_W // 2, 59
     center = white[cy - 20 : cy + 20, cx - 20 : cx + 21]
     outside = white.sum() - center.sum()
-    return EMPTY_PLUS[0] <= center.mean() <= EMPTY_PLUS[1] and outside / (white.size - center.size) <= EMPTY_WHITE_OUTSIDE_MAX
+    return (
+        EMPTY_PLUS[0] <= center.mean() <= EMPTY_PLUS[1]
+        and outside / (white.size - center.size) <= EMPTY_WHITE_OUTSIDE_MAX
+    )
 
 
 def formation_tiles_empty(img: MatLike) -> bool:
