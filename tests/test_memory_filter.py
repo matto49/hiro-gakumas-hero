@@ -808,3 +808,59 @@ def test_real_frame_formation_page_after_picker_closed():
 
     assert mf.on_formation_page(boxes(gone))
     assert not mf.on_formation_page(boxes(picker))
+
+
+# ---------------------------------------------------------------- 一键全收集提速（12-08）：后续片别重复设排序、别重复 OCR 同一画面
+
+
+class _ReopenAtTop(FakePicker):
+    """实机：弹窗重开时列表在顶部（apply_slice 只在上一片空片没关弹窗时回顶；B5 每片设筛选耗时第 1 片和后续片一样约 19.5 s）。
+    记 OCR 次数、切到「ソート」页的次数、点过的排序项。"""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.ocr_n, self.sort_tab_n, self.sort_taps = 0, 0, []
+
+    def ocr(self, img):
+        self.ocr_n += 1
+        return super().ocr(img)
+
+    def click(self, x, y):
+        was_open, was_tab = self.popup, self.tab
+        hit = next((t for t, (x1, y1, x2, y2) in self._visible() if x1 <= x <= x2 and y1 <= y <= y2), None)
+        super().click(x, y)
+        if self.popup and not was_open:
+            self.offset = 0
+        if self.tab == "sort" and was_tab != "sort":
+            self.sort_tab_n += 1
+        if was_tab == "sort" and hit in mf.SORTS:
+            self.sort_taps.append(hit)
+
+
+def test_next_slice_skips_sort_tab_when_already_newest():
+    """按钮上已经是「入手」（上一片设好的，退出弹窗也保留）：不再切「ソート」页、不再点「入手」，直接在「フィルタ」页重置 + 选这一片。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_tab_n == 1 and p.sort_taps == ["入手"]
+    mf.apply_slice(p, "logic:nia")
+    assert p.sort_tab_n == 1 and p.sort_taps == ["入手"]  # 第 2 片没再碰排序
+    assert p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["ロジック"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_first_slice_still_sets_newest_when_pill_shows_other_sort():
+    p = _ReopenAtTop(sort="アイドル")
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_taps == ["入手"] and p.sort == "入手"
+
+
+def test_next_slice_reuses_unchanged_frames():
+    """设一片要的整屏 OCR：12-08 前每片 18 次（打开弹窗、切页签、点重置、点決定前后都各读一遍同一画面）。
+    后续片：不碰排序 + 刚打开弹窗那帧直接用来核对页签和找「リセット」+ 核对弹窗还在的那帧直接用来找「決定」。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    first = p.ocr_n
+    p.ocr_n = 0
+    mf.apply_slice(p, "sense:nia")
+    assert first <= 18 - 1  # 第 1 片也省「決定」那次
+    assert p.ocr_n <= 18 - 7
