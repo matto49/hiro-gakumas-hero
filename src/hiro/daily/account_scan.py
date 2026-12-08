@@ -78,20 +78,20 @@ def run(rt) -> dict:
             rt.sleep(1.5)
         return None
 
-    for attempt in range(2):
-        try:
-            nav.goto_home(rt)
-            vals = read_home_values(common.frame(rt).img) or {}
-            if not vals:
-                logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
-            rt.device.tap(*MENU_TAP)
-            rt.sleep(1.5)
-            prof = rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
-            break
-        except DriveTimeoutError:
-            if attempt == 1:
-                raise
-            logger.warning("读取账号超时，返回首页后再试一次")
+    def read_profile() -> tuple[dict, dict]:
+        nav.goto_home(rt)
+        values = read_home_values(common.frame(rt).img) or {}
+        if not values:
+            logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
+        rt.device.tap(*MENU_TAP)
+        rt.sleep(1.5)
+        return values, rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
+
+    try:
+        vals, prof = read_profile()
+    except DriveTimeoutError:
+        logger.warning("读取账号超时，返回首页后再试一次")
+        vals, prof = read_profile()
     logger.info("账号：プロデューサーID %s（%s）", prof["producer_id"], prof["name"] or "?")
     nav.goto_home(rt)
     return {**{k: vals.get(k) for k in ("plv", "ap", "ap_max", "jewel")}, **prof}
