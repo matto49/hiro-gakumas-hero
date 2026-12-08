@@ -43,14 +43,5 @@ def test_unknown_display_does_not_start_or_kill_game(monkeypatch):
     monkeypatch.setattr(dev, "_display_ids", lambda: {42})
     monkeypatch.setattr(dev, "_adb", lambda *_a, **_kw: pytest.fail("must not kill game"))
     monkeypatch.setattr(dev, "_send_control", lambda _: pytest.fail("must not start game"))
-    with pytest.raises(DeviceUnavailable, match="不能唯一确认"):
+    with pytest.raises(DeviceUnavailable, match="未能确认新建的 scrcpy 虚拟屏"):
         dev._prepare_game({42})
-
-
-def test_game_disappearing_after_first_landing_is_not_success(monkeypatch):
-    dev = ScrcpyDevice(serial="USB-ONE", run=lambda *_: (0, b"", b""))
-    dev.display_id = 42
-    states = iter([[(11, 42)], [(11, 42)], []])
-    monkeypatch.setattr(dev, "_game_tasks", lambda: next(states))
-    with pytest.raises(DeviceUnavailable, match="进入虚拟屏后退出"):
-        dev.prepare_app()

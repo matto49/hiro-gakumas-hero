@@ -31,9 +31,7 @@ LABELS = {
 
 
 def validate(value: dict) -> dict:
-    if not isinstance(value, dict):
-        raise ValueError("设备配置必须是对象")
-    backend, serial = value.get("backend"), value.get("serial", "")
+    backend, serial = value.get("backend"), value.get("serial") or ""
     if backend not in LABELS or not isinstance(serial, str):
         raise ValueError("请选择支持的设备类型")
     if serial and (not re.fullmatch(r"[A-Za-z0-9_.:\[\]%-]+", serial) or serial.startswith("-")):
@@ -50,7 +48,10 @@ def load(home: Path | None = None) -> dict | None:
     if not p.is_file():
         return None
     try:
-        target = validate(json.loads(p.read_text(encoding="utf-8")))
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("设备配置必须是对象")
+        target = validate(raw)
     except ValueError as exc:
         logger.warning("育成设备配置无效，沿用启动设置：%s", exc)
         return None
@@ -82,7 +83,7 @@ def _set_device_settings(env, settings: dict[str, str]) -> None:
 
 
 def service_env() -> dict[str, str]:
-    """CLI may already use device.json; the daemon needs the original launch settings for Auto."""
+    """还原启动时的设备环境变量，供后台服务恢复自动模式使用。"""
     env = os.environ.copy()
     _set_device_settings(env, _startup_settings())
     return env
@@ -176,12 +177,8 @@ def select(manager, body: dict) -> dict:
         raise ValueError("有任务正在使用设备，请先结束或停止任务再切换")
     if is_scrcpy_device():
         found = find_active_session()
-        if found is not None:
-            clients = found[1].get("clients")
-            if clients is None:
-                raise ValueError("当前 scrcpy 会话版本较旧，请先显式关闭该会话再切换设备")
-            if clients:
-                raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
+        if found is not None and found[1].get("clients"):
+            raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
     if target["backend"] == "auto":
         (manager.home / "device.json").unlink(missing_ok=True)
         _apply_settings(os.environ, _startup_settings())
@@ -233,7 +230,7 @@ def prepare(*, confirm_restart: bool = False) -> dict:
         deadline = time.monotonic() + 3.0
         while device._game_tasks():
             if time.monotonic() >= deadline:
-                raise DeviceUnavailable("游戏界面尚未退出，未在虚拟屏重建")
+                raise DeviceUnavailable("等待旧游戏退出超时")
             time.sleep(0.1)
     _path, info, created = acquire_session(pin=True, persistent=True)
     if not created:

@@ -160,8 +160,6 @@ def test_authenticated_service_select_and_prepare(hiro_home, monkeypatch):
         out = client._post(info, "device/prepare", {"confirm_restart": True})
         assert out == {"ok": True, "data": {"prepared": True}}
         assert calls == [{"confirm_restart": True}]
-        out = client._post(info, "device/prepare", {"confirm_restart": "yes"})
-        assert out["error"]["code"] == "device"
     finally:
         srv.shutdown()
         srv.server_close()
@@ -224,7 +222,7 @@ def test_confirmed_rebuild_uses_activity_exit_not_background_pid(monkeypatch, ex
     monkeypatch.setattr(ScrcpyDevice, "_subprocess", staticmethod(adb))
     monkeypatch.setattr(ss, "acquire_session", lambda **kw: (calls.append("pin"), {"serial": "USB-ONE"}, True))
     if exit_delay_reads is None:
-        with pytest.raises(DeviceUnavailable, match="游戏界面尚未退出"):
+        with pytest.raises(DeviceUnavailable, match="等待旧游戏退出超时"):
             sel.prepare(confirm_restart=True)
         assert calls == ["force-stop"]
     else:

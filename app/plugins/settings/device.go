@@ -83,7 +83,7 @@ func (s *S) saveDevice(h plugin.Host) {
 			if saved.Current.Automatic {
 				s.devices.draft = deviceTarget{Backend: "auto"}
 			}
-			s.devices.note = "育成设备已保存；后续连接和任务使用此设备。"
+			s.devices.note = "育成设备已保存。"
 			s.devMu.Lock()
 			s.device, s.deviceOK, s.lastProbeOK = "设备已切换，等待检测连接", nil, nil
 			s.doctor = nil
@@ -112,7 +112,7 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 		})
 		p.prompt.View(c, h, func() { s.Probe(h) }, func() {
 			s.devMu.Lock()
-			s.device = "已取消连接，游戏保持原样"
+			s.device = "已取消连接"
 			s.devMu.Unlock()
 		})
 		if p.busy {

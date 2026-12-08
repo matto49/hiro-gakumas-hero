@@ -286,10 +286,7 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                         else:
                             if mgr.current is not None and mgr.current.state in (*LIVE, "stopping"):
                                 raise ValueError("有任务正在使用设备，请先结束任务再连接游戏")
-                            confirm = body.get("confirm_restart", False)
-                            if not isinstance(confirm, bool):
-                                raise ValueError("confirm_restart 必须是布尔值")
-                            data = selection.prepare(confirm_restart=confirm)
+                            data = selection.prepare(confirm_restart=bool(body.get("confirm_restart")))
                     res = {"ok": True, "data": data}
                 except (ValueError, DeviceError, OSError) as exc:
                     res = _err("device", str(exc))
