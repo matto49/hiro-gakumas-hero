@@ -55,4 +55,66 @@ func TestFallsBackToTheCommandWhenNoService(t *testing.T) {
 	}
 }
 
+func TestRunStartUsesPrepareEndpointAndPreservesPending(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HIRO_HOME", home)
+	t.Setenv("HIRO_CLI", "")
+	t.Setenv("HIRO_AGENT_SANDBOX", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path != "/run/prepare-start" || r.Header.Get("X-Hiro-Token") != "tok" || string(body) != `{"args":["hajime","--command","resume"]}` {
+			t.Errorf("请求：%s %q", r.URL.Path, body)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"exit":3,"data":{"pending":{"id":"abc","command":"run start","access":"all","plan":{"label":"编成"}}}}`)
+	}))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	info, _ := json.Marshal(map[string]any{"port": mustAtoi(port), "token": "tok"})
+	if err := os.WriteFile(filepath.Join(home, "service.json"), info, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 不存在的程序确保这次没有启动 CLI。
+	h := &Hiro{Command: []string{filepath.Join(home, "no-such-hiro")}}
+	r := h.Call(context.Background(), []string{"run", "start", "hajime", "--command", "resume"})
+	if !r.OK || r.Exit != PendingExit || r.Pending == nil || r.Pending.ID != "abc" || r.Pending.Access != "all" || r.Pending.Plan["label"] != "编成" {
+		t.Fatalf("待确认记录没有保留：%+v", r)
+	}
+}
+
+func TestPrepareStartOnlyFallsBackBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		status     int
+	}{
+		{"old_service", "hiro_missing", http.StatusNotFound},
+		{"expired_token", "hiro_missing", http.StatusUnauthorized},
+		{"incomplete_reply", "prepare_start_interrupted", http.StatusOK},
+		{"server_error", "prepare_start_interrupted", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HIRO_HOME", home)
+			t.Setenv("HIRO_CLI", "")
+			t.Setenv("HIRO_AGENT_SANDBOX", "")
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"ok":true`)
+			}))
+			defer srv.Close()
+			port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+			info, _ := json.Marshal(map[string]any{"port": mustAtoi(port), "token": "tok"})
+			if err := os.WriteFile(filepath.Join(home, "service.json"), info, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h := &Hiro{Command: []string{filepath.Join(home, "no-such-hiro")}}
+			r := h.Call(context.Background(), []string{"run", "start", "daily"})
+			if r.Error == nil || r.Error.Code != tc.code {
+				t.Fatalf("got %+v, want %s", r.Error, tc.code)
+			}
+		})
+	}
+}
+
 func mustAtoi(s string) int { n, _ := strconv.Atoi(s); return n }

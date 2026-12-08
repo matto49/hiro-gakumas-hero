@@ -269,6 +269,15 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 res = {"ok": True, "data": mgr.status()}
             elif path == "start":
                 res = mgr.start(body.get("kind", ""), body.get("params") or {}, body.get("llm_env") or {})
+            elif path == "run/prepare-start":
+                args = body.get("args") if isinstance(body, dict) else None
+                if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                    return self._send(400, _err("bad_request", "开局参数必须是字符串列表"))
+                from hiro.cli.main import run
+
+                # 固定入口只执行 CLI 的预检、快照和待确认逻辑，不进入任务执行。
+                code, res = run(["run", "start", *args])
+                res["exit"] = code
             elif path == "events":
                 res = mgr.events(body.get("job"), int(body.get("since") or 0))
             elif path in ("pause", "takeover", "resume", "stop"):

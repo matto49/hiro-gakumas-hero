@@ -42,6 +42,35 @@ def test_status_spawns_the_service(run_cli, service, hiro_home):
     assert info["port"] and info["token"]
 
 
+def test_prepare_start_creates_the_same_pending_without_starting_a_job(run_cli, service, hiro_home):
+    from hiro.cli import client
+
+    _, cli = run_cli("run", "start", "selftest", "--seconds", "1")
+    env = client.call("run/prepare-start", {"args": ["selftest", "--seconds", "1"]})
+    assert env["ok"] and env["exit"] == 3
+    rec = env["data"]["pending"]
+    old = cli["data"]["pending"]
+    assert {k: rec[k] for k in ("command", "args", "summary", "access")} == {
+        k: old[k] for k in ("command", "args", "summary", "access")
+    }
+    assert client.data("status") == {"current": None, "recent": []}
+    assert (hiro_home / "pending" / f"{rec['id']}.json").is_file()
+    assert run_cli("confirm", rec["id"])[1]["data"]["job"]["kind"] == "selftest"
+    assert run_cli("confirm", rec["id"])[1]["error"]["code"] == "pending_unknown"
+
+
+def test_prepare_start_rejects_invalid_input_without_writing_pending(service, hiro_home):
+    from hiro.cli import client
+
+    client.call("ping")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        client._post(client._info(), "run/prepare-start", {"args": ["selftest", 1]})
+    assert exc.value.code == 400
+    env = client.call("run/prepare-start", {"args": ["hajime", "--command", "new"]})
+    assert env["ok"] is False and env["exit"] == 2 and env["error"]["code"] == "bad_args"
+    assert not list((hiro_home / "pending").glob("*.json"))
+
+
 def test_selftest_job_streams_events_until_done(run_cli, service):
     code, env = start(run_cli, "selftest", "--seconds", "1")
     assert code == 0 and env["data"]["job"]["kind"] == "selftest"
