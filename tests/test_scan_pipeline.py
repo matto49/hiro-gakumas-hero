@@ -847,11 +847,17 @@ def test_empty_looking_frame_that_turns_into_cards_is_not_confirmed(monkeypatch)
     empty, full = _formation_frame("hajime-support13-acct3.jpg"), _formation_frame("hajime-support1.jpg")
     moves, cur = [], {"n": 0}
     _patch_menu(monkeypatch, moves, cur)
-    shots = {"n": 0}
+    on2 = {"n": 0}  # 翻到 2 号以后截了几张（不用全局截图计数：#509 每趟开头多截一帧读圆点，全局计数会错开）
+    empties = []
 
     def shoot():
-        shots["n"] += 1
-        return empty if (cur["n"] == 2 and shots["n"] == 2) else full  # 2 号翻过去的第一帧还是空格
+        if cur["n"] != 2:
+            return full
+        on2["n"] += 1
+        if on2["n"] == 1:  # 2 号翻过去的第一帧还是空格
+            empties.append(1)
+            return empty
+        return full
 
     slot = {"support_card_id": "s_card", "level": 1}
 
@@ -860,6 +866,7 @@ def test_empty_looking_frame_that_turns_into_cards_is_not_confirmed(monkeypatch)
 
     dev = SimpleNamespace(shoot=shoot, sleep=lambda _: None)
     out = formation_survey.survey(dev, "nia", kinds=("support",), sets=(1, 2), read_formation=read_formation)
+    assert empties == [1]  # 确实给了那张空帧（不然这条测试什么也没测）
     assert [r["filled"] for r in out["sets"]] == [5, 5]
 
 
