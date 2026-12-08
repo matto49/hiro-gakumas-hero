@@ -442,6 +442,19 @@ def test_from_screen_fills_unread_numbers_and_permil():
     assert obs["num"]["score"] == 1000 and obs["num"]["block"] == 10  # 用上一次的读数，不是 0
 
 
+def test_from_screen_uses_resolved_hif_permil_over_readings():
+    """H.I.F：推算核对过的倍率（exam.permil_resolved）盖过参考值和单项读数（12-07 群友：读到 123702% / 缺 Vo、Vi 时 UINet 看到的是写死的参考值）。"""
+    t = ScreenTracker([("p_card-a", 0)], trend=("Vo", "Da", "Vi"))
+    ex = exam_fields("qualify-2", idol=None, plan=1)
+    ex["permil_default"] = {"Vo": 26000, "Da": 23000, "Vi": 16000}
+    ex["permil_resolved"] = {"Vo": 14130, "Da": 12470, "Vi": 10850}
+    st, mem = _state([_card(0, "p_card-a")])
+    st.attr_permils = {"Da": 1237020}
+    t.observe(st, mem)
+    obs, _ = from_screen(st, mem, st.legal_actions(), t, ex)
+    assert obs["exam"]["permil"] == [14130, 12470, 10850]
+
+
 class _Facts(_FakeEnchants):
     """主数据替身：c-sleepy 打出时往山札塞一张眠気；眠気回合结束除外；d-buff 饮料挂附魔。"""
 
@@ -704,6 +717,22 @@ def test_tower_falls_back_to_hif_algo_and_says_so(monkeypatch, tmp_path, spec, f
     d = adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
     assert len(hif.seen) == 1 and not tower.seen
     assert "兜底" in d.reason and why in d.reason
+
+
+@pytest.mark.bench_on
+def test_tower_without_loadout_skips_tower_algo_and_says_why(monkeypatch, tmp_path):
+    """12-08 Mac 偶像之路 8fad：编成页没读到、HIRO_TOWER_LOADOUT 也没设时，TowerGnrpa 每步开局 KeyError 'tower_id' 再退 uinet。
+    没有整份编成就不去开局，这一场直接用兜底算法、写明原因（不报开局失败）。"""
+    adv, hif, tower = _tower_advisor(monkeypatch, tmp_path, None)
+    monkeypatch.delenv("HIRO_TOWER_LOADOUT", raising=False)
+    A.START_FAILURES.clear()
+    adv.on_round_start(1, {"exam": "tower-15", "idol": None, "deck": [("p_card-a", 1)]})
+    assert adv.tower_loadout is None
+    st, mem = _state([_card(0, "p_card-a", 1)], remaining=15, turn=1)
+    d = adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+    assert len(hif.seen) == 1 and not tower.seen
+    assert "兜底" in d.reason and "编成" in d.reason
+    assert not A.START_FAILURES
 
 
 @pytest.mark.bench_on

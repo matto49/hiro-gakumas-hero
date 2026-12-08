@@ -37,6 +37,8 @@ type Settings struct {
 	// MemorySlicesOff：关掉了「回忆按片扫描」（筛选 + 入手排序、增量补扫、一键全收集、首次进入走一键全收集）。
 	// D10（用户 11-26 18:14 定）缺省开：没写就是开，玩家关了才记 true。原来的 memory_slices（缺省关时勾上才写）不再读，开着照样是开。
 	MemorySlicesOff bool `json:"memory_slices_off,omitempty"`
+	// MemoryScanResumeOff：关掉了「回忆扫描从断点接着扫」（#454，12-08 matto 定缺省开；hiro.memory_scan 读 memory_scan_resume_off）。
+	MemoryScanResumeOff bool `json:"memory_scan_resume_off,omitempty"`
 	// AI 两种模式（设计 2026-12-04）：ProduceAIOff 关掉「育成兜底」（育成里完全不用模型，开局给 HIRO_LLM=off）；
 	// AssistantOff 关掉「通用助手」（对话不调模型，任务出错也不自动分析）。缺省都开：没写就是开，玩家关了才记 true。
 	ProduceAIOff bool `json:"produce_ai_off,omitempty"`
@@ -124,8 +126,6 @@ type Deps struct {
 	OnModelChanged func()
 	// OnWizardDone 在第一次使用的向导走完时调用（shell 自己扫一遍从没扫过的库存，R11）。
 	OnWizardDone func()
-	// PluginsPanel 画「管理插件」页（外部插件，见 extplugin）。
-	PluginsPanel func(c *ui.Context, h plugin.Host)
 	// RelaunchAdmin 以管理员身份重新打开初星助手（Windows：DMM 游戏是管理员运行时普通权限截不到画面，G3）；
 	// 先关后台服务再提权重开、关掉当前窗口。nil 表示这个系统不需要（Mac）。
 	RelaunchAdmin func() error
@@ -139,6 +139,10 @@ type Deps struct {
 	// 取到了且运行环境和界面不一致，就自动「更新运行环境」。
 	MarkRuntimeUpgrade func()
 	TakeRuntimeUpgrade func() bool
+	// PickFolder 弹选文件夹的系统对话框（后台线程调）；取消返回 ""。MoveHome 停后台服务、把数据目录搬到 dest、成功后重启初星助手
+	// （不返回），失败返回原因、旧目录不动（设计 2026-12-07 2.2）。任一为 nil 时存储空间页只写数据目录在哪。
+	PickFolder func() (string, error)
+	MoveHome   func(ctx context.Context, dest string, deleteOld bool) error
 }
 
 var providerName = map[string]string{
@@ -245,7 +249,6 @@ func (s *S) Plugin() *plugin.Plugin {
 		Name: "设置",
 		Icon: kit.IcSliders,
 		Nav: []plugin.NavItem{
-			{Label: "插件", Icon: kit.IcPuzzle, Route: "plugins"},
 			{Label: "存储空间", Icon: kit.IcDisk, Route: "storage"},
 			{Label: "设置", Icon: kit.IcSliders, Route: ""},
 		},
@@ -880,11 +883,12 @@ func (s *S) examEngineSection(c *ui.Context, st *Settings, changed *bool) {
 const formationReservedLabel = "开局用固定编成位 18–20"
 
 const (
-	memorySlicesLabel    = "回忆分组增量扫描"
-	scanBeforeStartLabel = "开局前自动补扫回忆"
+	memorySlicesLabel     = "回忆分组增量扫描"
+	memoryScanResumeLabel = "回忆扫描从断点接着扫"
+	scanBeforeStartLabel  = "开局前自动补扫回忆"
 )
 
-// scanSection：回忆分组增量扫描（D10 缺省开）、开局前自动补扫（缺省关）两个开关（设计 5.6 / D4，#116 审查重要 5）。
+// scanSection：回忆分组增量扫描（D10 缺省开）、从断点接着扫（#454 缺省开）、开局前自动补扫（缺省关）三个开关（设计 5.6 / D4，#116 审查重要 5）。
 func (s *S) scanSection(c *ui.Context) {
 	st := s.d.Settings()
 	slices := !st.MemorySlicesOff // D10：缺省开
@@ -892,13 +896,18 @@ func (s *S) scanSection(c *ui.Context) {
 		ui.Checkbox(c, &slices, memorySlicesLabel)
 	}).Tooltip("按流派 × 模式分 12 组增量扫描；首次进入走一键全收集。扫描期间会临时调整排序与筛选，完成后恢复。")
 	kit.Note(c, "仅补扫新增回忆，扫描后恢复默认排序。")
+	resume := !st.MemoryScanResumeOff // #454：缺省开
+	ui.Row(c).Key("memory-scan-resume").Children(func() {
+		ui.Checkbox(c, &resume, memoryScanResumeLabel)
+	}).Tooltip("需开启上方分组增量扫描。某组没读完就停了（停止、超时、出错）时，下次核对列表没变后从停下的地方接着读；12 小时内读完的组不再重读。按入手时间排序，排序核对不上时从头读。")
+	kit.Note(c, "中途停下的分组下次接着读，不从头再来。")
 	before := st.ScanBeforeStart
 	ui.Row(c).Key("scan-before-start").Children(func() {
 		ui.Checkbox(c, &before, scanBeforeStartLabel)
 	}).Tooltip("需开启上方分组增量扫描。开新局前若相关回忆超过 1 天未扫则自动补扫；超时 3 分钟先开局，局后再补。")
 	kit.Note(c, "需开启上方增量扫描；超过 1 天未扫时自动补扫（限时 3 分钟）。")
-	if slices == st.MemorySlicesOff || before != st.ScanBeforeStart {
-		st.MemorySlicesOff, st.ScanBeforeStart = !slices, before
+	if slices == st.MemorySlicesOff || resume == st.MemoryScanResumeOff || before != st.ScanBeforeStart {
+		st.MemorySlicesOff, st.MemoryScanResumeOff, st.ScanBeforeStart = !slices, !resume, before
 		_ = s.d.Save(st, "")
 	}
 }
@@ -1387,14 +1396,6 @@ func (s *S) secretsSection(c *ui.Context, h plugin.Host) {
 // ---- 设置面板 ----
 
 func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
-	if route == "plugins" {
-		if s.d.PluginsPanel != nil {
-			s.d.PluginsPanel(c, h)
-		} else {
-			kit.Note(c, "尚未安装外部插件。")
-		}
-		return
-	}
 	if route == "storage" {
 		s.storagePanel(c, h)
 		return
@@ -1412,25 +1413,7 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 			s.tab = 0
 		}
 	}
-	tabs := [4]struct{ key, label string }{
-		{"general", "常规与培育"},
-		{"model", "AI 模型"},
-		{"game", "游戏与账号"},
-		{"env", "运行环境"},
-	}
-	ui.Row(c).Gap(kit.S2).Wrap().Padding(0, 0, kit.S1, 0).Children(func() {
-		for i, t := range tabs {
-			b := ui.Button(c, t.label).Key("settings-tab-"+t.key).FontSize(kit.FNote).Padding(kit.S1, kit.S4).Radius(99)
-			if i == s.tab {
-				b = b.Background(kit.BrandT).TextColor(kit.WarnInk).Border(kit.Hair, kit.Warn)
-			} else {
-				b = b.Background(kit.CardBg).TextColor(kit.Ink2).Border(kit.Hair, kit.Line)
-			}
-			if b.Clicked() {
-				s.tab = i
-			}
-		}
-	})
+	kit.Tabs(c, "settings-tab", &s.tab, "常规与培育", "AI 模型", "游戏与账号", "运行环境")
 	if s.tab != 3 {
 		s.data.seen = false // 下次打开运行环境页再查一次游戏数据
 	}

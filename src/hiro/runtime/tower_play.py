@@ -145,6 +145,8 @@ def loadout(fields: dict, tower_id: str | None, layer: int | None) -> dict:
 CONTEST_TAB = (496, 1177)  # 首页底栏「コンテスト」（OCR 读不到时的位置，实机帧）
 LIST_SCROLL_MAX = 3  # 路线列表往下滑找偶像的次数上限（N170）
 LIST_SWIPE = (360, 1050, 360, 560)  # 往下滑一屏左右（手指从下往上拖）
+LIST_SWIPE_UP = (360, 560, 360, 1050)  # 往回滑一屏（N283：回到列表顶重找）
+LIST_REWIND_SWIPES = LIST_SCROLL_MAX + 1  # 回到顶往回滑几次（比往下滑的次数多一次，保证到顶）
 ROAD_BUTTON = (148, 925)  # コンテスト页左下圆形按钮「アイドル / への道」（两行字，OCR 认不成一个词；协调实机给的位置）
 IDLE_STOP_S = 60.0  # 偶像之路：任何页面 60 秒没有任何操作就写日志停机（g5 11-17：停在首页 4 分钟静默空转）
 
@@ -290,23 +292,48 @@ class TowerPlay:
         idols = hit.fields.get("idols") or []
         idol = find_idol(idols, self.idol_name)
         if idol is None:
+            from hiro.tool_device import LIST_HOLD_S
+
             # N170（12-03 Mac 篠澤広）：路线列表一屏只露出前两排，后面的偶像要往下滑才看得到；原来第一屏没有就停
             n = getattr(self, "_list_scrolls", 0)
+            rewinding = getattr(self, "_list_rewinding", 0)
+            if rewinding:
+                # N283（12-08 Mac 28df）：进列表时弹新内容公告，列表在公告下面被滑了两次，公告关掉时已经滑过第一行的目标。
+                # 往下滑满还没有：先往回滑到顶，从头再找一遍（拖到终点停一下再松手，同往下滑）
+                self._list_rewinding = rewinding - 1
+                logger.info(
+                    "偶像之路：回到列表顶重找「%s」（往回滑第 %d 次）",
+                    self.idol_name,
+                    LIST_REWIND_SWIPES - rewinding + 1,
+                )
+                rt.device.swipe(*LIST_SWIPE_UP, hold=LIST_HOLD_S)
+                return DONE
             if n < LIST_SCROLL_MAX:
                 self._list_scrolls = n + 1
                 logger.info("偶像之路：列表这一屏没有「%s」，往下滑（第 %d 次）", self.idol_name, n + 1)
-                from hiro.tool_device import LIST_HOLD_S
-
                 rt.device.swipe(
                     *LIST_SWIPE, hold=LIST_HOLD_S
                 )  # 拖到终点停一下再松手：不带惯性，下一拍截到的是停稳的列表
-                return STAY
+                # 滑动算一次操作（同 on_layers）：返回 STAY 会按「没有操作」计时，往下滑满 + 回到顶 + 再滑一遍要 10 拍，
+                # 一拍 3–6 秒（Windows CPU 跑 OCR）会撞上 60 秒没操作停机（#495 review）
+                return DONE
+            if not getattr(self, "_list_rewound", False):
+                self._list_rewound = True
+                self._list_scrolls = 0
+                self._list_rewinding = LIST_REWIND_SWIPES - 1
+                logger.info("偶像之路：往下滑了 %d 次没找到「%s」，回到列表顶从头再找一遍", n, self.idol_name)
+                rt.device.swipe(*LIST_SWIPE_UP, hold=LIST_HOLD_S)
+                return DONE
             raise ResumeBlocked(
-                f"偶像之路列表里没找到「{self.idol_name}」（往下滑了 {n} 次，最后读到 {[i.get('name') for i in idols]}）"
+                f"偶像之路列表里没找到「{self.idol_name}」（往下滑了 {n} 次，回到顶又找了一遍，最后读到 {[i.get('name') for i in idols]}）"
             )
-        self._list_scrolls = 0
+        self._list_reset()
         rt.device.tap(*idol["center"])
         return DONE
+
+    def _list_reset(self) -> None:
+        """路线列表找偶像的状态从头来：找到以后、日切换后重进列表（列表回到顶）都清掉（#495 review）。"""
+        self._list_scrolls, self._list_rewinding, self._list_rewound = 0, 0, False
 
     def _just_acted(self, rt, page: str) -> bool:
         return self._acted is not None and self._acted[0] == page and _now(rt) - self._acted[1] < ACT_WAIT_S
@@ -357,7 +384,21 @@ class TowerPlay:
         if fields.get("idol") and fields["idol"] != self.idol_name:
             raise ResumeBlocked(f"层选择页是「{fields['idol']}」，不是要打的「{self.idol_name}」")
         if fields.get("stage") is None:
-            return STAY  # 还没读全：等下一帧
+            if not fields.get("locked"):
+                return STAY  # 还没读全：等下一帧
+            # 12-08 Mac 5a0a：滑一下挪了两层，居中是锁着的层，灰色层号读不出——原来一直等，60 s 停机。
+            # 锁着的层都在最前沿上面：先等一帧（可能还在吸附），还是读不出就往下滑一层，回到读得出层号的层再按层号走
+            if not nv.get("unread"):
+                nv["unread"] = True
+                return STAY
+            if nv["moves"] >= NAV_MAX_MOVES:
+                raise ResumeBlocked(f"层选择页滑了 {nv['moves']} 次，居中还是锁着、层号读不出的层，停下报告")
+            dist = int(min(NAV_SWIPE_MAX, max(NAV_PX_MIN, nv["px"])))
+            logger.info("偶像之路：居中的层锁着、层号读不出（在最前沿上面），往下滑一层（拖 %d px）", dist)
+            rt.device.swipe(NAV_X, NAV_DOWN_Y, NAV_X, NAV_DOWN_Y - dist, duration=NAV_SWIPE_S, hold=NAV_HOLD_S)
+            nv.update(pending=None, at=_now(rt), moves=nv["moves"] + 1, unread=False, from_unread=True)
+            return DONE
+        nv["unread"] = False
         if fields.get("challenge") is None and nv.get("nobtn") != fields["stage"]:
             nv["nobtn"] = fields[
                 "stage"
@@ -376,6 +417,14 @@ class TowerPlay:
         if nv["start"] is None:
             nv["start"] = stage
         nv["seen"][stage] = (stars, locked)
+        if nv.pop("from_unread", False):
+            # 读不出的锁层不进 seen：_nav_target 会一直往上找、在两层间来回滑（review 12-08）。同一层被弹回两次，
+            # 说明它上面一层就是锁着的（只弹回一次可能是一下滑过了头，不记），记成锁着，往下找
+            bounce = nv.setdefault("bounce", {})
+            bounce[stage] = bounce.get(stage, 0) + 1
+            if bounce[stage] >= 2 and stage + 1 not in nv["seen"]:
+                nv["seen"][stage + 1] = (0, True)
+                logger.info("偶像之路：第 %s 层上面的层两次都是锁着、层号读不出，当它锁着，往下找", stage)
         if self._playable(stage, stars, locked):
             self.layer = stage
             logger.info("偶像之路：第 %s 层（%s 星），点挑戦する", stage, stars)
@@ -582,7 +631,15 @@ class TowerPlay:
             return exam_over(img)
 
         try:
-            run_exam(core.brain, label, core.rec, ended, session=core.s, advisor=core.advisor)
+            run_exam(
+                core.brain,
+                label,
+                core.rec,
+                ended,
+                session=core.s,
+                advisor=core.advisor,
+                deciders=getattr(core, "deciders", None),
+            )
         except HandBack:
             self._handed_back_layer = self.layer
             self._handed_back_after_seq = after_seq
@@ -756,6 +813,7 @@ class TowerPlay:
 
         hs = {"home": self.on_home, "TOWER_CONTEST": self.on_contest, "TOWER_LIST": self.on_list, "TOWER_LAYERS": self.on_layers, "TOWER_LAYER_INFO": self.on_layer_info,
                 "TOWER_FORMATION": self.on_formation, "TOWER_MEMORY_SELECT": self.on_memory_select, "TOWER_EXAM": self.on_exam, "EXAM": self.on_exam_page,
+                "EXAM_CARD_MOVE": self.on_exam,  # 考试里的技能卡移动选卡页（N280）：交回后重进考试，由考试循环处理
                 "TOWER_RANKING": self.on_ranking, "TOWER_RESULT": self.on_result, "TOWER_RETRY_CONFIRM": self.on_retry_confirm,
                 "TOWER_RESUME": self.on_resume}  # fmt: skip
 
@@ -763,7 +821,7 @@ class TowerPlay:
             def h(rt, f, hit):
                 if self._acted is not None and self._acted[0] != page:
                     self._acted = None  # 换到别的页面了：刚点过的那一页下次照常处理
-                if page not in ("TOWER_EXAM", "EXAM"):
+                if page not in ("TOWER_EXAM", "EXAM", "EXAM_CARD_MOVE"):
                     # 交回后没有直接重进考试（例如到了结果页、再挑戦）：之后那一场是新的一场，照常计场次
                     self._handed_back_layer = None
                     self._handed_back_after_seq = None
@@ -829,6 +887,7 @@ def play_segment(rt, session, tp, *, start=None) -> None:
     def resume():
         # 日切换打断的那一场作废：结果页、再挑戦确认框、刚点过的页面、抽牌记录都从头来
         tp.result_handled, tp._acted, tp._partial_since, tp.exam_draws = False, None, None, None
+        tp._list_reset()  # 路线列表找偶像也从头来：回首页再进来，列表在顶上（#495 review）
         tp._nav_reset()  # 选层搜索从头来：回首页再进来，层选择页的位置变了，之前看过的层也要按新的一天重看（CodeRabbit #96）
         today = tower_cache.game_day()
         if today != day[0]:

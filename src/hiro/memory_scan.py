@@ -9,8 +9,11 @@
 import argparse
 import json
 import logging
+import os
 import sys
 import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from hiro.produce.memory_picker import SWIPE_DURATION, SWIPE_HOLD, Picker, explore, picker_open, scan
@@ -84,22 +87,71 @@ def make_reopen(dev, where: dict, *, ready):
     return reopen
 
 
-def pick_empty_set(rows: list[dict], mode: str | None, arch: dict | None = None) -> tuple[str, int] | None:
+def pick_empty_set(
+    rows: list[dict], mode: str | None, arch: dict | None = None, *, unknown: bool = True
+) -> tuple[str, int] | None:
     """编成快照里全空的回忆编成 → (模式, 编成号)，取号最大的；当前模式有就用当前模式的，没有就用别的模式的
-    （11-26 实机：「初」没有全空的回忆编成；回忆列表各模式一样，切过去扫、扫完切回）。都没有返回 None（设计 5.3）。"""
+    （11-26 实机：「初」没有全空的回忆编成；回忆列表各模式一样，切过去扫、扫完切回）。都没有返回 None（设计 5.3）。
+    #478：哪个模式都没有确认空的（filled == 0）时，unknown=True 再挑快照里不知道空不空的（filled 是 None：编成补读失败），
+    由 open_picker 现场读 4 格图标核对，不空就换下一个。"""
     from hiro.produce.formation_menu import MODES
     from hiro.state import unlocks
 
-    def empty(m):
+    def pick(m, want):
         if unlocks.state_of(arch or {}, f"modes.{m}") == unlocks.LOCKED:  # 没解锁的模式切不过去（低等级账号设计 5.1）
             return None
-        sets = [r["set"] for r in rows if r.get("mode") == m and r.get("kind") == "memory" and r.get("filled") == 0]
+        sets = [
+            r["set"]
+            for r in rows
+            if r.get("mode") == m
+            and r.get("kind") == "memory"
+            and (r.get("filled") is None if want is None else r.get("filled") == want)
+        ]
         return max(sets) if sets else None
 
-    for m in ([mode] if mode else []) + [m for m in MODES if m != mode]:
-        if (n := empty(m)) is not None:
-            return m, n
+    order = ([mode] if mode else []) + [m for m in MODES if m != mode]
+    for want in (0, None) if unknown else (0,):
+        for m in order:
+            if (n := pick(m, want)) is not None:
+                return m, n
     return None
+
+
+UNKNOWN_TRIES = 3  # 快照里不知道空不空的回忆编成最多现场核对几个（每个要切过去、点开选择页再退出，#478）
+
+
+def _set_label(mode: str | None, n) -> str:
+    from hiro.produce.formation_menu import MODE_NAMES
+
+    return f"{MODE_NAMES.get(mode or '', mode or '?')} {n} 号"
+
+
+def _sets_label(sets: list[tuple[str, int]]) -> str:
+    """[(nia, 17), (nia, 16), (hajime, 9)] →「N.I.A 17、16 号，初 9 号」。"""
+    from hiro.produce.formation_menu import MODE_NAMES
+
+    groups: dict[str, list[str]] = {}
+    for m, n in sets:
+        groups.setdefault(m, []).append(str(n))
+    return "，".join(f"{MODE_NAMES.get(m, m)} {'、'.join(ns)} 号" for m, ns in groups.items())
+
+
+def _snapshot_unknown(rows: list[dict], target: tuple[str, int]) -> bool:
+    row = next((r for r in rows if r.get("kind") == "memory" and (r.get("mode"), r.get("set")) == tuple(target)), None)
+    return row is not None and row.get("filled") is None
+
+
+def not_empty_note(where: dict | None) -> str | None:
+    """续扫 / 跳过刚读过的片 / 增量补扫都要从空回忆编成读（数值才是回忆本身的）；这次用不上时给玩家看的一句（#478）。
+    从空编成进的返回 None。"""
+    tail = "读数带其余几格的偏移，不接着上次读、也不跳过 12 小时内读过的片，每片从头读"
+    if where is None:
+        return f"回忆扫描：不是从首页进的选择页，不知道是哪套编成、空不空：{tail}"
+    if where.get("empty"):
+        return None
+    at = _set_label(where.get("used_mode") or where.get("mode"), where.get("used") or where.get("set"))
+    why = where.get("not_empty_why")
+    return f"回忆扫描：这次从 {at}回忆编成进，不是空编成" + (f"（{why}）" if why else "") + f"：{tail}"
 
 
 def _formation_rows() -> list[dict]:
@@ -121,17 +173,37 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
     tried = False
     original = None
     picked: list[tuple[str, int]] = []
+    busy: list[tuple[str, int]] = []  # 现场核对有回忆的候选（#478：原因写进 where，进度里给玩家看）
+    unreachable: list[tuple[str, int]] = []  # 切不过去的候选
+    unknown_tried = 0
 
     def choose(mode):
         picked.clear()
-        choice = pick_empty_set(eligible, mode, arch)
+        choice = pick_empty_set(eligible, mode, arch, unknown=unknown_tried < UNKNOWN_TRIES)
         if choice is not None:
             picked.append(choice)
+            if _snapshot_unknown(rows, choice):
+                logging.getLogger(__name__).info(
+                    "编成快照里不知道 %s回忆编成空不空，切过去现场核对", _set_label(*choice)
+                )
         elif tried:
             logging.getLogger(__name__).warning(
                 "记录中的空回忆编成均未通过现场核对，改用当前编成带偏移全量读取，不清空或改写编成"
             )
         return choice
+
+    def why_not_empty() -> str:
+        if not rows:
+            return "读不到编成快照"
+        parts = []
+        if busy:
+            parts.append(f"快照里的 {_sets_label(busy)}现场核对有回忆")
+        if unreachable:
+            parts.append(f"切不到 {_sets_label(unreachable)}")
+        left = [r for r in eligible if r.get("kind") == "memory" and r.get("filled") is None]
+        if left and unknown_tried >= UNKNOWN_TRIES:
+            parts.append(f"还有 {len(left)} 个快照里不知道空不空的没核对")
+        return "，".join(parts) or "编成快照里没有空的回忆编成"
 
     while True:
         picked.clear()
@@ -145,14 +217,23 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
             return None
         if original is None:
             original = where["mode"], where["set"]
+        at = (where.get("used_mode") or where.get("mode"), where.get("used") or where.get("set"))  # 实际从哪个编成进的
         if not sliced or where.get("empty") or not picked:
             if where.get("used") is None and (where.get("mode"), where.get("set")) != original:
                 where.update(used_mode=where.get("mode"), used=where.get("set"))
             where.update(mode=original[0], set=original[1])
+            if sliced and not where.get("empty"):
+                where["not_empty_why"] = why_not_empty()
             return where
         target = picked[0]
+        reached = at == tuple(target)
+        (busy if reached else unreachable).append(target)
+        if _snapshot_unknown(rows, target):
+            unknown_tried += 1
         logging.getLogger(__name__).warning(
-            "候选空回忆编成 %s %s 号未通过现场全空核对，尝试下一个；不清空或改写编成", *target
+            "候选空回忆编成 %s %s 号未通过现场全空核对（%s），尝试下一个；不清空或改写编成",
+            *target,
+            "现场有回忆" if reached else "没切过去",
         )
         if not picker.cancel():
             raise RuntimeError("切换空编成前未能退出回忆选择页，保留现场")
@@ -192,6 +273,108 @@ def _known_for(key: str, empty: bool):
     return known_for_slice(open_store(), key, empty=empty)
 
 
+RESUME_SWITCH = "HIRO_MEMORY_SCAN_RESUME"
+FRESH_FOR = timedelta(hours=12)  # 全读时，这么久以内完整读过的片跳过（一键全收集中途停了再点，不从第 1 片重来）
+
+
+def resume_enabled() -> bool:
+    """「回忆扫描从断点接着扫」开关（#454；12-08 matto 定缺省开）：环境变量 HIRO_MEMORY_SCAN_RESUME 设了以它为准；
+    没设看初星助手设置（HIRO_HOME/settings.json）：设置页取消勾选记 memory_scan_resume_off=true，手写 memory_scan_resume=false 也算关。"""
+    v = os.environ.get(RESUME_SWITCH)
+    if v is not None and v.strip():
+        return v.strip().lower() in ("1", "on", "true", "yes")
+    try:
+        from hiro.cli.home import hiro_home
+
+        st = json.loads((hiro_home() / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # 没有设置文件（命令行直接用、初星助手还没存过设置）：按缺省开
+    if not isinstance(st, dict):
+        return True
+    return not st.get("memory_scan_resume_off") and st.get("memory_scan_resume", True) is not False
+
+
+def resume_for_slice(store, key: str, *, empty: bool) -> dict | None:
+    """这一片上次全读没读完时读到哪（store.slice_resume），开关开着、两次都从空编成读（签名对得上）才给；否则 None = 从头读。"""
+    if not resume_enabled() or not empty:
+        return None
+    if not ((store.slice_coverage().get(key) or {}).get("context") or {}).get("empty"):
+        return None
+    return store.slice_resume(key)
+
+
+def fresh_slices(store, keys: list[str], *, empty: bool, now: datetime | None = None) -> dict[str, str]:
+    """全读时可以跳过的片（开关开着）：FRESH_FOR 以内完整全读过、最近一次也读完了、和这次一样从空编成读的。返回 {片: 「2 小时前」}。"""
+    if not resume_enabled() or not empty:
+        return {}
+    now = now or datetime.now()
+    cov = store.slice_coverage()
+    out = {}
+    for k in keys:
+        c = cov.get(k) or {}
+        if not (c.get("complete") and c.get("full_at") and (c.get("context") or {}).get("empty")):
+            continue
+        if (c.get("context") or {}).get("locked_skip"):
+            continue  # 模式没解锁记的「全读 0 份」不算读过
+        try:
+            age = now - datetime.strptime(c["full_at"], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        if timedelta(0) <= age <= FRESH_FOR:
+            mins = int(age.total_seconds() // 60)
+            out[k] = f"{mins // 60} 小时前" if mins >= 60 else f"{max(mins, 1)} 分钟前"
+    return out
+
+
+def _sort_confirmed(picker) -> tuple[bool, str]:
+    """设完这一片的筛选后，排序按钮读到「入手」、方向是新的在前（12-08 matto：续读的断点、增量补扫的「读到已知就停」都靠这个顺序）。
+    返回 (确认了, 没确认的原因)；读出错也算没确认。"""
+    from hiro.produce import memory_filter
+
+    try:
+        st = memory_filter.read_state(picker)
+    except Exception as e:  # noqa: BLE001  核对不了就当没确认：这一片从头读，不影响扫描
+        return False, f"读排序按钮出错：{e}"
+    if st.get("sort") == "入手" and st.get("dir") == "desc":
+        return True, ""
+    dirs = {"desc": "新的在前", "asc": "旧的在前"}
+    return False, f"排序按钮读到「{st.get('sort') or '读不出'}」、{dirs.get(st.get('dir') or '', '方向读不出')}"
+
+
+def _merge_resumed(prior: list[dict], new: list[dict], row: int) -> list[dict]:
+    """续读的结果 = 上次读的 1..row-1 行 + 这次读的（第 0 行、第 row 行起），按格子排好。"""
+    keep = [e for e in prior if e.get("cell") and 0 < e["cell"][0] < row]
+    return sorted(keep + list(new), key=lambda e: e.get("slot", 0))
+
+
+def _resume_for(key: str, empty: bool):
+    from hiro.cli.store import open_store
+
+    return resume_for_slice(open_store(), key, empty=empty)
+
+
+def _fresh_for(keys: list[str], empty: bool) -> dict[str, str]:
+    from hiro.cli.store import open_store
+
+    return fresh_slices(open_store(), keys, empty=empty)
+
+
+def _pager(on_progress, key: str, mode: str, resume: dict | None) -> Callable[[dict], None] | None:
+    """正在读的这一片每页交给 on_progress 一次（标没读完；续读时拼好上次读的行，#454）；没有 on_progress 时返回 None。"""
+    if on_progress is None:
+        return None
+
+    def page(cur: dict) -> None:
+        part = cur.get("entries") or []
+        if resume:
+            part = _merge_resumed(resume["entries"], part, resume["row"])
+        on_progress(
+            {"key": key, "mode": mode, "complete": False, "entries": part, "new": None, "stopped": "interrupted"}
+        )
+
+    return page
+
+
 def _back_to_set(d, where: dict) -> None:
     """扫完（选择页已经キャンセル）把编成页切回进来时的模式和编成号；切不回只记日志，不影响扫描结果。"""
     if not where.get("used") or not where.get("set"):
@@ -205,12 +388,18 @@ def _back_to_set(d, where: dict) -> None:
 
 
 def slices_progress_writer(out: Path, context: dict | None):
-    """每扫完一片就把到目前为止的结果写进 out（partial=True）：后面的片出错 / 任务被停，扫完的片照样入库（终审 I2）。"""
+    """每扫完一片就把到目前为止的结果写进 out（partial=True）：后面的片出错 / 任务被停，扫完的片照样入库（终审 I2）。
+    final=False：正在读的这一片目前读到的（#454，每页一次），只留最新一份，排在扫完的片后面；这一片扫完（final）就换掉。"""
     done: list[dict] = []
+    current: list[dict] = []
 
-    def write(rec: dict) -> None:
-        done.append(rec)
-        inv = {"slices": done, "partial": True, "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    def write(rec: dict, final: bool = True) -> None:
+        current.clear()
+        if final:
+            done.append(rec)
+        else:
+            current.append(rec)
+        inv = {"slices": done + current, "partial": True, "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S")}
         if context is not None:
             inv["context"] = context
         out.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -218,8 +407,101 @@ def slices_progress_writer(out: Path, context: dict | None):
     return write
 
 
+def slice_hooks(out: Path, context: dict | None, *, resume_on: bool):
+    """按片扫描每片 / 每页的落盘（on_slice, on_progress）：写任务目录的 out.json，同时直接写进信息库。
+    12-08 实机（job 20261208-164836-4f2a）：一键全收集、开局前补扫被停，或关掉初星助手时，外层进程跟着被结束，
+    没人去导入 out.json，读完的片和停下那片的断点都没进信息库，再扫又从第 1 片从头读。现在扫描进程自己边读边写：
+    - 每读完一片（不管全读还是增量）就入库；
+    - 全读的片每页把目前读到的写进去（没读完，资料库记下断点）。增量补扫读到一半不写：写了会把这片标成没读完、下次得全读。
+    写成功的记录带 stored（读了几份、新的几份），之后导入 out.json 时跳过，不再写一遍。写信息库出错不影响扫描。
+    resume_on 关着时只在每片读完时落盘（同原来）。"""
+    writer = slices_progress_writer(out, context)
+    added: dict[
+        str, int
+    ] = {}  # 每片这次扫描各次写库新增的累计：全读的片每页先写，读完再写那次新增是 0（CodeRabbit #493）
+
+    def store(rec: dict) -> None:
+        if rec.get("rejected"):
+            return  # 流派核对没过的片不入库（终审 C2）
+        try:
+            from hiro.cli.cmd_info import import_inventory
+
+            rec.pop("stored", None)
+            r = import_inventory("memories", {"slices": [rec], "context": context,
+                                              "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S")}, source="scan-progress")  # fmt: skip
+            key = rec.get("key") or ""
+            added[key] = added.get(key, 0) + int(r["added"] or 0)
+            rec["stored"] = {"read": r["count"], "added": added[key]}
+        except Exception as e:  # noqa: BLE001  写不进信息库：照样写 out.json，结束后的导入再补
+            rec.pop("stored", None)
+            logging.getLogger(__name__).warning("回忆片 %s：边扫边写信息库失败，结束后再导入：%s", rec.get("key"), e)
+
+    def on_slice(rec: dict) -> None:
+        store(rec)
+        writer(rec)
+
+    def on_progress(rec: dict) -> None:
+        if rec.get("mode") == "full":
+            store(rec)
+        writer(rec, final=False)
+
+    return on_slice, (on_progress if resume_on else None)
+
+
 _PLAN_CODES = {"sense": "ProducePlanType_Plan1", "logic": "ProducePlanType_Plan2", "anomaly": "ProducePlanType_Plan3",
                "common": "ProducePlanType_Common"}  # fmt: skip
+
+
+_PRODUCE_NAMES = {"hajime": "初", "nia": "N.I.A", "hif": "H.I.F"}
+
+
+def slice_label(key: str) -> str:
+    """「logic:hajime」→「ロジック · 初」（扫描进度里给玩家看的片名）。"""
+    from hiro.state.memory_slices import PLAN_LABELS
+
+    plan, _, produce = key.partition(":")
+    return f"{PLAN_LABELS.get(plan, plan)} · {_PRODUCE_NAMES.get(produce, produce)}"
+
+
+def new_in_store(slices: list[dict]) -> int | None:
+    """这次扫描往信息库里新增了几份：各片写库时记的 stored.added 加起来（流派核对没过、不入库的片不算）。
+    有片没写成（要等结束后导入）时还不知道，返回 None。不用片上的 new：全读时每格都算「新」，那是这次读到的格数（#489 实机）。"""
+    kept = [x for x in slices if not x.get("rejected")]
+    if any(not x.get("stored") for x in kept):
+        return None
+    return sum(int(x["stored"].get("added") or 0) for x in kept)
+
+
+def finish_line(inv: dict, total: int) -> str:
+    """按片扫描结束时的一句话（#454）：读完几片、这次读了多少张、还剩哪几片、为什么停。初星助手把最后一行当进度 / 结果显示。"""
+    slices = [s for s in inv.get("slices") or [] if not s.get("rejected")]
+    fresh = list(inv.get("fresh") or [])
+    done = sum(1 for s in slices if s.get("complete")) + len(fresh)
+    read = sum(len(s.get("entries") or []) for s in slices)
+    skip = f"（{len(fresh)} 片刚读过、跳过）" if fresh else ""
+    added = new_in_store(inv.get("slices") or []) if slices else None
+    got = f"这次读了 {read} 张" + (f"、新入库 {added} 份" if added is not None else "")
+    pending = list(inv.get("pending") or [])
+    if inv.get("complete") and not pending:
+        return f"回忆扫描结束：{total} 片全部读完{skip}，{got}"
+    why = (
+        "进了回忆详情页、退不回选择页"
+        if inv.get("left_picker")
+        else "回忆选择页被关了，编成可能被改"
+        if inv.get("formation_may_have_changed")
+        else f"设筛选出错（{inv['filter_error']}）"
+        if inv.get("filter_error")
+        else "读到的卡和这一片的流派对不上，筛选可能没设对"
+        if any(s.get("rejected") for s in inv.get("slices") or [])
+        else "到了时间预算"
+        if any(s.get("stopped") == "budget" for s in slices)
+        else "有一片翻页对不上、没读到底"
+        if any(not s.get("complete") for s in slices)
+        else ""
+    )
+    left = "、".join(slice_label(k) for k in pending)
+    return (f"回忆扫描结束：{total} 片里读完 {done} 片{skip}，{got}；还有 {len(pending)} 片没扫完（{left}）"
+            + (f"，停下原因：{why}" if why else "") + "。再扫一次会接着补")  # fmt: skip
 
 
 def _card_plan(card_id: str) -> str | None:
@@ -254,9 +536,14 @@ def scan_slices(
     plan_of=None,
     on_slice=None,
     reopen=None,
+    resume_for=None,
+    fresh: dict[str, str] | None = None,
+    on_progress=None,
 ) -> dict:
     """在回忆选择页里逐片扫（设计 5.4）：记下原来的排序 → 每片设筛选（入手排序）→ 扫（不退出选择页）→ 最后恢复排序、重置筛选、
-    点キャンセル。known_for(片) 给 KnownSet 时这一片增量补扫，给 None 时全读。budget_s 到了就停，没扫的片记在 pending。"""
+    点キャンセル。known_for(片) 给 KnownSet 时这一片增量补扫，给 None 时全读。budget_s 到了就停，没扫的片记在 pending。
+    #454：resume_for(片) 给 {"row", "entries"}（上次全读没读完）时全读改成从那一行接着读，对不上就从头读；
+    fresh {片: 多久前}：刚完整读过的片跳过（记 fresh，不算没扫完）；on_progress(rec)：正在读的片每页交一次（标没读完）。"""
     from hiro.produce import memory_filter, memory_picker
 
     state = memory_filter.read_state(picker)
@@ -266,10 +553,18 @@ def scan_slices(
     restored = closed = False
     filter_error = None
     left: str | None = None  # 进了回忆详情页退不回的原因（LeftPicker）
+    skipped_fresh: list[str] = []
     try:
-        for key in keys:
+        for idx, key in enumerate(keys, 1):
             if deadline is not None and picker.clock() >= deadline:
                 break
+            where = f"第 {idx} / {len(keys)} 片（{slice_label(key)}）"
+            head = f"回忆扫描 {where}"
+            if key in (fresh or {}):
+                print(f"{head}：{(fresh or {})[key]}刚完整读过，这次跳过", flush=True)
+                skipped_fresh.append(key)
+                pending.remove(key)
+                continue
             try:
                 memory_filter.apply_slice(picker, key)
             except memory_filter.EmptySlice:  # 这一片没有回忆（弹窗还开着，下一片接着设）：记成全读 0 份
@@ -286,23 +581,50 @@ def scan_slices(
                 if on_slice:
                     on_slice(rec)
                 pending.remove(key)
+                print(f"{head}：这一片没有回忆", flush=True)
                 continue
+            except memory_filter.PickerGone as e:
+                # 选择页已经关了、画面在编成页（编成可能被改）：按「选择页被关」处理，finally 里不再恢复排序 / 点キャンセル
+                filter_error = str(e)
+                picker.formation_may_have_changed = True
+                closed = True
+                logging.getLogger(__name__).warning("回忆片 %s：%s", key, e)
+                break
             except memory_filter.MemoryFilterError as e:
                 # 设筛选出错：不再往下扫，交给 finally 恢复排序 / 重置筛选，结果里记下原因（N43，#173 review）
                 filter_error = str(e)
                 logging.getLogger(__name__).warning("回忆片 %s：设筛选出错（%s），停止按片扫描", key, e)
                 break
-            known = known_for(key)
+            sorted_ok, sort_why = _sort_confirmed(picker)
+            if sorted_ok:
+                known = known_for(key)
+                resume = resume_for(key) if known is None and resume_for is not None else None
+            else:  # 断点（第几行）和增量补扫都靠入手排序：核对不了就从头全读（12-08 matto）
+                known = resume = None
+                print(f"{head}：排序没确认是入手时间（{sort_why}），这片从头读", flush=True)
             logging.getLogger(__name__).info(
                 "回忆分片 %s：开始%s",
                 key,
                 "全量读取（建立完整基线）" if known is None else "增量补扫（连续 3 格已知后停止）",
             )
+            # #454：每片都会设一次筛选、从头读到底，大库存一片就一百多张；写清第几片，免得片与片之间看着像出错重来
+            if resume:
+                print(f"{head}：接着上次读到的第 {resume['row'] + 1} 行往下读", flush=True)
+            else:
+                print(f"{head}：开始{'从头读' if known is None else '补扫新入手的'}", flush=True)
             slice_out = out_dir / f"slice-{key.replace(':', '-')}.json"
             # 这一片开扫前的文件状态：出事时只认这次扫描写过的（同名旧文件不能当成这次读到的，CodeRabbit #255）
             before = slice_out.stat().st_mtime_ns if slice_out.exists() else None
+            mode = "full" if known is None else "incremental"
+
             try:
-                inv = memory_picker.scan(picker, slice_out, known=known, deadline=deadline, close=False)
+                inv = memory_picker.scan(picker, slice_out, known=known, deadline=deadline, close=False, label=where,
+                                         resume=resume, on_page=_pager(on_progress, key, mode, resume))  # fmt: skip
+                if resume and inv.get("stopped") == "resume_mismatch":
+                    print(f"{head}：回忆有增减，和上次读到的对不上，改从头读", flush=True)
+                    resume = None
+                    inv = memory_picker.scan(picker, slice_out, known=known, deadline=deadline, close=False, label=where,
+                                             on_page=_pager(on_progress, key, mode, None))  # fmt: skip
             except memory_picker.LeftPicker as e:
                 # 进了回忆详情页退不回（N123，#255）：这一片已读的照样交出去（标没读完），然后停，收尾什么都不点
                 left = str(e)
@@ -312,14 +634,21 @@ def scan_slices(
                         part = json.loads(slice_out.read_text(encoding="utf-8")).get("entries") or []
                     except (OSError, ValueError):
                         part = []
+                if resume:  # 续读中：拼上上次读的行，下次续读才不缺中间几行（#454）
+                    part = _merge_resumed(resume["entries"], part, resume["row"])
                 rec = {"key": key, "mode": "full" if known is None else "incremental", "complete": False,
                        "entries": part, "new": None, "stopped": "left_picker"}  # fmt: skip
                 done.append(rec)
                 if on_slice:
                     on_slice(rec)
                 break
-            rec = {"key": key, "mode": "full" if known is None else "incremental", "complete": bool(inv.get("complete")),
-                   "entries": inv["entries"], "new": inv.get("new"), "stopped": inv.get("stopped")}  # fmt: skip
+            entries = inv["entries"]
+            if resume and inv.get("resumed_from") is not None:  # 续读：拼上上次读到的（#454）
+                entries = _merge_resumed(resume["entries"], entries, resume["row"])
+            rec = {"key": key, "mode": mode, "complete": bool(inv.get("complete")),
+                   "entries": entries, "new": inv.get("new"), "stopped": inv.get("stopped")}  # fmt: skip
+            if resume and inv.get("resumed_from") is not None:
+                rec["resumed_from"] = inv["resumed_from"]
             if inv.get("formation_may_have_changed") or getattr(picker, "formation_may_have_changed", False):
                 # 选择页在扫描中关了（多半点成了「決定」，编成可能被改）：立即停，什么都不再点，保留现场（#116 审查严重 1）
                 closed = True
@@ -360,6 +689,10 @@ def scan_slices(
             done.append(rec)
             if on_slice:
                 on_slice(rec)
+            if not bad:
+                n_new = f"，新的 {rec['new']} 份" if known is not None and rec.get("new") is not None else ""
+                print(f"{head}：读了 {len(rec['entries'])} 份{n_new}{'' if rec['complete'] else '（没读完，下次接着补）'}",
+                      flush=True)  # fmt: skip
             if rec["complete"] and not bad:  # 没读完（预算到了）的片留在待补里（终审 I3）
                 pending.remove(key)
             if bad or inv.get("stopped") == "budget":
@@ -371,7 +704,8 @@ def scan_slices(
             closed or getattr(picker, "formation_may_have_changed", False) or getattr(picker, "left_picker", False)
         ):
             restored, reset = _leave_picker(picker, state)
-    return {"slices": done, "pending": pending, "restored": restored, "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    return {"slices": done, "pending": pending, "fresh": skipped_fresh, "restored": restored,
+            "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "formation_may_have_changed": closed, "filter_reset": reset, "filter_error": filter_error, "left_picker": left,
             "complete": not closed and left is None and not pending and filter_error is None and all(s["complete"] for s in done)}  # fmt: skip
 
@@ -461,8 +795,16 @@ def main():
                 from hiro.produce import formation_menu as fm_reopen
 
                 reopen = make_reopen(fm_reopen.tool_device(d), where, ready=lambda img: picker_open(picker.ocr(img)))
+            # #454 从断点接着扫（开关 HIRO_MEMORY_SCAN_RESUME，缺省开）：没读完的片接着读；全读时刚读完的片跳过；正在读的片每页落盘
+            resume_on = resume_enabled()
+            if (resume_on or args.incremental) and (note := not_empty_note(where)):
+                print(note, flush=True)  # #478：续扫 / 跳过 / 增量因为不是空编成用不上，写明原因（原来静默关掉）
+            fresh = _fresh_for(keys, now_empty) if resume_on and not args.incremental else {}
+            on_slice, on_progress = slice_hooks(Path(args.out), ctx, resume_on=resume_on)
             inv = scan_slices(picker, keys, Path(args.out).parent, known_for=known_for, budget_s=args.budget_s,
-                              on_slice=slices_progress_writer(Path(args.out), ctx), reopen=reopen)  # fmt: skip
+                              on_slice=on_slice, reopen=reopen, fresh=fresh,
+                              resume_for=(lambda key: _resume_for(key, now_empty)) if resume_on else None,
+                              on_progress=on_progress)  # fmt: skip
             inv["skipped"] = skipped
             keep_scene = bool(inv.get("formation_may_have_changed"))
             left = inv.get("left_picker")  # 进了回忆详情页退不回：已读的片照样存，停在原地
@@ -481,8 +823,10 @@ def main():
                     )
             Path(args.out).write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
             n = sum(len(x["entries"]) for x in inv["slices"])
-            new = sum(x["new"] or 0 for x in inv["slices"])
-            print(f"{len(inv['slices'])} 片、{n} 格（新的 {new}）→ {args.out}（complete={inv['complete']}）")
+            new = new_in_store(inv["slices"])
+            logging.getLogger(__name__).info("%d 片、%d 格（新入库 %s）→ %s（complete=%s）", len(inv["slices"]), n,
+                                             "结束后导入时算" if new is None else f"{new} 份", args.out, inv["complete"])  # fmt: skip
+            print(finish_line(inv, len(keys)), flush=True)  # 最后一行：初星助手当进度 / 结果显示（#454）
         else:
             inv = scan(picker, Path(args.out), max_pages=args.max_pages)
             keep_scene = bool(inv.get("formation_may_have_changed"))

@@ -255,6 +255,23 @@ def test_write_memory_only_changes_wrong_slots_and_reads_back(monkeypatch):
     assert calls == [fm.MEMORY_TILES]
 
 
+def test_write_memory_totals_check_error_does_not_fail_the_write(monkeypatch):
+    """回读已经通过：参数合计核对（只是核对、写日志）里 OCR / 截图出异常，不能让写编成算失败（#492 review）。"""
+    seq = [_reads(["men-2_001", "act-9_999", "men-2_003", None])] * 2 + [
+        _reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])
+    ] * 2
+    it = iter(seq)
+    monkeypatch.setattr(fm, "read_memory_icons", lambda img: next(it))
+    monkeypatch.setattr(fm, "fix_memory", lambda dev, plan, **kw: [{"slot": 1}, {"slot": 3}])
+
+    def boom(dev, plan):
+        raise RuntimeError("OCR 后端挂了")
+
+    monkeypatch.setattr(fm, "check_memory_totals", boom)
+    dev = Device(shoot=lambda: None, click=None, swipe=None, sleep=lambda s: None)
+    assert fm.write_memory(dev, PLAN, make_picker=None) == [{"slot": 1}, {"slot": 3}]
+
+
 def test_write_memory_read_back_mismatch_stops(monkeypatch):
     it = iter(
         [_reads(["men-2_001", None, "men-2_003", "men-2_004"])] * 2
@@ -414,6 +431,29 @@ def test_snapshot_says_empty_but_set_is_not(game, monkeypatch):
     )
     got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("hif", 19))
     assert got["used"] == 19 and got["empty"] is False
+
+
+def test_empty_check_waits_for_icons_to_settle(game, monkeypatch):
+    """#478：要去现场核对快照里不知道空不空的编成位，单帧不够——翻过来的头一两帧卡面还在过场、整排看着是空的
+    （formation_survey 批量读的注释、11-29 审查）。要读稳了才算空，读稳后有卡就是 empty=False。"""
+    g, dev = game
+    g.mode, g.tab, g.number = "nia", "memory", 20
+    seen = []
+
+    def icons(img):
+        seen.append(img["number"])
+        if img["number"] != 17:
+            return [{"empty": False, "known": True, "card": "x"}] * 4
+        n = sum(1 for x in seen if x == 17)
+        return (
+            [{"empty": True, "known": False, "card": None}] * 4
+            if n <= 2
+            else [{"empty": False, "known": True, "card": "act-1_021"}] * 4
+        )
+
+    monkeypatch.setattr(fm, "read_memory_icons", icons)
+    got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("nia", 17))
+    assert got["used"] == 17 and got["empty"] is False
 
 
 def test_open_picker_switches_mode_for_empty_set_and_back(game, monkeypatch):
@@ -874,3 +914,87 @@ def test_set_number_from_page_dots(name, want):
     img = _frame(name)
     assert fm._set_number(img, fm._texts(img, _ocr)) == want
     assert fm._dot_number(img) == want
+
+
+def test_tool_device_saves_failure_frames(tmp_path, monkeypatch):
+    """#479：编成补读「等不到プロデュース編成页」时 wait_menu 会 snap 最后一帧，但 tool_device 没接 calib，
+    初星助手任务里一张都没存下（job 2ee9 只剩 live 的最后 8 帧）。现在存进 HIRO_CALIB_DIR/<时间>-编成菜单/，有上限。"""
+    import sys
+    import types
+
+    monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
+    fake_ocr = types.ModuleType("hiro.vision.ocr")
+    fake_ocr.screen_texts = lambda img: []
+    monkeypatch.setitem(sys.modules, "hiro.vision.ocr", fake_ocr)
+    d = NS(screenshot=lambda: None, tap=lambda x, y: None, swipe=lambda *a, **k: None)
+    dev = fm.tool_device(d)
+    img = np.zeros((1280, 720, 3), np.uint8)
+    for _ in range(fm.SNAP_MAX + 5):
+        dev.snap(img, "menu-wait-fail-プロデュース編成页")
+    files = sorted(tmp_path.glob("*-编成菜单/*.jpg"))
+    assert len(files) == fm.SNAP_MAX
+    assert files[0].name == "01-menu-wait-fail-プロデュース編成页.jpg"
+
+
+def test_wait_menu_failure_logs_last_frame_text(game, caplog):
+    """#479：等不到编成页时日志写最后一帧 OCR 读到的字，离线分得清是画面换了还是 OCR 读空了。"""
+    import logging
+
+    g, dev = game
+    g.where = "home"
+    with caplog.at_level(logging.INFO), pytest.raises(FormationWriteError, match="等不到プロデュース編成页"):
+        fm.Menu(dev).wait_menu(why="プロデュース編成页")
+    assert "最后一帧 OCR 2 段：ホーム、コンテスト" in caplog.text
+
+
+# ---------------------------------------------------------------- #471 后续：停在本战「開始確認」页时回首页
+@pytest.mark.parametrize("name, want", [
+    ("formation_menu/hif-memory20", {"Vo": 40, "Da": 15, "Vi": 35, "hp": 0}),
+    ("formation_menu/nia-memory17-empty-dmm-20261208", {"Vo": 0, "Da": 0, "Vi": 0, "hp": 0}),
+])  # fmt: skip
+def test_read_param_totals_on_device_frames(name, want):
+    """回忆编成页上排「ボーカル +40 / ダンス +15 / ビジュアル +35 / 体力 +0」= 四份回忆的参数合计。"""
+    img = _frame(name.split("/", 1)[1])
+    assert fm.read_param_totals(img, fm._texts(img, _ocr)) == want
+
+
+def _totals_dev(totals, monkeypatch):
+    monkeypatch.setattr(fm, "read_param_totals", lambda img, texts: dict(zip(("Vo", "Da", "Vi", "hp"), totals)))
+    texts: list = []
+    return Device(shoot=lambda: None, click=None, swipe=None, ocr=lambda img: [(t, 1.0, b) for t, b in texts],
+                  sleep=lambda s: None)  # fmt: skip
+
+
+def _content_plan(stats):
+    return {"memory": {"chosen": [{"card_id": f"c{i}", "locate": "content", "stats": s} for i, s in enumerate(stats)]}}
+
+
+STATS4 = [{"Vo": 15, "Da": 0, "Vi": 0, "hp": 0}, {"Vo": 0, "Da": 20, "Vi": 0, "hp": 0},
+          {"Vo": 0, "Da": 0, "Vi": 15, "hp": 0}, {"Vo": 15, "Da": 15, "Vi": 15, "hp": 0}]  # fmt: skip
+
+
+def test_totals_match_plan_logged(caplog, monkeypatch):
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([30, 35, 30, 0], monkeypatch), _content_plan(STATS4)) is True
+    assert "参数合计" in caplog.text and "对上" in caplog.text
+
+
+def test_totals_mismatch_warns_but_does_not_stop(caplog, monkeypatch):
+    """同卡另一份（属性不一样）被放进去了：合计对不上，写一条警告，不停下（页面合计 = 四份之和还没实机核过）。"""
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([30, 35, 30, 5], monkeypatch), _content_plan(STATS4)) is False
+    assert "对不上" in caplog.text
+
+
+def test_totals_only_cards_when_plan_has_no_own_stats(caplog, monkeypatch):
+    """扫描出来的方案（cell 位置）属性带着其余几格的偏移，不是每份自己的：日志写明只核了卡。"""
+    import logging
+
+    plan = {"memory": {"chosen": [{"card_id": "c", "cell": [0, i]} for i in range(4)]}}
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([0, 0, 0, 0], monkeypatch), plan) is None
+    assert "只核了卡" in caplog.text

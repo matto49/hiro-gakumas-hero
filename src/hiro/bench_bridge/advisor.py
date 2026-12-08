@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from hiro.bench_bridge import hif_permil
 from hiro.contracts import Action, Candidate, Decision, Preview
 from hiro.search.turn_align import align_known_types
 
@@ -739,6 +740,12 @@ class BenchAdvisor:
             card = self.profile.idol_id if self.profile is not None else idol
             self.exam["idol"] = card
             self._audition_defaults(card, None)
+        # H.I.F 倍率按三维 + スター性推算（hif_permil；12-07 用户定：推算为准，画面读数只用来核对，兜底也校验）
+        self._hif_stage = hif_permil.stage_of(self.label) if lo is None else None
+        self._hif_base, self._permil_note, self._permil_seen_log = None, None, None
+        self.exam.pop("permil_resolved", None)
+        if self._hif_stage:
+            self._hif_base = self._hif_base_permils(self.profile.idol_id if self.profile is not None else idol)
         if lo is not None:
             from hiro.bench_bridge.screen import exam_context, exam_fields
 
@@ -790,6 +797,11 @@ class BenchAdvisor:
             what = "H.I.F 选拔" if label.split("#", 1)[0] in HIF_QUALIFY_ROUNDS else "初 / N.I.A"
         elif label.startswith("tower"):
             spec, what = tower_algo_spec(), "偶像之路"
+            if spec and self.tower_loadout is None:
+                # 12-08 Mac 8fad：编成页没读到、HIRO_TOWER_LOADOUT 也没设，GNRPA 拿不到整份编成，每步开局 KeyError 'tower_id'
+                self.round_note = "没有这一层的编成（编成页没读到、HIRO_TOWER_LOADOUT 未设），偶像之路搜索开不了局"
+                logger.warning("[%s] %s，用 %s 兜底", self.label, self.round_note, self.round_name)
+                return
         else:
             return
         if not spec:
@@ -1061,6 +1073,12 @@ class BenchAdvisor:
         常见）为准，没读到的按 实读 / 粗算 的比例（几项取中位数）从粗算推；没有粗算时要三项都读到。一项都没读到 → None（等下一步）。"""
         if self.exam.get("permil_fixed"):
             return dict(self.exam["permil_fixed"]), "编成给的"
+        if getattr(self, "_hif_stage", None):
+            r = self._resolve_hif_permil()
+            if r is not None and r.permil:
+                return dict(r.permil), f"H.I.F 倍率{r.source}"
+            if r is not None:
+                return None, f"H.I.F 倍率定不下来（{r.note}）"
         seen = {a: int(v) for a, v in (self._seen_pm or {}).items() if v and int(v) > 0}
         calc = self._calc_pm or {}
         if not seen:
@@ -1079,6 +1097,58 @@ class BenchAdvisor:
         if not quiet:
             logger.info("[%s] 倍率：画面读到 %s，其余按比例 %.3f 从粗算 %s 推 → %s", self.label, seen, f, calc, pm)
         return pm, f"画面 {sorted(seen)} + 按比例 {f:.3f} 推"
+
+    def _produce_state(self) -> dict:
+        ps = (
+            (getattr(getattr(self._session, "state", None), "produce", None) or {}) if self._session is not None else {}
+        )
+        return ps if isinstance(ps, dict) else getattr(ps, "__dict__", {})
+
+    def _hif_base_permils(self, card: str | None) -> dict | None:
+        """H.I.F 这一场的三项基础倍率（hif_permil.base_for）；三维没记账 / 查不到试镜行时 None（倍率只能靠画面）。"""
+        params = self._produce_state().get("params") or {}
+        base = hif_permil.base_for(card, self._hif_stage, params)
+        if base is None:
+            logger.warning("[%s] H.I.F 倍率推算不了（偶像卡 %s，三维 %s）：只能靠画面读数", self.label, card, params)
+        else:
+            logger.info("[%s] H.I.F 倍率基础值（三维 %s）：%s", self.label, params, base)
+        return base
+
+    def _resolve_hif_permil(self) -> hif_permil.Resolved | None:
+        """H.I.F 三项倍率：推算为准、画面读数核对（hif_permil.resolve）。结果写进 exam.permil_resolved（UIObs / 拼编成都用它）；
+        读数把 A 修正了就记进培育局面（produce.audition_bonus_permil），后面几场直接用。"""
+        if not getattr(self, "_hif_stage", None):
+            return None
+        ps = self._produce_state()
+        a = int(ps.get("audition_bonus_permil") or getattr(self, "_hif_a", 0) or hif_permil.DEFAULT_A)
+        star = ps.get("star")
+        # 考前说明页的三项是本场真值（exam_session.brief_permil，考完一场 reduce 就清掉）：可信读数，直接用（rc.3 q2）
+        es = getattr(getattr(self._session, "state", None), "exam_session", None) if self._session is not None else None
+        brief = getattr(es, "brief_permil", None) if es is not None else None
+        r = hif_permil.resolve(getattr(self, "_hif_base", None), self._seen_pm, star=int(star) if star is not None else None,
+                               stage=self._hif_stage, a=a, trusted=brief if isinstance(brief, dict) else None)  # fmt: skip
+        if r.a != a and r.s == hif_permil.S_MAX:
+            # 只在スター性加成封顶时记下修正出的 A：没封顶时三项一起偏也可能是星数读旧了（本战第 2 轮开头），只修这一场
+            self._hif_a = r.a
+            if isinstance(ps, dict):
+                ps["audition_bonus_permil"] = r.a
+        if r.permil:
+            self.exam["permil_resolved"] = dict(r.permil)
+        key = (r.source, tuple(sorted((r.permil or {}).items())), tuple(r.anomalies), tuple(r.notes))
+        if key != getattr(self, "_permil_seen_log", None):
+            self._permil_seen_log = key
+            logger.info("[%s] H.I.F 倍率（%s）：%s；%s", self.label, r.source, r.permil, r.note)
+            for x in r.anomalies:
+                logger.warning("[%s] 倍率识别异常：%s", self.label, x)
+            for x in r.notes:
+                logger.info("[%s] 倍率按读数：%s", self.label, x)
+        ex = getattr(getattr(self._session, "state", None), "exam", None) if self._session is not None else None
+        if isinstance(ex, dict):
+            # 记进局面（每步进 trace）：报告 / 复盘页按场写出倍率来源和识别异常（hiro.cli.report.exam_scores）
+            ex.update(permil_source=r.source, permil_final=dict(r.permil) if r.permil else None, permil_note=r.note,
+                      permil_anomalies=list(r.anomalies), permil_notes=list(r.notes))  # fmt: skip
+        self._permil_note = r.explain()
+        return r
 
     def _audition_defaults(self, idol: str | None, number: int | None) -> None:
         """实机初 / N.I.A 试镜、没有编成时：按主数据的试镜行补审查基准 / 回合数；按培育三属性（选行动页读的 produce.params）和 battle config
@@ -1193,6 +1263,8 @@ class BenchAdvisor:
 
         keys = [a.legal_key() for a in legal]
         self.tracker.observe(state, memory)
+        self._seen_pm.update({k: v for k, v in (getattr(state, "attr_permils", None) or {}).items() if v})
+        self._resolve_hif_permil()
         game = getattr(state, "sim_game", None) if OBS_SOURCE == "engine" else None
         if game is not None:
             try:
@@ -1370,6 +1442,8 @@ class BenchAdvisor:
             reason += f"；终局分预测中位 {q.get('50%')}"
         if getattr(self, "_label_note", None):
             reason += f"；{self._label_note}"
+        if getattr(self, "_permil_note", None):
+            reason += f"；{self._permil_note}"
         return Decision(
             action=action,
             reason=reason,
