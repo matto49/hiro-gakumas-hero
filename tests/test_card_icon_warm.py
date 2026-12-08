@@ -86,3 +86,24 @@ def test_warm_failure_does_not_crash_the_service(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cir, "ensure", boom)
     service._warm_card_icons(tmp_path)  # 只记日志，不往外抛
+
+
+@pytest.mark.parametrize("damage", ["truncated", "garbage"])
+def test_damaged_library_is_rebuilt(tmp_path, monkeypatch, damage):
+    """坏库当没有、重建（#491 review）：写了一半的 npz（断电 / 磁盘满，旧版非原子写会留下）np.load 抛 zipfile.BadZipFile，
+    原来只接 OSError / ValueError，会直接冒出去。乱写的文件抛 ValueError。两种都要重建。"""
+    out = tmp_path / "cache" / "card_icons.npz"
+    out.parent.mkdir(parents=True)
+    np.savez_compressed(out, names=np.array(["a"]), imgs=np.zeros((1, 2, 2, 3), np.uint8), stamp=np.array("old"))
+    data = out.read_bytes()
+    out.write_bytes(data[: len(data) // 2] if damage == "truncated" else b"garbage")
+    built = []
+    monkeypatch.setattr(cir, "card_dir_stamp", lambda: "new")
+
+    def build(path, stamp=None):
+        built.append(stamp)
+        cir._save(path, names=np.array(["a"]), imgs=np.zeros((1, 2, 2, 3), np.uint8), stamp=np.array(stamp))
+        return 1
+
+    monkeypatch.setattr(cir, "build", build)
+    assert cir.ensure(out) == out and built == ["new"]

@@ -229,8 +229,8 @@ def _fresh(out: Path, stamp: str | None) -> bool:
     try:
         with np.load(out, allow_pickle=False) as data:
             old = str(data["stamp"]) if "stamp" in data.files else None
-    except (OSError, ValueError):
-        return False  # 读不出来（坏了）：当没有，重建
+    except Exception:  # noqa: BLE001  读不出来（坏了）：当没有，重建。截断的 npz 抛 zipfile.BadZipFile，不是 OSError / ValueError（#491 review）
+        return False
     return old is None or stamp is None or old == stamp
 
 
