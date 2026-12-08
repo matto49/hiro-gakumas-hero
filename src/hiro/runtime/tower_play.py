@@ -24,7 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from hiro.devices.base import DeviceError
-from hiro.loop.errors import ResumeBlocked
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.runtime import nav, tower_cache
 from hiro.runtime.loop import DONE, STAY, Outcome
 from hiro.runtime.tower import DIALOG_WORDS, MAX_TRIES, TowerRun
@@ -251,6 +251,9 @@ class TowerPlay:
         self._partial_since: float | None = None  # 再挑戦确认框按钮没读全从什么时候开始
         self._nav_reset()
         self.exam_no = 0  # 本段打过几场考试：结果页按场次只记一次
+        self._handed_back_layer = None  # 考试中途交回主循环（HandBack）时所在的层：回来重进同一层时不重复计场次
+        # 同上：那一场开考时的 trace 序号，重进同一层沿用（抽牌记录要从开局手牌起算）
+        self._handed_back_after_seq: int | None = None
         self._counted: tuple | None = (
             None  # (场次, 结论, 时刻)：这一场的结果已经记过（g9 11-17：再挑戦确认框淡出时结果页又被认出、又记一次）
         )
@@ -354,7 +357,21 @@ class TowerPlay:
         if fields.get("idol") and fields["idol"] != self.idol_name:
             raise ResumeBlocked(f"层选择页是「{fields['idol']}」，不是要打的「{self.idol_name}」")
         if fields.get("stage") is None:
-            return STAY  # 还没读全：等下一帧
+            if not fields.get("locked"):
+                return STAY  # 还没读全：等下一帧
+            # 12-08 Mac 5a0a：滑一下挪了两层，居中是锁着的层，灰色层号读不出——原来一直等，60 s 停机。
+            # 锁着的层都在最前沿上面：先等一帧（可能还在吸附），还是读不出就往下滑一层，回到读得出层号的层再按层号走
+            if not nv.get("unread"):
+                nv["unread"] = True
+                return STAY
+            if nv["moves"] >= NAV_MAX_MOVES:
+                raise ResumeBlocked(f"层选择页滑了 {nv['moves']} 次，居中还是锁着、层号读不出的层，停下报告")
+            dist = int(min(NAV_SWIPE_MAX, max(NAV_PX_MIN, nv["px"])))
+            logger.info("偶像之路：居中的层锁着、层号读不出（在最前沿上面），往下滑一层（拖 %d px）", dist)
+            rt.device.swipe(NAV_X, NAV_DOWN_Y, NAV_X, NAV_DOWN_Y - dist, duration=NAV_SWIPE_S, hold=NAV_HOLD_S)
+            nv.update(pending=None, at=_now(rt), moves=nv["moves"] + 1, unread=False, from_unread=True)
+            return DONE
+        nv["unread"] = False
         if fields.get("challenge") is None and nv.get("nobtn") != fields["stage"]:
             nv["nobtn"] = fields[
                 "stage"
@@ -373,6 +390,14 @@ class TowerPlay:
         if nv["start"] is None:
             nv["start"] = stage
         nv["seen"][stage] = (stars, locked)
+        if nv.pop("from_unread", False):
+            # 读不出的锁层不进 seen：_nav_target 会一直往上找、在两层间来回滑（review 12-08）。同一层被弹回两次，
+            # 说明它上面一层就是锁着的（只弹回一次可能是一下滑过了头，不记），记成锁着，往下找
+            bounce = nv.setdefault("bounce", {})
+            bounce[stage] = bounce.get(stage, 0) + 1
+            if bounce[stage] >= 2 and stage + 1 not in nv["seen"]:
+                nv["seen"][stage + 1] = (0, True)
+                logger.info("偶像之路：第 %s 层上面的层两次都是锁着、层号读不出，当它锁着，往下找", stage)
         if self._playable(stage, stars, locked):
             self.layer = stage
             logger.info("偶像之路：第 %s 层（%s 星），点挑戦する", stage, stars)
@@ -561,17 +586,37 @@ class TowerPlay:
         from hiro.exec.exam import run_exam
 
         core = self.core
-        self.exam_no += 1
+        resumed_seq = None
+        if self._handed_back_layer is None or self._handed_back_layer != self.layer:
+            self.exam_no += 1
+        else:
+            resumed_seq = self._handed_back_after_seq
+        self._handed_back_layer = None
+        self._handed_back_after_seq = None
         self.ensure_loadout()
         label = f"tower-{self.layer or 'x'}"
         core.rec.log("exam_enter", image=device.screenshot(), exam=label)
         core.s.state.exam_session.label = label
-        after_seq = core.s.trace.seq
+        # 交回后重进同一层：沿用第一次开考的序号，别拿现在的 seq（那时手牌已是中途的，会被当成开局手牌）
+        after_seq = resumed_seq if resumed_seq is not None else core.s.trace.seq
 
         def ended(img) -> bool:
             return exam_over(img)
 
-        run_exam(core.brain, label, core.rec, ended, session=core.s, advisor=core.advisor)
+        try:
+            run_exam(
+                core.brain,
+                label,
+                core.rec,
+                ended,
+                session=core.s,
+                advisor=core.advisor,
+                deciders=getattr(core, "deciders", None),
+            )
+        except HandBack:
+            self._handed_back_layer = self.layer
+            self._handed_back_after_seq = after_seq
+            raise
         core.rec.log("exam_end", image=device.screenshot(), exam=label)
         try:
             self.record_draws(Path(core.s.trace.dir) / "steps.jsonl", label, after_seq)
@@ -741,6 +786,7 @@ class TowerPlay:
 
         hs = {"home": self.on_home, "TOWER_CONTEST": self.on_contest, "TOWER_LIST": self.on_list, "TOWER_LAYERS": self.on_layers, "TOWER_LAYER_INFO": self.on_layer_info,
                 "TOWER_FORMATION": self.on_formation, "TOWER_MEMORY_SELECT": self.on_memory_select, "TOWER_EXAM": self.on_exam, "EXAM": self.on_exam_page,
+                "EXAM_CARD_MOVE": self.on_exam,  # 考试里的技能卡移动选卡页（N280）：交回后重进考试，由考试循环处理
                 "TOWER_RANKING": self.on_ranking, "TOWER_RESULT": self.on_result, "TOWER_RETRY_CONFIRM": self.on_retry_confirm,
                 "TOWER_RESUME": self.on_resume}  # fmt: skip
 
@@ -748,6 +794,10 @@ class TowerPlay:
             def h(rt, f, hit):
                 if self._acted is not None and self._acted[0] != page:
                     self._acted = None  # 换到别的页面了：刚点过的那一页下次照常处理
+                if page not in ("TOWER_EXAM", "EXAM", "EXAM_CARD_MOVE"):
+                    # 交回后没有直接重进考试（例如到了结果页、再挑戦）：之后那一场是新的一场，照常计场次
+                    self._handed_back_layer = None
+                    self._handed_back_after_seq = None
                 return fn(rt, f, hit)
 
             return h

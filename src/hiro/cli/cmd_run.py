@@ -54,6 +54,7 @@ PARAMS = (
     "prepare_note",
     "prepare_what",
     "overwrite",
+    "full",
 )
 
 
@@ -193,7 +194,10 @@ def _check_memory_freshness(plan_path: Path, home: Path) -> None:
     # 新回忆插在最前面，旧回忆按位置整体往后挪；写编成按位置往后找、每格点开核对，挪得不多就找得到、也不会选错，
     # 不用每打一局都重扫（用户 11-28）。估计多出来的回忆可能挪出搜索范围时才要求重扫
     new = sum(NEW_MEMORIES.get(j.get("kind"), 1) for j in played)
-    if new > STALE_NEW_OK:
+    chosen = (plan.get("memory") or {}).get("chosen") or []
+    # 导入的回忆按内容在整片里找（#455，formation_writer.pick_memory_by_content），不靠位置：多了多少新回忆都找得到
+    by_position = not chosen or any(c.get("locate") != "content" for c in chosen)
+    if by_position and new > STALE_NEW_OK:
         raise CliError(
             "inventory_stale",
             f"回忆库存扫描于 {scanned}，之后已完成 {len(played)} 局培育（约新增 {new} 份回忆，列表位置变化较多）",
@@ -779,8 +783,10 @@ def exam_algo_problem() -> str | None:
         r = subprocess.run(
             [sys.executable, "-m", "hiro.bench_bridge", "check"],
             env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+            # 子进程是 PYTHONUTF8=1，输出是 UTF-8；不指定的话 Windows 中文系统按 GBK 解，读输出出错、stdout 变 None（rc.3 实机）
+            encoding="utf-8", errors="replace",
         )  # fmt: skip
-        why = None if r.returncode == 0 else _first_reason(r.stdout + r.stderr)
+        why = None if r.returncode == 0 else _first_reason((r.stdout or "") + (r.stderr or ""))
     except (OSError, subprocess.TimeoutExpired) as e:
         why = f"检查没跑完：{type(e).__name__}"
     _exam_algo_checked.append(why)
@@ -801,6 +807,7 @@ def _first_reason(out: str) -> str:
     "会动游戏，第一次返回待确认，用户同意后才开始。",
     args=(
         Arg("kind", "任务种类", choices=tuple(KINDS)),
+        Arg("--full", "scan-memories：全量建立回忆基线，不使用已知记录提前停止", type="bool"),
         Arg(
             "--command",
             "hif / hajime / nia：new 新开 / resume 接着打游戏里进行中的培育（上一个任务停了、出错了也用它续；别新开，会碰「破棄」）",

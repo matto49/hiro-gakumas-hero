@@ -195,9 +195,12 @@ def test_scan_stops_when_list_cannot_move():
     assert out["complete"] is True and len(swipes) == 1 + m.SWIPE_RETRIES  # 滑了又滑都不动：到底
 
 
-def test_scan_stops_when_list_lost():
+def test_scan_stops_when_list_lost(monkeypatch):
     """N203（12-03 Mac 账号 3 一键全收集）：读完第 1 张后画面回到首页，scan 继续按网格坐标盲点，点开了活动页、又差点点进培育。
     N212 起每次点击前核还在不在一览；不在就停（ListLost），不再盲点，已读到的卡带在异常里。"""
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     import pytest
 
     taps = []
@@ -213,7 +216,10 @@ def test_scan_stops_when_list_lost():
     assert [c["title"] for c in e.value.partial["idols"]] == ["A卡"]
 
 
-def test_scan_keeps_going_when_still_on_list():
+def test_scan_keeps_going_when_still_on_list(monkeypatch):
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     taps = []
     ocr = lambda img: head("A卡", "有村麻央") if len(taps) == 1 else []  # noqa: E731
     out = m.scan(lambda: None, lambda x, y: taps.append((x, y)), lambda *a: None, ocr, sleep=lambda s: None,
@@ -221,8 +227,11 @@ def test_scan_keeps_going_when_still_on_list():
     assert [c["title"] for c in out["idols"]] == ["A卡"]
 
 
-def test_scan_last_tap_leaves_list_is_not_reported_complete():
+def test_scan_last_tap_leaves_list_is_not_reported_complete(monkeypatch):
     """一屏最后一下点完画面已经离开一览（读不到卡头就 continue）：屏末先核，抛 ListLost，不点 BACK、不报完整（CodeRabbit #367）。"""
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     import pytest
 
     cells = len(m.ROW_Y) * len(m.COL_X)
@@ -246,3 +255,52 @@ def test_scan_leaving_list_during_swipe_does_not_tap_back():
                lambda *a: swipes.append(a), lambda img: head("A卡", "有村麻央"), sleep=lambda s: None,
                on_list=lambda img: not swipes)  # fmt: skip
     assert m.BACK not in taps and len(swipes) >= 1
+
+
+class _HskiCat:
+    def rows_merged(self, table):
+        if table == "Character":
+            return [{"id": "hski", "lastName": "花海", "firstName": "咲季"}]
+        return [{"id": "i_card-hski-2-000", "name": "わたしが一番！", "characterId": "hski", "rarity": "IdolCardRarity_Sr"},
+                {"id": "i_card-hski-1-000", "name": "学園生活", "characterId": "hski", "rarity": "IdolCardRarity_R"}]  # fmt: skip
+
+
+def test_attach_ids_drops_same_card_read_twice(monkeypatch):
+    """N254（12-06 Windows 账号 1）：【わたしが一番!】一次读成「ー番」，按卡名原文去重两条都留下、又都对上同一张卡 → 只留一条，
+    卡名和主数据一字不差的那条优先（哪怕后读到）。"""
+    monkeypatch.setattr("hiro.state.context.catalog", lambda: _HskiCat())
+    inv = {"idols": [{"title": "わたしがー番!", "character": "花海咲季", "rarity": None, "plan": "logic"},
+                     {"title": "学園生活", "character": "花海咲季", "rarity": None},
+                     {"title": "わたしが一番!", "character": "花海咲季", "rarity": "SR", "plan": "logic"}]}  # fmt: skip
+    got = m.attach_ids(inv)["idols"]
+    assert [c["idol_card_id"] for c in got] == ["i_card-hski-2-000", "i_card-hski-1-000"]
+    assert got[0]["title"] == "わたしが一番!"
+
+
+def test_dedupe_keeps_unmatched_and_first_of_equal():
+    idols = [{"title": "A", "character": "x", "idol_card_id": "i1"}, {"title": "?", "character": "y", "idol_card_id": None},
+             {"title": "A2", "character": "x", "idol_card_id": "i1"}, {"title": "?", "character": "y", "idol_card_id": None}]  # fmt: skip
+    got = m.dedupe_ids(idols)
+    assert [c["title"] for c in got] == ["A", "?", "?"]
+
+
+def test_import_dedupes_old_scan_with_ids(monkeypatch):
+    """N254 修之前的扫描结果（id 都有、同一张卡两条）入库时也只留一条。"""
+    from hiro.cli.cmd_info import normalize_idols
+
+    rows = normalize_idols({"idols": [
+        {"title": "わたしがー番!", "character": "花海咲季", "rarity": "SR", "idol_card_id": "i_card-hski-2-000"},
+        {"title": "わたしが一番!", "character": "花海咲季", "rarity": "SR", "idol_card_id": "i_card-hski-2-000"}]})  # fmt: skip
+    assert [r["id"] for r in rows] == ["i_card-hski-2-000"]
+
+
+def test_scan_log_fills_rarity_from_master(monkeypatch, caplog):
+    """N254 附带：稀有度角标没读到时，进度日志按主数据补（12-06 Windows 96 张里 80 张日志写 None）；结果里的 rarity 不在扫描时改。"""
+    monkeypatch.setattr("hiro.state.context.catalog", lambda: _HskiCat())
+    texts = head("学園生活", "花海 咲季", rarity="")
+    with caplog.at_level("INFO", logger="hiro.produce.idol_scan"):
+        out = m.scan(
+            lambda: None, lambda x, y: None, lambda *a: None, lambda img: texts, sleep=lambda s: None, max_screens=2
+        )
+    assert "【学園生活】花海咲季 R logic" in caplog.text
+    assert out["idols"][0]["rarity"] is None

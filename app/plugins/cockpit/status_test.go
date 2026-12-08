@@ -491,3 +491,104 @@ func TestBlackFrameShowsPlaceholder(t *testing.T) {
 		t.Errorf("没有画面照旧写「暂无画面」：%q", tt2.Texts())
 	}
 }
+
+// 12-07 用户：报错后要能直接人工重试（原来出错卡只给「去 xx 页」，扫描页又可能被锁住）。
+// 非培育类出错给「重试」：直接发同一个任务（照样走确认 / 权限）；一键全收集只重做失败的那几步。培育类、中断的不给（免得多用一次培育）
+func TestStatusFailedRetryButton(t *testing.T) {
+	collectEv := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 3/5 步 支援卡"},
+		{Type: "log", Text: "一键全收集：第 3 步（支援卡）运行出错（退出码 2），已入库的照样保留，接着做下一步"},
+		{Type: "log", Text: "一键全收集：第 5/5 步 回忆"}, {Type: "log", Text: "一键全收集：完成 4 步，失败 1 步（支援卡）"}}
+	for _, c := range []struct {
+		kind, state string
+		events      []plugin.JobEvent
+		want        string // 发出的命令（空 = 不该有「重试」）
+	}{
+		{"scan-memories", "failed", nil, "run start scan-memories"},
+		{"check-settings", "failed", nil, "run start check-settings"},
+		{"collect-all", "failed", collectEv, "run start collect-all --only account,supports"}, // 带上首页数值核账号（#424 CodeRabbit）
+		{"hajime", "failed", nil, ""},
+		{"scan-memories", "lost", nil, ""},
+	} {
+		h, p := liveHost(), New()
+		v := h.Job("j7")
+		v.State, v.Job.State, v.Job.Kind, v.Job.Reason = c.state, c.state, c.kind, "通信エラー 点了 10 次リトライ（50s）还在，停机"
+		v.Job.Params = map[string]any{}
+		v.Events, v.Final = c.events, true
+		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+		tt.Frame()
+		if c.want == "" {
+			if tt.HasText("重试") {
+				t.Errorf("%s/%s：不该有「重试」：%q", c.kind, c.state, tt.Texts())
+			}
+			continue
+		}
+		if err := tt.Click("重试"); err != nil {
+			t.Fatalf("%s：要有「重试」：%v %q", c.kind, err, tt.Texts())
+		}
+		if len(h.RunArgs_) != 1 || strings.Join(h.RunArgs_[0][1:], " ") != c.want {
+			t.Errorf("%s：重试要发 %q，实际 %v", c.kind, c.want, h.RunArgs_)
+		}
+	}
+}
+
+// #424 CodeRabbit：一键全收集的事件还没读完（刚打开运行状态页）时不给「重试」——拿不到失败的是哪几步，会把整个全收集重跑一遍
+func TestStatusCollectAllRetryWaitsForEvents(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.State, v.Job.State, v.Job.Kind, v.Job.Reason = "failed", "failed", "collect-all", "第 3 步出错"
+	v.Job.Params, v.Events, v.Final = map[string]any{}, nil, false
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if tt.HasText("重试") || !tt.HasText("去资料库重新扫描") {
+		t.Errorf("事件没读完：只给切页，不给「重试」：%q", tt.Texts())
+	}
+}
+
+// #454：回忆按片扫描（12 片 = 流派 × 模式）每片都要重设筛选、从头读，大库存一片一百多张，看着像「扫了一百多张退出又重来」。
+// 「当前进度」把进度行拆开：「回忆扫描 · 片名」、「第 N / M 片」+ 进度条、这片读到哪。
+func TestStatusSliceProgress(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Job.Kind = "collect-all"
+	v.Events = []plugin.JobEvent{
+		{Seq: 0, Type: "log", T: 1, Text: "一键全收集：第 5/5 步 回忆"},
+		{Seq: 1, Type: "log", T: 2, Text: "[2026-12-08 10:00:00,000] [INFO] [hiro.produce.memory_picker] 回忆扫描 第 3 / 12 片（ロジック · 初）：第 5 页，这片已读 33 张，已用 2 分钟"},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	for _, want := range []string{"回忆扫描 · ロジック · 初", "第 3 / 12 片", "第 5 页，这片已读 33 张，已用 2 分钟"} {
+		if !tt.HasText(want) {
+			t.Errorf("要有 %q：%q", want, tt.Texts())
+		}
+	}
+	// 不是按片扫描的行照旧整句显示
+	v.Events = append(v.Events, plugin.JobEvent{Seq: 2, Type: "log", T: 3, Text: "回忆扫描：第 5 页，已读 33 格，已用 2 分钟"})
+	tt.Frame()
+	if !tt.HasText("回忆扫描：第 5 页，已读 33 格，已用 2 分钟") {
+		t.Errorf("整表扫描照旧：%q", tt.Texts())
+	}
+	for _, x := range tt.Texts() {
+		if x == "第 3 / 12 片" { // 进度条只跟最新一行；下面「进度记录」里的旧行原样留着
+			t.Errorf("最新一行不是按片扫描就不画片进度：%q", tt.Texts())
+		}
+	}
+}
+
+func TestSliceLine(t *testing.T) {
+	for _, c := range []struct {
+		in, title, rest string
+		n, m            int
+		ok              bool
+	}{
+		{"回忆扫描 第 3 / 12 片（ロジック · 初）：第 5 页，这片已读 33 张，已用 2 分钟", "回忆扫描 · ロジック · 初", "第 5 页，这片已读 33 张，已用 2 分钟", 3, 12, true},
+		{"回忆扫描 第 12 / 12 片（共通 · H.I.F）：读了 134 份", "回忆扫描 · 共通 · H.I.F", "读了 134 份", 12, 12, true},
+		{"回忆扫描 第 13 / 12 片（共通 · H.I.F）：读了 134 份", "", "", 0, 0, false},
+		{"回忆扫描 第 0 / 12 片（共通 · H.I.F）：读了 134 份", "", "", 0, 0, false},
+		{"回忆扫描：第 5 页，已读 33 格", "", "", 0, 0, false},
+	} {
+		title, n, m, rest, ok := sliceLine(c.in)
+		if ok != c.ok || title != c.title || n != c.n || m != c.m || rest != c.rest {
+			t.Errorf("%q → %q %d %d %q %v", c.in, title, n, m, rest, ok)
+		}
+	}
+}

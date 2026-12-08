@@ -33,6 +33,21 @@ def memory_row(reads: list[dict]) -> tuple[int, list]:
     return sum(1 for r in reads if not r.get("empty")), [r.get("card") if r.get("known") else None for r in reads]
 
 
+def _back_to_menu(menu) -> bool:
+    """#479（12-08 Mac 账号 3，job 2ee9）：读一格「等不到プロデュース編成页」后画面一直不是编成页，后面每格各等 10 秒再失败，
+    回忆 9–17 号全成 filled=None；下一步开头的 Menu.open() 一调就回来了。失败后先 Menu.open()（只点閉じる / キャンセル / 戻る，
+    不在编成页就从首页重进）再读下一格。回不去返回 False（照旧往下读，读不到的记 None）。"""
+    from hiro.produce.formation_writer import FormationWriteError
+
+    try:
+        menu.open()
+    except FormationWriteError as e:
+        logger.warning("编成位：没能回到プロデュース編成页（%s）", e)
+        return False
+    logger.info("编成位：已回到プロデュース編成页，接着读下一格")
+    return True
+
+
 def survey(
     dev, mode: str, *, kinds=("support", "memory"), read_formation=None, read_icons=None, sets=SETS, stop_at_blank=False
 ) -> dict:
@@ -40,7 +55,11 @@ def survey(
     stop_at_blank：每样读到第一个空着的编成就不往下翻（开局前只要找一个空位，N33：G1 第 3 轮 40 组全读用了 8 分钟）；
     这时 complete=False、stopped_at_blank=True，没读的编成号不出现在 sets 里（按「不知道」处理，不会被当成空的）。"""
     from hiro.produce import formation_menu as fm
+    from hiro.produce import scan_pipeline
     from hiro.produce.formation_writer import FormationWriteError, _settled_step2
+
+    if scan_pipeline.enabled() and not stop_at_blank:
+        return _survey_batched(dev, mode, kinds, read_formation, read_icons, sets)
 
     menu = fm.Menu(dev)
     menu.open()
@@ -61,6 +80,12 @@ def survey(
             except FormationWriteError as e:
                 logger.warning("编成位：%s编成 %d 读不到：%s", _KIND_NAME.get(kind, kind), n, e)
                 filled, cards = None, []
+                if _back_to_menu(menu):
+                    try:
+                        menu.ensure_mode(mode)
+                        menu.ensure_tab(kind)
+                    except FormationWriteError as e2:
+                        logger.warning("编成位：回到编成页后没切回%s页签：%s", _KIND_NAME.get(kind, kind), e2)
             if filled is None:
                 complete = False
             rows.append({"kind": kind, "set": n, "filled": filled, "name": name, "cards": cards})
@@ -78,6 +103,76 @@ def survey(
     if stopped:
         out["stopped_at_blank"] = True
     return out
+
+
+def _survey_batched(dev, mode, kinds, read_formation, read_icons, sets):
+    from hiro.produce import formation_menu as fm
+    from hiro.produce.formation_writer import FormationWriteError, _settled_step2
+    from hiro.produce.scan_pipeline import ScanQueue
+
+    menu = fm.Menu(dev)
+    menu.open()
+    menu.ensure_mode(mode)
+    rows = []
+    with ScanQueue() as queue:
+        for kind in kinds:
+            menu.ensure_tab(kind)
+
+            def read(img, n, kind=kind):
+                if kind == "support":
+                    page = read_formation(img)
+                    if not page or page["view"] != "formation" or page["number"] != n:
+                        return None
+                    filled, cards = support_row(page)
+                    if sum(card is not None for card in cards) != filled:
+                        return None
+                    return filled, cards
+                icons = (read_icons or fm.read_memory_icons)(img)
+                if not icons or any(not r.get("known") and not r.get("empty") for r in icons):
+                    return None
+                return memory_row(icons)
+
+            for number in sets:
+                name, future = None, None
+                try:
+                    menu.ensure_set(number)
+                    name = fm.header_name(getattr(menu, "last_texts", None) or [])
+                    img = dev.shoot()
+                    if img is not None:
+                        future = queue.submit(read, img, number)
+                except FormationWriteError as exc:
+                    logger.info("编成位：%s %d 首扫待补读：%s", _KIND_NAME[kind], number, exc)
+                rows.append((kind, number, name, future))
+                logger.info("编成位：已采集 %s %d，继续翻页", _KIND_NAME[kind], number)
+
+    out = []
+    recalled_kind = None
+    for kind, number, name, future in rows:
+        result = future.result() if future is not None else None
+        # 切换编成号后，卡面还在过场时可能整排看起来是空的。只有同步稳定读能确认空位。
+        if result is None or result[0] == 0:
+            result = None
+            try:
+                if recalled_kind != kind:
+                    menu.ensure_tab(kind)
+                    recalled_kind = kind
+                menu.ensure_set(number)
+                name = fm.header_name(getattr(menu, "last_texts", None) or [])
+                if kind == "support":
+                    page = _settled_step2(dev, read_formation, view="formation")
+                    result = support_row(page) if page and page["number"] == number else None
+                else:
+                    icons = fm._settle_icons(dev, read_icons=read_icons)
+                    result = memory_row(icons) if icons else None
+            except FormationWriteError as exc:
+                logger.warning("编成位：%s %d 补读失败：%s", _KIND_NAME[kind], number, exc)
+                if _back_to_menu(menu):
+                    recalled_kind = None  # 回到编成页后页签不一定还是这一样：下一格重新切
+            logger.info("编成位：%s %d %s", _KIND_NAME[kind], number, "已补读" if result is not None else "未认出")
+        filled, cards = result if result is not None else (None, [])
+        out.append({"kind": kind, "set": number, "filled": filled, "name": name, "cards": cards})
+    return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "mode": mode,
+            "complete": all(r["filled"] is not None for r in out), "sets": out}  # fmt: skip
 
 
 def survey_modes(dev, modes, arch: dict, *, survey_fn=None, **kw) -> dict:

@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 
 from hiro.vision.ui_templates import tpl
 
 logger = logging.getLogger(__name__)
 
 HOME_TIMEOUT = 60.0
+# 回首页途中点过剧情 SKIP 后，这么久之内认到的首页不算（N257：生日剧情 SKIP 后约 5 s 首页上才盖出「メディアへ」浮层，
+# 先返回的话开局点「プロデュース」会点进メディア页；浮层出来时 home_button 认的是下方 ✕，点掉再回）
+SKIP_SETTLE_S = 8.0
 HOME_BUTTONS = ("Common.ButtonHome", "Common.ButtonToolbarHome", "Common.ButtonIconClose")
 
 
@@ -68,8 +73,17 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
     游戏停在标题页（刚打开游戏就发起日常、扫描等）：走续跑同一条「标题页 → 首页」的路（finish.leave_title：点 TAP TO START，
     闪到暗处读不到就点上方空白；数据下载确认、登录奖励 / 公告点掉；要「データ連携」就停下交给人）。"""
 
+    skipped_at: list[float] = []  # 最近一次点剧情 SKIP 的时刻
+
+    clock: Callable[[], float] = getattr(rt, "clock", None) or time.monotonic
+
+    def now() -> float:
+        return clock()
+
     def step(f):
         if at_home(f):
+            if skipped_at and now() - skipped_at[-1] < SKIP_SETTLE_S:
+                return None  # 刚跳过剧情：生日浮层可能还没盖上来，再看几秒
             return f
         if at_title_screen(f):
             return _TITLE
@@ -85,6 +99,17 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             return None
         if (xy := _login_bonus_step(f)) is not None:
             rt.device.tap(*xy)
+            return None
+        # N257（12-07 01:55 Windows 第 37 张）：过 0 点后游戏放了偶像生日剧情（底栏 SKIP / ログ / AUTO / 早送り），回首页只认首页按钮 / ✕，
+        # 60 秒一下没点就「回首页没完成」停。剧情底栏的 SKIP 照主循环点（scenes.commu_skip：点之前重截核对底栏；未读剧情确认框按 HIRO_UNREAD_STORY）
+        # 未读剧情点 SKIP 后弹「スキップ確認：未読のコミュです」：rt.drive 的中断层不管它（主循环靠 play.py 的 first_run_settings），
+        # 这里同样交给它（HIRO_UNREAD_STORY：skip 点「決定」/ stop 停下等人），不然卡在确认框上 60 秒停（#422 review）
+        from hiro.runtime import scenes
+
+        if scenes.commu_skip(rt, f):
+            skipped_at.append(now())
+        else:
+            scenes.first_run_settings(rt, f)
         return None
 
     for _ in range(2):
@@ -142,13 +167,48 @@ def back_home(device, timeout: float = HOME_TIMEOUT) -> bool:
     G1-F1（11-26 Mac 小白验收）：扫回忆读完停在「メモリー編成」页，下一个扫偶像卡开头盲点首页底栏，12 秒就失败。"""
     from hiro.daily import Popup, make_runtime
     from hiro.devices.base import DeviceError
+    from hiro.loop.date_change import DateChanged
     from hiro.runtime.loop import ResumeBlocked
 
     raw = getattr(device, "_device", device)  # hiro.tool_device.ToolDevice（GuardedDevice）里的原始设备
     rt = make_runtime(raw, popup=Popup())
     try:
         goto_home(rt, timeout)
+    except DateChanged as e:
+        # N267（12-07 Windows 一键全收集）：回忆 12 片读完、结果已存，回首页时游戏弹「日付変更」，DateChanged 没人接 → 退出码 1，
+        # 一键全收集把这步记成失败 /「没做完」。日切换（含通信错误回标题）按主循环同样的路：タイトルへ → TAP TO START → 首页
+        logger.warning(
+            "回首页时游戏%s：回标题再进首页",
+            "通信错误回标题" if type(e).__name__ == "CommErrorToTitle" else "日切换（日付変更）",
+        )
+        return _recover_date_change_home(rt)
     except (ResumeBlocked, DeviceError) as e:  # 收尾时设备断了也不能盖掉调用方原来的错误（#108 review）
         logger.warning("回首页没成功：%s", e)
         return False
     return True
+
+
+def _recover_date_change_home(rt) -> bool:
+    """日切换后回首页（hiro.loop.date_change.recover_to_home，首页按自有判页认）；回不去 / 设备出错返回 False，不抛异常。"""
+    from hiro.devices.base import DeviceError
+    from hiro.loop.date_change import DataLinkBlocked, recover_to_home
+    from hiro.produce.ops import ocr_boxes
+    from hiro.runtime.frame import Frame
+    from hiro.vision.classify import classify
+
+    def home_btn(img):
+        m = home_button(Frame(img, 0.0))
+        return None if m is None else (int(m.center[0]), int(m.center[1]))
+
+    try:
+        ok = recover_to_home(lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes,
+                             lambda img: classify(img).name == "home", home_button=home_btn)  # fmt: skip
+    except DataLinkBlocked as e:  # 要「データ連携」：不点，交给人（CodeRabbit #434），back_home 照样只返回 False
+        logger.warning("日切换后游戏要データ連携，没回首页（请在游戏里处理）：%s", e)
+        return False
+    except DeviceError as e:
+        logger.warning("日切换后回首页时设备出错：%s", e)
+        return False
+    if not ok:
+        logger.warning("日切换后没回到首页")
+    return ok

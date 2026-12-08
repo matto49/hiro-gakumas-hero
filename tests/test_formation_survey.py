@@ -5,6 +5,9 @@ from hiro.produce import formation_survey as m
 
 
 def test_survey_reads_every_set(monkeypatch):
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 _settled_step2 不带编成号；流水线那条路见 tests/test_scan_pipeline.py::test_formation_recalls_unread_and_empty_sets
     seen = []
     monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: None)
     monkeypatch.setattr(fm.Menu, "open", lambda self: seen.append("open"))
@@ -30,6 +33,39 @@ def test_survey_reads_every_set(monkeypatch):
     mem = {r["set"]: r["filled"] for r in out["sets"] if r["kind"] == "memory"}
     assert len(sup) == 20 and sup[4] == 5 and sup[20] == 5 and sup[1] == 0
     assert mem[5] == 4 and mem[1] == 0 and out["complete"] is True and out["mode"] == "hif"
+
+
+def test_survey_recovers_menu_after_a_failed_set(monkeypatch):
+    """#479：同步读（HIRO_SCAN_PIPELINE=0）也一样，一格等不到编成页后先 Menu.open() 回来、切回模式和页签，后面的格照读。"""
+    from hiro.produce.formation_writer import FormationWriteError
+
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")
+    seen, state = [], {"overlay": False}
+    monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: None)
+
+    def open_menu(self):
+        seen.append("open")
+        state["overlay"] = False
+
+    def set_(self, n):
+        if state["overlay"] or (n == 3 and "covered" not in seen):
+            seen.append("covered")
+            state["overlay"] = True
+            raise FormationWriteError("等不到プロデュース編成页")
+
+    monkeypatch.setattr(fm.Menu, "open", open_menu)
+    monkeypatch.setattr(fm.Menu, "ensure_mode", lambda self, mode: seen.append(mode))
+    monkeypatch.setattr(fm.Menu, "ensure_tab", lambda self, tab: seen.append(tab))
+    monkeypatch.setattr(fm.Menu, "ensure_set", set_)
+    icons = lambda img: [{"empty": True}] * 4  # noqa: E731
+
+    class Dev:
+        def shoot(self):
+            return None
+
+    out = m.survey(Dev(), "nia", kinds=("memory",), sets=(1, 2, 3, 4, 5), read_icons=icons)
+    assert [r["filled"] for r in out["sets"]] == [0, 0, None, 0, 0]
+    assert seen == ["open", "nia", "memory", "covered", "open", "nia", "memory"]
 
 
 def test_survey_stop_at_blank_reads_until_first_empty(monkeypatch):

@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import time
 from collections.abc import Callable
 
 from hiro.produce.formation_writer import Device, FormationWriteError, fix_memory, fix_plan, fix_support
@@ -411,12 +412,17 @@ class Menu:
         return img, texts, read_menu(img, texts)
 
     def wait_menu(self, ok: Callable[[dict], bool] = lambda m: True, why: str = "编成菜单"):
+        texts: list = []
         for _ in range(WAIT_TRIES):
-            img, texts, m = self.look()  # noqa: RUF059
+            img, texts, m = self.look()
             if m is not None and ok(m):
                 return img, m
             self.dev.sleep(WAIT_GAP)
         self.dev.snap(img, f"menu-wait-fail-{why}")
+        # #479：失败帧以前没存下来，查不清是 OCR 读空了还是画面换了。日志里留最后一帧读到的字（初星助手的事件里看得到）
+        logger.info(
+            "等不到%s：最后一帧 OCR %d 段：%s", why, len(texts), "、".join(t for t, _ in texts[:15]) or "（空）"
+        )
         raise FormationWriteError(f"等不到{why}")
 
     def open(self) -> dict:
@@ -649,14 +655,35 @@ class Menu:
 
 
 # ---------------------------------------------------------------- 写入 + 回读
-def _settle_icons(dev: Device, tries: int = 12):
+def _settle_icons(dev: Device, tries: int = 12, *, read_icons=None):
     """回忆大图标读数稳定才算（翻编号 / 決定 后有动画）：认出了卡的连续两次一样；一份都没认出的要多读几次
     （formation_writer.settle_reads，11-29 审查：两帧都认不出也算稳定，4 份回忆全部重写）。"""
     from hiro.produce.formation_writer import settle_reads
 
-    return settle_reads(lambda: read_memory_icons(dev.shoot()),
+    read = read_memory_icons if read_icons is None else read_icons
+    return settle_reads(lambda: read(dev.shoot()),
                         lambda reads: [r.get("card") if r.get("known") else None for r in reads],
                         tries=tries, gap=WAIT_GAP, sleep=dev.sleep) or []  # fmt: skip
+
+
+def _confirm_by_title(dev: Device, plan: dict, reads: list[dict]) -> list[dict]:
+    """写完回读：图标认不准、又不是空格的格子，拿格子上方印的卡名对方案要写的卡（slot_title_matches，精确比对卡名），
+    对上了就算那张卡（N279 / CodeRabbit #450：卡面库缺图时 verify_slot 已按卡名放行，最后回读还按图标认会照样停机）。
+    图标明确认成别的卡、空格不动。"""
+    from hiro.vision.memory_icons import card_key
+
+    keys = {card_key(c["card_id"]) for c in (plan.get("memory") or {}).get("chosen") or [] if c.get("card_id")}
+    want = sorted(k for k in keys if k)
+    pending = [i for i, r in enumerate(reads) if not r.get("known") and not r.get("empty")]
+    if not want or not pending:
+        return reads
+    img = dev.shoot()
+    out = list(reads)
+    for i in pending:
+        if (hit := next((k for k in want if slot_title_matches(img, i, k)), None)) is not None:
+            out[i] = {**reads[i], "card": hit, "known": True, "by_title": True}
+            logger.info("回忆第 %d 格写完回读：图标认不准，上方卡名是 %s，算写对", i + 1, hit)
+    return out
 
 
 def memory_diff(plan: dict, reads: list[dict]) -> list[tuple[int, str]]:
@@ -708,7 +735,7 @@ def write_memory(
     """当前停在方案编成号的回忆页：和方案不一致的格子逐个改（fix_memory，格子用 MEMORY_TILES，认卡用上排大图标），
     写完整页回读，四格都要是方案的卡。dry_run 只报差异。blank_only：要改的时候这一页必须全空，否则停下不写（#134 review）。
     on_write()：真要动这一页之前调一次（记「这个编成号初星助手写过」，N63：写到一半停下，重试时别把自己写的当成玩家的）。"""
-    reads = _settle_icons(dev)
+    reads = _confirm_by_title(dev, plan, _settle_icons(dev))  # 重开时已写对、卡面缺图的格子也认（不再选一次）
     moves = memory_diff(plan, reads)
     logger.info("回忆页现状 %s；要改 %s", [r.get("card") if r.get("known") else None for r in reads], moves)
     if blank_only and moves and not dry_run and _filled("memory", reads):
@@ -726,7 +753,7 @@ def write_memory(
             _undo_if_unchanged(undo, before, lambda: _cards("memory", _settle_icons(dev)))
             raise
     if not dry_run:
-        left = memory_diff(plan, _settle_icons(dev))
+        left = memory_diff(plan, _confirm_by_title(dev, plan, _settle_icons(dev)))
         if left:
             raise FormationWriteError(f"回忆写完回读还差 {left}")
     return done if not dry_run else [{"slot": s, "to": k, "dry_run": True} for s, k in moves]
@@ -879,7 +906,9 @@ def open_picker(
     if kind == "memory":
         # 现场看 4 格是不是都空（终审 I4：快照可能过期）：都空时顶栏读到的才是回忆本身的属性
         # 只在调用方要进空编成（给了 use_set）时看：别的调用方用不上，也不该多截一张图
-        where["empty"] = use_set is not None and all(t.get("empty") for t in read_memory_icons(dev.shoot()))
+        # #478：读稳了再判（_settle_icons：全空要连续几帧一样）——刚翻过来卡面还在过场时整排看着是空的，
+        # 现在还会去核对快照里不知道空不空的编成位，单帧误判成空会把带偏移的读数当成回忆本身的
+        where["empty"] = use_set is not None and all(t.get("empty") for t in _settle_icons(dev) or [{}])
         slot = MEMORY_TILES[0]
     else:
         page = _settled_step2(dev, read_formation, view="formation")
@@ -910,6 +939,28 @@ def back_to(dev: Device, where: dict) -> None:
     menu.ensure_set(where["set"])
 
 
+SNAP_MAX = 30  # tool_device 每个设备最多存几张排查帧（补读失败时每格存一张，别把任务目录写满）
+
+
+def _calib_writer():
+    """排查帧 → calib_root()/<时间>-编成菜单/NN-tag.jpg（初星助手的任务就是任务目录下的 calib/），第一次存时才建目录。
+    #479：原来 tool_device 不接 calib，wait_menu 等失败时的 snap 什么都不写，编成补读失败离线查不了。"""
+    from hiro.imgio import calib_root, imwrite
+
+    folder = calib_root() / f"{time.strftime('%Y%m%d-%H%M%S')}-编成菜单"
+    n = [0]
+
+    def calib(img, tag: str) -> None:
+        if n[0] >= SNAP_MAX:
+            return
+        n[0] += 1
+        folder.mkdir(parents=True, exist_ok=True)
+        # 用 imgio.imwrite：目录名带中文，cv2.imwrite 在 Windows 上会静默不写（同 tools/write_formation.py）
+        imwrite(folder / f"{n[0]:02d}-{tag}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+    return calib
+
+
 def tool_device(d) -> Device:
     """hiro.tool_device 的设备 → 编成菜单 / 写编成用的 Device（同 tools/write_formation.py）。"""
     from hiro.devices.active import sleep
@@ -918,4 +969,4 @@ def tool_device(d) -> Device:
 
     return WriterDevice(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
                         ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=sleep,
-                        type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
+                        calib=_calib_writer(), type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip

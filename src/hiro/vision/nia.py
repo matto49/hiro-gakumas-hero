@@ -506,18 +506,40 @@ def read_briefing(texts, img=None) -> dict | None:
     tx = _t(texts)
     if not (any("審査基準" in s for s, _, _ in tx) and any("合格条件" in s for s, _, _ in tx)):
         return None
-    # 「タップして次へ」压在亮色衣装上时 OCR 只读出半截（初 PRO ことね 11-19：「プして次へ」），读到「次へ」就算
-    tap = next(
-        ((x, y) for s, x, y in tx if ("タップして次へ" in s or "して次へ" in s or s.endswith("次へ")) and y > 1100),
-        None,
-    )
+    # 「タップして次へ」压在亮色衣装上时 OCR 只读出半截（初 PRO ことね 11-19：「プして次へ」），读到「次へ」就算；
+    # 末尾「へ」也常读丢（SIMD / RapidOCR：「タップして次」，同 quick._brief_hint_by_ocr），读到「して次」也算
+    tap = next(((x, y) for s, x, y in tx if ("して次" in s or s.endswith("次へ")) and y > 1100), None)
     if tap is None or img is None:
         return None  # 倍率还在跳（ボーナス演出）：没有「タップして次へ」先不认
     from hiro.vision.pages import read_exam_briefing
 
     boxes = [(t.text, tuple(int(v) for v in t.rect)) if hasattr(t, "rect") else (t[0], tuple(t[-1])) for t in texts]
     brief = read_exam_briefing(img, boxes)
+    mult = brief.get("multiplier_pct") or {}
+    if not brief.get("complete") or any(mult.get(a) is None for a in ("Vo", "Da", "Vi")):
+        # 倍率没读全（或还在加成演出）：不带着缺项往下走，交给 read_briefing_loose 的两帧路径（N236）/ 下一帧再认（同 quick 要 complete）
+        return None
     return {**brief, "_quick": {"page": "HIF_EXAM_BRIEFING", "tap": tap, "dispatch": None, "fields": brief}}
+
+
+BRIEFING_TAP = (360, 1200)  # 「タップして次へ」那一行（读不到字时点这里）
+
+
+def read_briefing_loose(texts, img=None) -> dict | None:
+    """N236（12-06 Mac 账号 3 N.I.A PRO 花海咲季）：考前说明页底部「タップして次へ」压在深色衣装上读成「为」「F」，read_briefing
+    不认，主循环 15 s 停。这里不要那行字：有「審査基準」+「合格条件」、三属性倍率都读到（complete 且 Vo/Da/Vi 都有值）就给出说明页，点 BRIEFING_TAP。
+    倍率还在跳时也可能读全（数字在变），所以调用方（Sampler）要连着两帧倍率一样才认。"""
+    tx = _t(texts)
+    if img is None or not (any("審査基準" in s for s, _, _ in tx) and any("合格条件" in s for s, _, _ in tx)):
+        return None
+    from hiro.vision.pages import read_exam_briefing
+
+    boxes = [(t.text, tuple(int(v) for v in t.rect)) if hasattr(t, "rect") else (t[0], tuple(t[-1])) for t in texts]
+    brief = read_exam_briefing(img, boxes)
+    mult = brief.get("multiplier_pct") or {}
+    if not brief.get("complete") or any(mult.get(k) is None for k in ("Vo", "Da", "Vi")):
+        return None  # 倍率缺一项（q17-427 的 Vo 读不到）连着两帧一样也可能是读漏了同一处
+    return {**brief, "_quick": {"page": "HIF_EXAM_BRIEFING", "tap": BRIEFING_TAP, "dispatch": None, "fields": brief}}
 
 
 def read_nia_page(texts, img=None) -> tuple[str, dict] | None:
