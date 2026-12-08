@@ -29,6 +29,7 @@ from hiro.state.unlocks import LOCKED, OPEN, UNKNOWN, FeatureLocked
 from hiro.vision.textnorm import contains, same  # OCR 容错匹配（用户 11-21）
 
 import cv2
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,18 @@ def _dot_number(img) -> int | None:
     pos = (sum(cols) / len(cols) - DOTS_X0) / DOTS_STEP
     n = round(pos) + 1
     return n if 1 <= n <= DOTS_N and abs(pos - round(pos)) < 0.3 else None
+
+
+MENU_BAND = (1060, 1130)  # 编成页底部「サポート編成 / メモリー編成」页签那条带（翻号时不变）
+MENU_BAND_DIFF = 8.0  # 两帧这条带平均像素差不超过这个算同一页
+
+
+def _same_menu_page(a, b) -> bool:
+    """两帧像同一个编成页：底部页签那条带几乎一样。不是图片（离线假截图）时不判，算一样（只靠圆点）。"""
+    if not (hasattr(a, "shape") and hasattr(b, "shape")) or a.shape != b.shape or a.shape[0] < MENU_BAND[1]:
+        return True
+    y1, y2 = MENU_BAND
+    return float(np.abs(a[y1:y2].astype(np.int16) - b[y1:y2].astype(np.int16)).mean()) <= MENU_BAND_DIFF
 
 
 def _set_number(img, texts) -> int | None:
@@ -431,6 +444,7 @@ class Menu:
 
     def look(self):
         img = self.dev.shoot()
+        self._last_img = img  # ensure_set 缓存确认时存下这一帧底部页签那条带（_same_menu_page）
         texts = _texts(img, self.dev.ocr)
         if dw.is_download(t for t, _ in texts):
             # N288（12-08 MuMu 新装）：第一次进菜单游戏还要下资源，整屏「データダウンロード中」；原来几秒后就「游戏不在首页」
@@ -462,10 +476,10 @@ class Menu:
         raise FormationWriteError(f"等不到{why}")
 
     def open(self) -> dict:
-        self._confirmed = None
         """停在 プロデュース編成 页就直接用；在主页就点 アイドル →「プロデュース編成・スキルカード」→ 子菜单「プロデュース編成」；
         别的页面停下。11-17 Mac 第一次实机：面板上的「プロデュース編成・スキルカード」(243,832) 也含「プロデュース編成」，
         原来点了它就去等编成页，没点弹出的子菜单里的「プロデュース編成」(198,579)。"""
+        self._confirmed = None
 
         def at_home(texts) -> bool:
             return bool(_find(texts, "ホーム", y_min=1050) and _find(texts, "コンテスト", y_min=1050))
@@ -663,7 +677,7 @@ class Menu:
             cur = m["number"]
             if cur == number:
                 if not jumped or self._bounce_ok(number):
-                    self._confirmed = (m, self.last_texts)
+                    self._confirmed = (m, self.last_texts, getattr(self, "_last_img", None))
                     return m
                 raise FormationWriteError(
                     f"编成号读数不可信：翻到 {number} 号后往旁边翻一下再翻回来，读数对不上，停下不写"
@@ -698,8 +712,10 @@ class Menu:
         cached, self._confirmed = getattr(self, "_confirmed", None), None
         if cached is None:
             return None
-        m, texts = cached
-        if _dot_number(self.dev.shoot()) != m["number"]:
+        m, texts, seen = cached
+        img = self.dev.shoot()
+        # 圆点号对得上，还要像同一页（底部页签那条带）：复核 12-09，914 张夹具里有 2 张非编成页圆点也读成了 15
+        if _dot_number(img) != m["number"] or not _same_menu_page(seen, img):
             return None
         self.last_texts = texts
         return m, True

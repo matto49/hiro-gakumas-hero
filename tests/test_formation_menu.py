@@ -1043,7 +1043,7 @@ def test_cached_set_is_not_trusted_when_dots_disagree(game, monkeypatch):
 
 
 def test_switching_tab_drops_the_cached_set(game, monkeypatch):
-    g, dev = game
+    _, dev = game
     monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
     menu = fm.Menu(dev)
     menu.ensure_set(2)
@@ -1051,3 +1051,21 @@ def test_switching_tab_drops_the_cached_set(game, monkeypatch):
     n = _count_ocr(dev)
     menu.ensure_set(3)
     assert n["ocr"] >= 5  # 换了页签：不用上一页签的缓存
+
+
+def test_cached_set_needs_the_same_menu_page_not_just_the_dots():
+    """复核（12-09）：914 张夹具里有 2 张非编成页（获得页 acquire-gold-bar 等）的底部圆点也读成了 15。只看圆点的话，画面被换掉后
+    可能在别的页上盲点箭头。缓存时连底部页签那条带一起存，命中前比一下，不像同一页就不用缓存（照旧读稳：先认页再点）。"""
+    import os
+    from pathlib import Path
+
+    import cv2
+
+    fix = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+    menu_p, other_p = fix / "formation_menu" / "hajime-support7-acct3.jpg", fix / "pages" / "acquire-gold-bar.jpg"
+    if not (menu_p.exists() and other_p.exists()):
+        pytest.skip("需要实机截图 formation_menu/hajime-support7-acct3.jpg、pages/acquire-gold-bar.jpg")
+    menu_img = cv2.resize(cv2.imread(str(menu_p)), (720, 1280))
+    other = cv2.resize(cv2.imread(str(other_p)), (720, 1280))
+    assert fm._same_menu_page(menu_img, menu_img.copy())
+    assert not fm._same_menu_page(menu_img, other)
