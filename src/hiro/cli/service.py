@@ -253,9 +253,17 @@ def _err(code: str, message: str, hint: str = "") -> dict:
 
 
 def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
+    from hiro.bench_bridge.resident import ResidentUINet
+
     token = secrets.token_hex(16)
     mgr = Manager(home)
     prepare_start_lock = threading.Lock()
+    uinet = ResidentUINet(home)
+
+    class Server(ThreadingHTTPServer):
+        def server_close(self):
+            uinet.close()
+            super().server_close()
 
     class H(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
@@ -285,6 +293,16 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 res["exit"] = code
             elif path == "events":
                 res = mgr.events(body.get("job"), int(body.get("since") or 0))
+            elif path == "exam/uinet/sync":
+                uinet.sync()
+                res = {"ok": True, "data": {}}
+            elif path == "exam/uinet/ready":
+                res = {"ok": True, "data": uinet.ready(wait=body.get("wait") is True)}
+            elif path == "exam/uinet/decide":
+                generation, obs = body.get("generation"), body.get("obs")
+                if not isinstance(generation, int) or not isinstance(obs, dict):
+                    return self._send(400, _err("bad_request", "缺少 UINet 进程编号或公开观测"))
+                res = {"ok": True, "data": uinet.decide(generation, obs)}
             elif path in ("pause", "takeover", "resume", "stop"):
                 res = mgr.control(path, body.get("job"))
             elif path == "shutdown":
@@ -308,7 +326,7 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
         def log_message(self, *a):
             pass
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv = Server(("127.0.0.1", 0), H)
     srv.daemon_threads = True
     return srv, token
 
@@ -409,6 +427,7 @@ def main() -> int:
     try:
         srv.serve_forever()
     finally:
+        srv.server_close()
         try:
             if json.loads(info.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 info.unlink()

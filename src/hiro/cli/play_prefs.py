@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from hiro.bench_bridge import enabled
+
 USER_WAIT_CHOICES = ("30", "60", "120", "180", "300")
 USER_WAIT_DEFAULT = "60"
 USER_WAIT_VARS = (
@@ -46,14 +48,24 @@ def _flag(v) -> str:
     return "1" if v is True or str(v).lower() in ("1", "true", "on") else "0"
 
 
-def env_from_settings(home: Path) -> dict[str, str]:
-    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。"""
+def _settings(home: Path) -> dict:
     try:
         s = json.loads((Path(home) / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        s = {}
-    if not isinstance(s, dict):
-        s = {}
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
+def uinet_settings(home: Path) -> tuple[bool, bool]:
+    s = _settings(home)
+    selected = s.get("exam_uinet")
+    use = selected if isinstance(selected, bool) else enabled()
+    return use, use and s.get("exam_uinet_resident") is True
+
+
+def env_from_settings(home: Path) -> dict[str, str]:
+    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。"""
+    s = _settings(home)
     env: dict[str, str] = {}
     env.update(LIVE.get(str(s.get("live") or "play"), LIVE["play"]))
     env["HIRO_UNREAD_STORY"] = u if (u := s.get("unread_story")) in ("skip", "stop") else "skip"
@@ -71,6 +83,12 @@ def env_from_settings(home: Path) -> dict[str, str]:
     env["HIRO_GAKUMAS_ENGINE_MODE"] = (
         "auto" if engine_on and _flag(s.get("exam_engine_seedlock", False)) == "1" else "public-tree"
     )
+    selected = s.get("exam_uinet")
+    env["HIRO_UINET"] = _flag(selected) if isinstance(selected, bool) else ""
+    if selected is True:
+        env["HIRO_BENCH_ADVISOR"] = "1"
+    use = selected if isinstance(selected, bool) else enabled()
+    env["HIRO_UINET_RESIDENT"] = "1" if use and s.get("exam_uinet_resident") is True else ""
     wait = w if (w := str(s.get("user_wait", ""))) in USER_WAIT_CHOICES else USER_WAIT_DEFAULT
     for var in USER_WAIT_VARS:  # 所有「等你」统一一个时间
         env[var] = wait

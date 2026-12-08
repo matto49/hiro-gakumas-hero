@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -344,6 +345,83 @@ func TestPendingSeesWaitingCards(t *testing.T) {
 	run.Drain()
 	if !a.Pending() {
 		t.Error("页面上有确认卡在等，Pending 应为真")
+	}
+}
+
+func TestPageStartPreviewShowsCardUntilExamCheckFinishes(t *testing.T) {
+	for _, tc := range []struct {
+		name, warning     string
+		interrupt, cancel bool
+	}{
+		{name: "ready"},
+		{name: "warning", warning: "考试出牌只能用规则打"},
+		{name: "interrupted", interrupt: true},
+		{name: "cancel", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := &fakeCall{resp: map[string]hiroapi.Result{
+				"cancel p1":  ok(`{"cancelled":true}`),
+				"confirm p1": ok(`{"job":{"id":"j1","kind":"hajime"}}`),
+			}}
+			a, run := newPagesApp(call, nil)
+			tt := ui.NewTester(a.View, 1280, 800)
+			a.d.PreviewStart = func(_ context.Context, _ []string, opened func(hiroapi.Pending)) hiroapi.Result {
+				p := hiroapi.Pending{ID: "p1", Command: "run start", Summary: "开局 · 初", Args: map[string]any{"kind": "hajime"}}
+				opened(p)
+				run.Drain()
+				tt.Frame()
+				if !tt.HasText("正在检查考试出牌算法…") || !tt.HasText("确认开始") {
+					t.Fatalf("检查完成前没有画出确认卡：%q", tt.Texts())
+				}
+				m, card := a.pageWaiting()
+				a.resolve(m, card, "confirm")
+				run.Drain()
+				if call.called("confirm p1") {
+					t.Fatal("检查尚未完成就发出了 confirm")
+				}
+				if tc.cancel {
+					if err := tt.Click("取消"); err != nil {
+						t.Fatal(err)
+					}
+					run.Drain()
+				}
+				if tc.interrupt {
+					return hiroapi.Result{}
+				}
+				return hiroapi.Result{OK: true, Pending: &p, Data: []byte(fmt.Sprintf(`{"exam_warning":%q}`, tc.warning))}
+			}
+			a.RunArgs("开局 · 初", []string{"run", "start", "hajime"})
+			run.Drain()
+			tt.Frame()
+			if tc.cancel {
+				if !call.called("cancel p1") || a.Pending() {
+					t.Fatal("取消后检查结果不应重新打开卡片")
+				}
+				return
+			}
+			if tc.interrupt {
+				if !tt.HasText("检查未完成。请取消后重试。") {
+					t.Fatal("检查中断没有提示")
+				}
+				m, card := a.pageWaiting()
+				a.resolve(m, card, "confirm")
+				run.Drain()
+				if call.called("confirm p1") {
+					t.Fatal("检查中断后不应放行")
+				}
+				return
+			}
+			if tc.warning != "" && !tt.HasText(tc.warning) {
+				t.Fatal("确认前未显示算法降级警告")
+			}
+			if err := tt.Click("确认开始"); err != nil {
+				t.Fatal(err)
+			}
+			run.Drain()
+			if !call.called("confirm p1") {
+				t.Fatal("检查返回后应能确认原任务")
+			}
+		})
 	}
 }
 

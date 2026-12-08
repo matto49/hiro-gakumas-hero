@@ -265,6 +265,26 @@ def test_bench_illegal_action_falls_back_to_rules_without_llm(monkeypatch):
 
 
 @pytest.mark.bench_on
+def test_disabling_uinet_keeps_round_search(monkeypatch):
+    monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
+    monkeypatch.setenv("HIRO_UINET", "0")
+    monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet")
+    monkeypatch.setenv("HIRO_EXAM_SEARCH_HAJIME", "mid1")
+    loaded = []
+    search = object()
+
+    def load(spec=None):
+        loaded.append(spec)
+        return search
+
+    monkeypatch.setattr(A, "load_algo", load)
+    advisor = A.BenchAdvisor()
+    assert advisor.algo is None and loaded == []
+    advisor.label = "hajime-mid1"
+    advisor._pick_algo()
+    assert advisor.round_algo is search and loaded == [A.EXAM_DEFAULT_ALGO]
+
+
 def test_bench_load_failure_uses_rules(monkeypatch):
     def boom(*a, **k):
         raise ImportError("No module named 'gkbench'")

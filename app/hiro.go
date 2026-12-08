@@ -137,12 +137,30 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 
 // Stream 运行一条 hiro 命令，每行输出边出边交给 onLine（hiro data update 的进度），返回最后一行的信封。不走后台服务。
 func (h *Hiro) Stream(ctx context.Context, args []string, onLine func(string)) Result {
+	return h.stream(ctx, args, nil, onLine)
+}
+
+func (h *Hiro) PreviewStart(ctx context.Context, args []string, onPending func(Pending)) Result {
+	return h.stream(ctx, args, []string{"HIRO_DESKTOP_START_PREVIEW=1"}, func(line string) {
+		var frame struct {
+			Data struct {
+				Pending  *Pending `json:"pending"`
+				Checking bool     `json:"exam_check_pending"`
+			} `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &frame) == nil && frame.Data.Checking && frame.Data.Pending != nil {
+			onPending(*frame.Data.Pending)
+		}
+	})
+}
+
+func (h *Hiro) stream(ctx context.Context, args, env []string, onLine func(string)) Result {
 	if h.upgrading.Load() {
 		return errUpgrading()
 	}
 	base := h.command()
 	cmd := exec.CommandContext(ctx, base[0], append(append([]string{}, base[1:]...), args...)...)
-	cmd.Env = cmdEnv()
+	cmd.Env = append(cmdEnv(), env...)
 	hideWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

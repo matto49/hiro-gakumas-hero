@@ -20,6 +20,12 @@ func pendingOf(card plugin.Card) (hiroapi.Pending, bool) {
 	return hiroapi.PendingFromMap(m)
 }
 
+type examCheck struct {
+	blocked bool
+	text    string
+	warn    bool
+}
+
 // waiting 是这张卡是不是还在等确认（没点过、没过期）。
 func (a *App) waiting(card plugin.Card) bool {
 	if t, _ := card["type"].(string); t != "confirm" {
@@ -58,6 +64,9 @@ func (a *App) latestWaiting() (*Message, plugin.Card) {
 func (a *App) resolve(m *Message, card plugin.Card, action string) {
 	p, ok := pendingOf(card)
 	if !ok || !a.waiting(card) {
+		return
+	}
+	if check, _ := card["examCheck"].(examCheck); action == "confirm" && check.blocked {
 		return
 	}
 	if fix, _ := card["analysisFix"].(bool); fix && action == "confirm" && a.live != "" {
@@ -169,6 +178,7 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 		e.Subtitle = src
 	}
 	busy := a.ui.resolving[p.ID]
+	check, _ := card["examCheck"].(examCheck)
 	frame := ui.Column(c).MaxWidth(560).Radius(kit.R20).Background(kit.CardBg).Clip()
 	if a.ui.inModal { // 页面上的确认框：弹窗本身就是框，卡不再描边、加阴影（卡里套卡，11-30 critique）
 		frame = frame.Radius(kit.R16).Background(ui.Transparent)
@@ -227,6 +237,13 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 			if len(items) > 1 {
 				a.batchItems(c, card, items)
 			}
+			if check.text != "" {
+				if check.warn {
+					kit.Callout(c, "exam-check-"+p.ID, kit.CalloutWarn, "", check.text, false)
+				} else {
+					kit.Note(c, check.text)
+				}
+			}
 			if note := a.confirmNote(); note != "" { // 提醒，不挡（确认流程不变）
 				kit.Callout(c, "confirm-note-"+p.ID, kit.CalloutWarn, "", note, false)
 			}
@@ -256,7 +273,8 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 					if busy && a.ui.resolvingAct[p.ID] == "confirm" { // 点了确认以后写在干什么（11-30 critique P1-4）；点的是取消就不写（#277 审查）
 						label = "正在开始…"
 					}
-					if kit.PrimaryOff(c, label, busy).Key("confirm-"+p.ID).Label(start).Clicked() && !busy {
+					disabled := busy || check.blocked
+					if kit.PrimaryOff(c, label, disabled).Key("confirm-"+p.ID).Label(start).Clicked() && !disabled {
 						a.resolve(m, card, "confirm")
 					}
 					if !a.ui.inModal {
