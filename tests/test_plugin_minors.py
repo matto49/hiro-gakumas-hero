@@ -437,12 +437,23 @@ def _run_one_step(ex, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_exam_memory_is_resumable_only_after_takeover(exam_env, tmp_path, interrupted):
-    from hiro.brain.state import ExamMemory
+    from hiro.brain.state import BattleState, ExamMemory, Installed
     from hiro.runtime.loop import TakeoverInterrupted
 
     ex = exam_env
     brain = _Brain()
-    brain.new_memory = lambda exam: ExamMemory(exam, turn=3, history=["T3 已出牌"], plan=[{"slot": 1}])
+    brain.new_memory = lambda exam: ExamMemory(
+        exam,
+        turn=3,
+        last_remaining=5,
+        installed=[Installed("两回合效果", "sustained", 2), Installed("三回合效果", "delayed", 3)],
+        history=["T3 已出牌"],
+        plan=[{"slot": 1}],
+        repeat_pending=True,
+        repeat_target="旧手牌",
+        actions_left=2,
+        item_charges_left=1,
+    )
     session = _session(tmp_path)
 
     def ended(_):
@@ -457,7 +468,20 @@ def test_exam_memory_is_resumable_only_after_takeover(exam_env, tmp_path, interr
         with pytest.raises(TakeoverInterrupted):
             run()
         restored = ex.load_exam_memory(session.trace.dir, "r1")
-        assert restored is not None and restored[0].history == ["T3 已出牌"] and restored[0].plan == []
+        assert restored is not None
+        memory, _ = restored
+        assert memory.history == ["T3 已出牌"] and memory.plan == []
+        assert not memory.observe_turn(None)
+        unread = BattleState.build(memory, None, remaining_turns=None, hp=20, genki=10, hand=[])
+        assert unread.installed == []  # 还不知道是否过期，不用于当前决策
+        assert memory.observe_turn(3) and memory.turn == 5
+        assert not memory.resync_turn
+        assert memory.installed == [Installed("三回合效果", "delayed", 1)]
+        state = BattleState.build(memory, None, remaining_turns=3, hp=20, genki=10, hand=[])
+        assert not state.copy_pending and state.repeat_target is None
+        assert state.actions_left == 1 and state.item_charges_left is None
+        state.buffs = {"スキルカード追加発動": 1}
+        assert state.copy_pending
     else:
         run()
         assert ex.load_exam_memory(session.trace.dir, "r1") is None

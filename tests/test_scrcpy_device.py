@@ -719,7 +719,10 @@ def test_close_session_keeps_file_when_ping_times_out_for_live_pid(tmp_path: Pat
     assert sf.exists()
 
 
-def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("config_before_eof", [False, True])
+def test_scrcpy_connect_stream_failure_does_not_force_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_before_eof: bool
+):
     pytest.importorskip("av")
     srv_file = tmp_path / "scrcpy-server-v5.0.1"
     srv_file.write_bytes(b"fake-server")
@@ -743,7 +746,10 @@ def test_scrcpy_connect_stream_failure_does_not_force_stop(tmp_path: Path, monke
             except OSError:
                 break
             if not accepted:
-                conn.sendall(b"\x00")  # dummy byte，然后未发 SESSION 即断流
+                conn.sendall(b"\x00")
+                if config_before_eof:
+                    # 仅有编码及配置包，不代表虚拟屏 SESSION 已建立。
+                    conn.sendall(struct.pack(">IQI", 0x68323635, _PACKET_FLAG_CONFIG, 1) + b"\x00")
             accepted.append(conn)
             if len(accepted) == 2:
                 accepted_both.set()

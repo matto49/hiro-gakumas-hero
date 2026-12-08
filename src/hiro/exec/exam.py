@@ -1889,10 +1889,14 @@ def run_exam(
             animating = animating or changed
         result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
     except TakeoverInterrupted:
-        # 保留已执行动作的记账；手动操作后的手牌和计划要重新读取。
+        # 保留已执行动作的历史；复制效果、P 道具次数等可能已被玩家用掉，交给新画面确认。
         memory.plan.clear()
         memory.expected_hand = None
         memory.blocked.clear()
+        memory.repeat_pending, memory.repeat_target = False, None
+        memory.actions_left = 1
+        memory.item_charges_left = None
+        memory.resync_turn = True
         raise
     finally:
         rec.log("exam_brain_end", exam=exam, turns=memory.turn, history=memory.history)
