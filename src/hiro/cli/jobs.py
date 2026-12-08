@@ -888,7 +888,6 @@ class Job:
         on_exit: Callable[[Job], None] | None = None,
         llm_env: dict | None = None,
     ):
-        self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         llm = {k: str(v) for k, v in (llm_env or {}).items() if k in LLM_VARS and v}
         if not llm:  # 命令行 hiro confirm 开的（桌面程序会传）：按桌面设置推，和界面开局用同一个模型（设计稿 §5）
             from hiro.cli.llm_env import env_from_settings
@@ -900,8 +899,15 @@ class Job:
             params = {**params, "no_llm": True}
         self._llm_env = llm  # 只进子进程的环境，不写 job.json、不进事件（OPENAI_API_KEY）
         self.kind, self.params = kind, params
-        self.dir = jobs_dir(home) / self.id
-        self.dir.mkdir(parents=True)
+        root = jobs_dir(home)
+        while True:
+            self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+            self.dir = root / self.id
+            try:
+                self.dir.mkdir()
+            except FileExistsError:
+                continue  # 同一秒的随机尾号可能撞上；已有任务目录不能复用
+            break
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"

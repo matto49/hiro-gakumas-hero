@@ -4,6 +4,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +104,25 @@ def test_trace_steps_become_step_events(run_cli, service):
     s = steps[0]
     assert s["page"] == "SELFTEST" and s["action"] == "Wait" and s["source"] == "rule"
     assert s["text"] == "自检：不碰游戏" and s["frame"].endswith("00001.jpg")
+
+
+def test_job_directory_is_not_reused_on_same_second_collision(hiro_home, monkeypatch):
+    from hiro.cli import jobs
+
+    stamp = "20261208-143331-"
+    suffixes = iter(("c33a", "c33a", "abcd"))
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(strftime=lambda _: stamp, time=time.time))
+    monkeypatch.setattr(jobs, "secrets", SimpleNamespace(token_hex=lambda _: next(suffixes)))
+
+    first = jobs.Job(hiro_home, jobs.KINDS["selftest"], {})
+    events = first.dir / "events.jsonl"
+    events.write_text('{"seq":0}\n', encoding="utf-8")
+
+    second = jobs.Job(hiro_home, jobs.KINDS["selftest"], {})
+    assert first.id == stamp + "c33a"
+    assert second.id == stamp + "abcd" and second.dir.name == second.id
+    assert list(second.dir.iterdir()) == []
+    assert events.read_text(encoding="utf-8") == '{"seq":0}\n'
 
 
 def test_finished_job_state_is_not_overwritten(hiro_home):
