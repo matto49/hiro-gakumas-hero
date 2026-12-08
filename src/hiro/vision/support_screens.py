@@ -182,7 +182,8 @@ EMPTY_WHITE_OUTSIDE_MAX = 0.02  # 正中以外的白像素占比上限（空格�
 
 
 def _tile_empty(img: MatLike, x: int, y: int) -> bool:
-    v = cv2.cvtColor(img[y : y + 118, x : x + TILE_W], cv2.COLOR_BGR2HSV)[:, :, 2]
+    # asarray 收窄类型：cvtColor 的 MatLike 带 floating，np.median / percentile 的重载不认（CI basedpyright）
+    v = np.asarray(cv2.cvtColor(img[y : y + 118, x : x + TILE_W], cv2.COLOR_BGR2HSV)[:, :, 2], dtype=np.uint8)
     if v.shape != (118, TILE_W) or np.median(v) >= EMPTY_TILE_V_MAX or np.percentile(v, 90) >= EMPTY_TILE_P90_MAX:
         return False
     white = v > 200
