@@ -1152,3 +1152,70 @@ def test_scan_ends_on_blank_bottom_without_more_swipes(tmp_path, monkeypatch):
     assert sorted(set(lst.read)) == all_cells(lst) and len(lst.read) == len(all_cells(lst))
     assert inv["complete"] and inv["gaps"] == [] and not inv.get("aborted")
     assert lst.swipes == at_last_read["swipes"]  # 读完最后一格后一次都没再滑
+
+
+class _NoQueue:
+    def start(self):
+        pass
+
+    def close(self, cancel_pending=False):
+        pass
+
+
+class _StubReads:
+    """流水线（缺省开）的逐格读替身：只点格子、记一条，不起识别线程（逐格识别在 test_scan_pipeline.py 测）。"""
+
+    def __init__(self, picker):
+        self.picker, self.queue, self.meta = picker, _NoQueue(), []
+
+    def capture(self, cell, meta):
+        self.picker.select_checked(cell)
+        self.meta.append({**meta, "card": {"card_id": f"x{meta['slot']}"}})
+
+    def records(self, drain=False):
+        return list(self.meta)
+
+    def recall(self, entries):
+        pass
+
+
+def _pipeline_scan(tmp_path, monkeypatch, *, bad_bar_after_last_read=False):
+    import hiro.produce.memory_scan_pipeline as msp
+
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    monkeypatch.setattr(msp, "MemoryReads", _StubReads)
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: boxes == "OK")
+    monkeypatch.setattr(mp, "detail_open", lambda boxes: False)
+    lst = ScrollList(copies=2)
+    total, state = len(all_cells(lst)), {"bad": False, "swipes_at_last_read": None}
+    raw = lst.shoot
+
+    def shoot():
+        img = raw()
+        if len(lst.read) == total and state["swipes_at_last_read"] is None:
+            state["swipes_at_last_read"] = lst.swipes
+        if bad_bar_after_last_read and not state["bad"] and len(lst.read) == total:
+            state["bad"] = True
+            img[1279, 0:5] = (1, 2, 3)  # 这一帧底栏读不出（DMM 偶发帧），格区正常
+        return img
+
+    lst.shoot = shoot
+    p = ListPicker(lst)
+    p.ocr = lambda im: "BAD" if tuple(im[-1, 0]) == (1, 2, 3) else "OK"
+    return mp.scan(p, tmp_path / "inv.json"), lst, state
+
+
+@pytest.mark.fixtures
+def test_pipeline_scan_ends_on_blank_bottom_without_more_swipes(tmp_path, monkeypatch):
+    inv, lst, state = _pipeline_scan(tmp_path, monkeypatch)
+    assert inv["complete"] and not inv.get("aborted") and len(inv["entries"]) == len(all_cells(lst))
+    assert lst.swipes == state["swipes_at_last_read"]
+
+
+@pytest.mark.fixtures
+def test_blank_bottom_end_does_not_trust_a_bad_reread_frame(tmp_path, monkeypatch):
+    """复核（12-08）：流水线开时读完重截的那帧底栏读不出、ensure_open 重截才确认还在选择页；判到底后 _at_end 若还用那张坏帧
+    核对，会记成「选择页不在了」（picker_closed、complete=False），memory_scan 按 N218 停下等人。旧代码 _at_end 用滑动后的新帧。"""
+    inv, _, state = _pipeline_scan(tmp_path, monkeypatch, bad_bar_after_last_read=True)
+    assert state["bad"]
+    assert inv["complete"] and not inv.get("aborted") and not inv.get("picker_closed")

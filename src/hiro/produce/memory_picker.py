@@ -1006,8 +1006,9 @@ def scan(
                 continue
             if list_ended(prev_img):
                 # 最后一行下面已经是空白：到底，不再滑（原来原起点 + 3 个备用起点各滑一次才判，每片白等约 10 s，
-                # 到底后的回弹还常多翻 1–2 页；12-08 一键全收集提速）
-                _at_end(picker, inv, prev_img, pages)
+                # 到底后的回弹还常多翻 1–2 页；12-08 一键全收集提速）。核对还在选择页用新截的一帧：prev_img 可能是
+                # ensure_open 刚认定读不出、重截才确认的坏帧（复核 12-08），旧代码这里用的也是滑动后的新帧
+                _at_end(picker, inv, picker.shoot(), pages)
                 break
             dy = page_scroll_px(prev)
             moved, img = scroll_moved(picker, prev_img, dy)
