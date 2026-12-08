@@ -83,15 +83,16 @@ func TestRunStartUsesPrepareEndpointAndPreservesPending(t *testing.T) {
 	}
 }
 
-func TestPrepareStartOnlyFallsBackBeforeDispatch(t *testing.T) {
+func TestPrepareStartFallsBackOrReturnsServiceError(t *testing.T) {
 	for _, tc := range []struct {
-		name, code string
-		status     int
+		name, body, code string
+		status           int
 	}{
-		{"old_service", "hiro_missing", http.StatusNotFound},
-		{"expired_token", "hiro_missing", http.StatusUnauthorized},
-		{"incomplete_reply", "prepare_start_interrupted", http.StatusOK},
-		{"server_error", "prepare_start_interrupted", http.StatusInternalServerError},
+		{"old_service", `{"ok":false}`, "hiro_missing", http.StatusNotFound},
+		{"expired_token", `{"ok":false}`, "hiro_missing", http.StatusUnauthorized},
+		{"incomplete_reply", `{"ok":true`, "hiro_missing", http.StatusOK},
+		{"server_error", `{"ok":false}`, "hiro_missing", http.StatusInternalServerError},
+		{"cli_error", `{"ok":false,"exit":2,"error":{"code":"bad_args","message":"缺参数"}}`, "bad_args", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -100,7 +101,7 @@ func TestPrepareStartOnlyFallsBackBeforeDispatch(t *testing.T) {
 			t.Setenv("HIRO_AGENT_SANDBOX", "")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, `{"ok":true`)
+				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
 			port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
