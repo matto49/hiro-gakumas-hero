@@ -785,6 +785,7 @@ def exam_algo_problem(*, on_check: Callable[[], None] | None = None) -> str | No
     ready = home / "work" / "exam-algo-ready.json"
     if preflight.is_ready(ready):
         return None
+    deadline = time.monotonic() + 60
     if keep_running:
         from hiro.bench_bridge import resident
 
@@ -798,10 +799,13 @@ def exam_algo_problem(*, on_check: Callable[[], None] | None = None) -> str | No
             return None
     elif on_check is not None:
         on_check()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "检查没跑完：TimeoutExpired"
     try:
         r = subprocess.run(
             [sys.executable, "-m", "hiro.bench_bridge", "check"],
-            env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+            env=env, capture_output=True, text=True, timeout=remaining, stdin=subprocess.DEVNULL,
             # 子进程是 PYTHONUTF8=1，输出是 UTF-8；不指定的话 Windows 中文系统按 GBK 解，读输出出错、stdout 变 None（rc.3 实机）
             encoding="utf-8", errors="replace",
         )  # fmt: skip

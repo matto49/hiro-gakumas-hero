@@ -6,9 +6,12 @@ import logging
 import multiprocessing
 import os
 import threading
+from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,10 +105,27 @@ class ResidentUINet:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+_local: ContextVar[ResidentUINet | None] = ContextVar("local_uinet", default=None)
+
+
+@contextmanager
+def use_local(uinet: ResidentUINet) -> Iterator[None]:
+    token = _local.set(uinet)
+    try:
+        yield
+    finally:
+        _local.reset(token)
+
+
 def ready(*, wait: bool = False) -> int | None:
     if not preflight.builtin_uinet() or os.environ.get("GKMS_UINET_MODEL"):
         return None
-    status = client.post_if_running("exam/uinet/ready", {"wait": wait}, timeout=65 if wait else 0.15)
+    local = _local.get()
+    status = (
+        local.ready(wait=wait)
+        if local is not None
+        else client.post_if_running("exam/uinet/ready", {"wait": wait}, timeout=65 if wait else 0.15)
+    )
     return status.get("generation") if status.get("spec") == algo_spec() else None
 
 

@@ -93,7 +93,7 @@ func (h *Hiro) Call(ctx context.Context, args []string) Result {
 	if h.upgrading.Load() { // 进来时还没在更新、服务刚被更新停掉：别走命令行把服务又拉起来（#204 CodeRabbit）
 		return errUpgrading()
 	}
-	if r, ok := prepareStartViaService(ctx, args); ok {
+	if r, ok := prepareStartViaService(ctx, args, nil); ok {
 		return r
 	}
 	return h.run(ctx, args, nil)
@@ -141,15 +141,16 @@ func (h *Hiro) Stream(ctx context.Context, args []string, onLine func(string)) R
 }
 
 func (h *Hiro) PreviewStart(ctx context.Context, args []string, onPending func(Pending)) Result {
+	if h.upgrading.Load() {
+		return errUpgrading()
+	}
+	if r, ok := prepareStartViaService(ctx, args, onPending); ok {
+		return r
+	}
 	return h.stream(ctx, args, []string{"HIRO_DESKTOP_START_PREVIEW=1"}, func(line string) {
-		var frame struct {
-			Data struct {
-				Pending  *Pending `json:"pending"`
-				Checking bool     `json:"exam_check_pending"`
-			} `json:"data"`
-		}
-		if json.Unmarshal([]byte(line), &frame) == nil && frame.Data.Checking && frame.Data.Pending != nil {
-			onPending(*frame.Data.Pending)
+		var frame Result
+		if json.Unmarshal([]byte(line), &frame) == nil {
+			showPendingFrame(frame, onPending)
 		}
 	})
 }
