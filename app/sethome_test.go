@@ -165,3 +165,42 @@ func TestSwitchHomeRefusesWithoutTouchingAnything(t *testing.T) {
 		t.Fatalf("安装目录下 data 要允许：%q %v", got, err)
 	}
 }
+
+// CodeRabbit #500：用户把整个旧目录拷过来时，src 里的运行环境还记着旧目录的绝对路径（素材包指针、可编辑安装的 .pth），
+// 启动准备看到已装好会跳过，新目录其实还在用旧目录的东西。这种拒绝，提示删掉 src 再选；就地用过的目录（路径都在自己里面）照常用。
+func TestSwitchHomeRefusesCopiedRuntime(t *testing.T) {
+	root := t.TempDir()
+	cur := mkHome(t, filepath.Join(root, "cur"))
+	for name, prep := range map[string]func(dest string){
+		"assets pointer": func(dest string) {
+			_ = os.MkdirAll(filepath.Join(dest, "src"), 0o755)
+			_ = os.WriteFile(filepath.Join(dest, "src", assetsPackPtrFile), []byte(filepath.Join(cur, "shared", "assets-pack", "x")+"\n"), 0o644)
+		},
+		"editable pth": func(dest string) {
+			sp := filepath.Join(dest, "src", ".venv", "lib", "python3.12", "site-packages")
+			_ = os.MkdirAll(sp, 0o755)
+			_ = os.WriteFile(filepath.Join(sp, "__editable__.hiro_gakumas_hero-0.1.0.pth"), []byte(filepath.Join(cur, "src", "src")+"\n"), 0o644)
+		},
+	} {
+		dest := mkHome(t, filepath.Join(root, "copy-"+strings.ReplaceAll(name, " ", "-")))
+		prep(dest)
+		l := &switchLog{}
+		_, err := testSwitcher(l, cur, cur, cur).Switch(dest)
+		if err == nil || !strings.Contains(err.Error(), "src") {
+			t.Errorf("%s：要拒绝并提示删掉 src：%v", name, err)
+		}
+		if len(l.steps) != 0 {
+			t.Errorf("%s：拒绝时不重启", name)
+		}
+	}
+	// 就地用过的目录：指针、.pth 都指着自己
+	own := mkHome(t, filepath.Join(root, "own"))
+	sp := filepath.Join(own, "src", ".venv", "lib", "python3.12", "site-packages")
+	_ = os.MkdirAll(sp, 0o755)
+	_ = os.WriteFile(filepath.Join(sp, "__editable__.hiro_gakumas_hero-0.1.0.pth"), []byte(filepath.Join(own, "src", "src")+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(sp, "distutils-precedence.pth"), []byte("import os; var = 'x'\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(own, "src", assetsPackPtrFile), []byte(filepath.Join(own, "shared", "assets-pack", "x")+"\n"), 0o644)
+	if _, err := testSwitcher(&switchLog{}, cur, cur, cur).Switch(own); err != nil {
+		t.Fatalf("就地用过的目录要能换回去：%v", err)
+	}
+}

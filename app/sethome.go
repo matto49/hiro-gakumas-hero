@@ -76,6 +76,40 @@ func usableHome(dir string) (ok bool, err error) {
 	return dirEmpty(dir) || homeHasData(dir), nil
 }
 
+// copiedRuntimeFrom：dest/src 里的运行环境记着 dest 外面的绝对路径（整个旧目录被拷过来：素材包指针、可编辑安装的 .pth），
+// 返回那个外面的路径；没有 src 或都指着自己返回 ""。启动准备看到装好标记就跳过，这种环境会一直用旧目录的东西（CodeRabbit #500）。
+func copiedRuntimeFrom(dest string) string {
+	outside := func(raw string) string {
+		for _, line := range strings.Split(raw, "\n") {
+			p := strings.TrimSpace(strings.TrimPrefix(line, "\xef\xbb\xbf"))
+			if p == "" || strings.HasPrefix(p, "import ") || strings.HasPrefix(p, "#") || !filepath.IsAbs(p) {
+				continue
+			}
+			if !pathInside(p, dest) {
+				return p
+			}
+		}
+		return ""
+	}
+	src := filepath.Join(dest, "src")
+	if raw, err := os.ReadFile(filepath.Join(src, assetsPackPtrFile)); err == nil {
+		if p := outside(string(raw)); p != "" {
+			return p
+		}
+	}
+	// Mac / Linux：.venv/lib/python3.x/site-packages；Windows：.venv/Lib/site-packages
+	pths, _ := filepath.Glob(filepath.Join(src, ".venv", "lib", "python*", "site-packages", "*.pth"))
+	more, _ := filepath.Glob(filepath.Join(src, ".venv", "Lib", "site-packages", "*.pth"))
+	for _, f := range append(pths, more...) {
+		if raw, err := os.ReadFile(f); err == nil {
+			if p := outside(string(raw)); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // homeTarget 定真正用的目录：选的文件夹能直接用就用它，否则用它下面的「初星助手数据」。
 func homeTarget(cur, picked, appDir string) (string, error) {
 	picked = filepath.Clean(picked)
@@ -100,6 +134,11 @@ func homeTarget(cur, picked, appDir string) (string, error) {
 	}
 	if samePath(dest, cur) {
 		return "", errors.New("这就是现在的数据目录")
+	}
+	if from := copiedRuntimeFrom(dest); from != "" {
+		return "", fmt.Errorf("%s 里的运行环境（src 文件夹）是从别处拷过来的，还指着 %s，不能直接用。"+
+			"把 %s 删掉再选这个文件夹，初星助手会重新准备运行环境；资料库、对局记录、设置不受影响",
+			dest, from, filepath.Join(dest, "src"))
 	}
 	if appDir != "" && pathInside(dest, appDir) && !samePath(dest, filepath.Join(appDir, "data")) {
 		return "", fmt.Errorf("%s 在初星助手的安装目录里，卸载时会被一起删掉。放到安装目录外面，或者就用 %s", dest, filepath.Join(appDir, "data"))
