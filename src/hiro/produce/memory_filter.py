@@ -307,10 +307,18 @@ def _section(p, header: str, labels: tuple[str, ...], stop: str | None):
 
 def _confirm(p) -> None:
     # 弹窗的「決定」和选择页的「決定」几乎在同一位置：弹窗不在了就别点（会把选中的回忆装进编成，终审 I5）
-    boxes = _boxes(p)
-    if not _popup_open(boxes):
-        raise MemoryFilterError("要点「決定」时弹窗已经不在了，没点")
-    _tap(p, "決定", y_min=1100, why="（确认）", boxes=boxes)  # 刚核对弹窗还在的那帧，直接找「決定」
+    # 用核对过弹窗还在的那一帧找「決定」；那帧漏认了「決定」时重读，新帧也要再核对一次弹窗还在（复核 12-09：原来重读后不核对）
+    for _ in range(2):
+        boxes = _boxes(p)
+        if not _popup_open(boxes):
+            raise MemoryFilterError("要点「決定」时弹窗已经不在了，没点")
+        b = _find(boxes, "決定", y_min=1100)
+        if b is not None:
+            break
+    else:
+        raise MemoryFilterError("弹窗里找不到「決定」（确认）")
+    p.click(*_center(b))
+    p.sleep(0.6)
     # 空片的提示条一闪就没、RapidOCR 也常读错字（N53，G1 第 4 轮 11-26 Mac：sense:hif 疑似空片被当成设筛选出错）：
     # 连看几帧、容错认「条件に当てはまる」「メモリーがありません」；还判不出就存一帧再报
     img = None

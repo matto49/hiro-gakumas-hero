@@ -833,7 +833,7 @@ class _ReopenAtTop(FakePicker):
             self.offset = 0
         if self.tab == "sort" and was_tab != "sort":
             self.sort_tab_n += 1
-        if was_tab == "sort" and hit in mf.SORTS:
+        if was_open and was_tab == "sort" and hit in mf.SORTS:  # 弹窗开着、在「ソート」页点的排序项（不算点按钮开弹窗）
             self.sort_taps.append(hit)
 
 
@@ -864,3 +864,62 @@ def test_next_slice_reuses_unchanged_frames():
     mf.apply_slice(p, "sense:nia")
     assert first <= 18 - 1  # 第 1 片也省「決定」那次
     assert p.ocr_n <= 18 - 7
+
+
+def test_confirm_rechecks_popup_when_decide_not_in_checked_frame():
+    """复核（12-09）：核对时那帧弹窗还开着、但 OCR 漏了「決定」，回退重读的新帧里弹窗已经不在 → 原来直接点选择页的「決定」
+    （终审 I5：会把选中的回忆装进编成）。现在新帧也要核对弹窗还在，不在就不点。"""
+    p = FakePicker()
+    p.popup = True
+    orig = p._visible
+    calls = {"n": 0}
+
+    def visible():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [(t, b) for t, b in orig() if t != "決定"]  # 第 1 帧：弹窗在、「決定」漏认
+        p.popup = False  # 之后弹窗已经关了
+        return orig()
+
+    p._visible = visible
+    with pytest.raises(mf.MemoryFilterError):
+        mf._confirm(p)
+    assert p.clicks == []
+
+
+def test_skip_sort_still_switches_to_filter_tab_when_popup_reopens_on_sort():
+    """跳过设排序时弹窗重开停在「ソート」页：照旧点「フィルタ」页签，「リセット」从新帧找。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    p.tab = "sort"
+    mf.apply_slice(p, "logic:nia")
+    assert p.sort_taps == ["入手"] and p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["ロジック"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_reused_open_frame_without_reset_falls_back_to_fresh_read():
+    """刚打开弹窗那帧底部还没渲染出「リセット」：按位置核对页签后从新帧找「リセット」，结果照旧。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    orig = p._visible
+    state = {"first_open_frame": True}
+
+    def visible():
+        out = orig()
+        if p.popup and state["first_open_frame"]:
+            state["first_open_frame"] = False
+            return [(t, b) for t, b in out if b[1] < 900]  # 只渲染出上半截
+        return out
+
+    p._visible = visible
+    p.popup = False
+    mf.apply_slice(p, "anomaly:nia")
+    assert p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["アノマリー"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_first_slice_skips_sort_when_player_already_sorts_by_newest():
+    p = _ReopenAtTop(sort="入手")
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_tab_n == 0 and p.sort_taps == [] and p.sort == "入手"
+    assert checked_in(p, 900, 1090) == ["センス"]
