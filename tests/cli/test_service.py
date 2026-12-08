@@ -55,7 +55,7 @@ def test_prepare_start_creates_the_same_pending_without_starting_a_job(run_cli, 
     assert {k: rec[k] for k in ("command", "args", "summary", "access")} == {
         k: old[k] for k in ("command", "args", "summary", "access")
     }
-    assert client.data("status") == {"current": None, "recent": []}
+    assert client.data("status") == {"current": None, "recent": [], "preview_manual": False}
     assert (hiro_home / "pending" / f"{rec['id']}.json").is_file()
     assert run_cli("confirm", rec["id"])[1]["data"]["job"]["kind"] == "selftest"
     assert run_cli("confirm", rec["id"])[1]["error"]["code"] == "pending_unknown"
