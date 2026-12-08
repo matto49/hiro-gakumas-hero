@@ -4,6 +4,7 @@ Mac 账号 3 第一次一键全收集在支援卡编成和回忆编成之间白�
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -52,10 +53,70 @@ def test_ensure_waits_for_a_build_in_progress(tmp_path, monkeypatch):
 def test_service_warms_the_job_cache_path(tmp_path, monkeypatch):
     from hiro.cli import service
 
+    monkeypatch.setenv("HIRO_WARM_CARD_ICONS", "1")
     seen = []
-    monkeypatch.setattr(cir, "ensure", lambda out=cir.CACHE: seen.append(Path(out)) or Path(out))
+    monkeypatch.setattr(service, "_run_warm", lambda out: seen.append(Path(out)))
     service._warm_card_icons(tmp_path)
     assert seen == [tmp_path / "work" / "cache" / "card_icons.npz"]  # 任务的工作目录是 HIRO_HOME/work
+
+
+def test_warm_switch_off(tmp_path, monkeypatch):
+    from hiro.cli import service
+
+    monkeypatch.setenv("HIRO_WARM_CARD_ICONS", "0")
+    seen = []
+    monkeypatch.setattr(service, "_run_warm", lambda out: seen.append(out))
+    service._warm_card_icons(tmp_path)
+    assert seen == []
+
+
+def test_warm_runs_in_a_low_priority_subprocess(tmp_path, monkeypatch):
+    """#491 CI：在服务进程的线程里建会和处理请求 / 起任务抢 GIL（测试里的服务被拖到起不来任务）。改在子进程里建。"""
+    import subprocess
+    import sys
+
+    from hiro.cli import service
+
+    calls = []
+
+    class P:
+        def __init__(self, argv, **kw):
+            calls.append((argv, kw))
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", P)
+    out = tmp_path / "work" / "cache" / "card_icons.npz"
+    service._run_warm(out)
+    argv, kw = calls[0]
+    assert argv == [sys.executable, "-m", "hiro.vision.card_icon_render", "ensure", str(out)]
+    assert kw["cwd"] == str(tmp_path / "work") and (tmp_path / "work").is_dir()
+    assert "preexec_fn" not in kw  # 服务进程是多线程的：不用 preexec_fn
+    if sys.platform == "win32":
+        assert kw["creationflags"] & subprocess.CREATE_NO_WINDOW
+    # 子进程 cwd 换了：hiro 所在目录要以绝对路径排在 PYTHONPATH 最前（父进程可能用的是相对 PYTHONPATH=src）
+    import hiro
+
+    first = kw["env"]["PYTHONPATH"].split(os.pathsep)[0]
+    assert os.path.isabs(first) and (Path(first) / "hiro") == Path(hiro.__file__).resolve().parent
+
+
+def test_warm_subprocess_failure_reports_stderr_tail(tmp_path, monkeypatch):
+    import subprocess
+
+    from hiro.cli import service
+
+    class P:
+        def __init__(self, argv, stderr, **kw):
+            stderr.write(b"Traceback ...\nModuleNotFoundError: No module named 'hiro'\n")
+
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", P)
+    with pytest.raises(RuntimeError, match="No module named 'hiro'"):
+        service._run_warm(tmp_path / "work" / "cache" / "card_icons.npz")
 
 
 def test_images_loop_warms_after_new_card_art(tmp_path, monkeypatch):
@@ -84,7 +145,8 @@ def test_warm_failure_does_not_crash_the_service(tmp_path, monkeypatch):
     def boom(out=None):
         raise RuntimeError("素材坏了")
 
-    monkeypatch.setattr(cir, "ensure", boom)
+    monkeypatch.setenv("HIRO_WARM_CARD_ICONS", "1")
+    monkeypatch.setattr(service, "_run_warm", boom)
     service._warm_card_icons(tmp_path)  # 只记日志，不往外抛
 
 

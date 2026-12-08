@@ -312,6 +312,11 @@ def build(out: Path = CACHE, stamp: str | None = None) -> int:
 if __name__ == "__main__":
     import sys
 
+    if sys.argv[1:2] == ["ensure"] and len(sys.argv) == 3:
+        # 服务后台预热（hiro.cli.service._run_warm）：已是这一版素材的就不动；建不了返回 1。低优先级跑，别抢任务的 CPU
+        if hasattr(os, "nice"):
+            os.nice(10)
+        raise SystemExit(0 if ensure(Path(sys.argv[2])) is not None else 1)
     if sys.argv[1:] != ["build"]:
-        raise SystemExit("用法：python -m hiro.vision.card_icon_render build")
+        raise SystemExit("用法：python -m hiro.vision.card_icon_render build | ensure <路径>")
     print(f"card_icons：{build(stamp=card_dir_stamp())} 张 → {CACHE}")
