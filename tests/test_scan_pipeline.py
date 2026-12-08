@@ -921,3 +921,53 @@ def test_memory_empty_check_is_pixels_only(monkeypatch):
     full = _formation_frame("hif-memory1.jpg")
     assert formation_survey._looks_empty("memory", empty, None) == [None] * 4
     assert formation_survey._looks_empty("memory", full, None) is None
+
+
+# ---------------------------------------------------------------- 回忆逐格：上一格翻页后那帧直接当下一格的「点之前」（12-09 提速探索）
+
+
+def _counting_picker(clock_box):
+    shots = {"n": 0}
+    img = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    def shoot():
+        shots["n"] += 1
+        return img
+
+    picker = mp.Picker(
+        shoot, lambda *a: None, lambda *a: None, ocr=lambda im: [], clock=lambda: clock_box["t"], sleep=lambda s: None
+    )
+    picker.ensure_open = lambda boxes=None, img=None: []
+    return picker, shots, img
+
+
+def test_select_reuses_the_frame_left_by_the_previous_cell(monkeypatch):
+    """探索（12-09）：回忆逐格每格至少 5 次截图（MuMu adb 每次约 214 ms），其中「点之前」那张就是上一格翻页后刚截的那帧，
+    中间什么都没点。上一格留下的帧（同一屏、1.5 s 内）直接用，不再截。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    clock = {"t": 0.0}
+    picker, shots, img = _counting_picker(clock)
+    monkeypatch.setattr(picker, "_wait_select", lambda before, cell, timeout=3.0: (True, True, img))
+    picker.offer_frame(img)
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == 0  # 「点之前」没截
+
+
+def test_offered_frame_is_dropped_after_scroll_or_when_stale(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    clock = {"t": 0.0}
+    picker, shots, img = _counting_picker(clock)
+    monkeypatch.setattr(picker, "_wait_select", lambda before, cell, timeout=3.0: (True, True, img))
+    picker.offer_frame(img)
+    picker.scroll(1)  # 滑过列表：上一格的帧作废
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == n + 1
+    picker.offer_frame(img)
+    clock["t"] += 2.0  # 放久了也作废
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == n + 1
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})  # 用一次就清
+    assert shots["n"] == n + 1
