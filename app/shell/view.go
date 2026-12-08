@@ -98,11 +98,13 @@ func (a *App) headerStatus(c *ui.Context) {
 	if a.live != "" {
 		l := a.homeLive(a.d.Now())
 		text := "运行中"
-		if l.State != "" {
-			text = labels.State(l.State)
-		}
-		if l.Phase != "" {
-			text += " · " + l.Phase
+		if l != nil {
+			if l.State != "" {
+				text = labels.State(l.State)
+			}
+			if l.Phase != "" {
+				text += " · " + l.Phase
+			}
 		}
 		if kit.RowButton(c, "hdr-live", text+"（查看运行状态）", false).Padding(kit.S1, kit.S2).Children(func() {
 			ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand).Shrink(0)

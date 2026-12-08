@@ -160,7 +160,7 @@ func (a *App) homeModel() *HomeModel {
 // homeLive 优先显示正在进行的阶段；没有时显示最近完成的步骤。
 func (a *App) homeLive(now time.Time) *HomeLive {
 	v := a.Job(a.live)
-	l := &HomeLive{Progress: -1, State: v.State, Open: func() { a.OpenPanel("cockpit", "job:"+a.live) }}
+	l := &HomeLive{Progress: -1, State: v.DisplayState(), Open: func() { a.OpenPanel("cockpit", "job:"+a.live) }}
 	if v.Job != nil {
 		l.Title, l.Elapsed = jobTitle(*v.Job), homeElapsed(now, v.Job.StartedAt)
 	} else {
