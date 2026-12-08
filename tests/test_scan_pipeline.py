@@ -971,3 +971,65 @@ def test_offered_frame_is_dropped_after_scroll_or_when_stale(monkeypatch):
     n = shots["n"]
     picker.select_checked({"center": (100, 700)})  # 用一次就清
     assert shots["n"] == n + 1
+
+
+def test_capture_hands_its_last_frame_to_the_next_cell(monkeypatch):
+    """复核（12-09）：交帧 / 取帧的接线（真 Picker + 真 MemoryReads.capture）：第 2 格「点之前」就是第 1 格翻完页的那帧；
+    那帧里第 2 格已经是选中的就不点（再点已选中的格可能被当成「決定」）；中间滑过列表就重新截。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    state = {"page": 1, "selected": None, "shots": 0}
+    taps = []
+
+    def frame():
+        img = np.zeros((1280, 720, 3), dtype=np.uint8)
+        x, y, w, h = mp.DETAIL_ROI
+        col = {140: 1, 360: 2, 580: 3}.get(state["selected"], 0)
+        img[y : y + h, x : x + w] = 40 + 60 * state["page"] + 20 * col  # 详情随选中格 / 页变
+        return img
+
+    def shoot():
+        state["shots"] += 1
+        return frame()
+
+    def click(x, y):
+        taps.append((x, y))
+        if (x, y) == mp.PAGE_NEXT:
+            state["page"] = 2
+        elif (x, y) == mp.PAGE_PREV:
+            state["page"] = 1
+        else:
+            state["selected"] = x
+
+    picker = mp.Picker(shoot, click, lambda *a: None, ocr=lambda im: [], sleep=lambda s: None)
+    picker.ensure_open = lambda boxes=None, img=None: []
+    picker._detail_ocr = lambda img: [("1/2", 1.0, (340, 520, 380, 545))]
+    seen_before = []
+    real_wait = picker._wait_select
+
+    def wait_select(before, cell, timeout=3.0):
+        seen_before.append(before)
+        return real_wait(before, cell, timeout=timeout)
+
+    picker._wait_select = wait_select
+    reads = MemoryReads(picker)
+    monkeypatch.setattr(reads.queue, "submit", lambda fn, *a: None)
+    offered = []
+    real_offer = picker.offer_frame
+    picker.offer_frame = lambda img: (offered.append(img), real_offer(img))[1]
+    reads.capture({"center": (140, 700)}, {"slot": 0, "page": 0, "cell": [0, 0], "thumb": "a"})
+    reads.capture({"center": (360, 700)}, {"slot": 1, "page": 0, "cell": [0, 1], "thumb": "b"})
+    assert offered and seen_before[1] is offered[0]  # 第 2 格的基准就是第 1 格交出的帧
+
+    # 交出的帧里第 3 格已经是选中的：不点
+    monkeypatch.setattr(mp, "cell_selected", lambda img, cell: cell.get("center") == (580, 700))
+    n = len(taps)
+    picker.select_checked({"center": (580, 700), "rect": [475, 640, 210, 118]})
+    assert len(taps) == n
+
+    # 滑过列表：重新截
+    monkeypatch.setattr(mp, "cell_selected", lambda img, cell: False)
+    picker.offer_frame(frame())
+    picker.scroll(1)
+    shots = state["shots"]
+    picker.select_checked({"center": (140, 840)})
+    assert state["shots"] > shots
