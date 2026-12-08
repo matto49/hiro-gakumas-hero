@@ -104,7 +104,7 @@ def test_disabled_uinet_creates_confirmation_without_a_probe(hiro_home, monkeypa
     from hiro.cli import cmd_run, main, play_prefs
 
     _plan(hiro_home, idol="i_card-fktn-3-000")
-    (hiro_home / "settings.json").write_text('{"exam_uinet": false, "exam_uinet_resident": true}', encoding="utf-8")
+    (hiro_home / "settings.json").write_text('{"exam_uinet_off": true, "exam_uinet_resident": true}', encoding="utf-8")
     monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
     monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
     frames = []
@@ -114,14 +114,14 @@ def test_disabled_uinet_creates_confirmation_without_a_probe(hiro_home, monkeypa
     assert len(frames) == 1 and frames[0]["data"]["exam_warning"] == ""
     job_env = play_prefs.env_from_settings(hiro_home)
     assert job_env["HIRO_UINET"] == "0" and job_env["HIRO_UINET_RESIDENT"] == ""
-    assert "HIRO_BENCH_ADVISOR" not in job_env  # 关闭 UINet 不能顺便关闭内置搜索
+    assert "HIRO_BENCH_ADVISOR" not in job_env
 
 
 def test_desktop_reuses_success_but_rechecks_changed_inputs_and_failures(hiro_home, monkeypatch, _algo_ok):
     import subprocess
     from types import SimpleNamespace
 
-    from hiro.bench_bridge import UINET_COMMIT, UINET_TABLES, preflight
+    from hiro.bench_bridge import UINET_COMMIT, UINET_TABLES
     from hiro.cli import cmd_run, main
 
     _plan(hiro_home, idol="i_card-fktn-3-000")
@@ -129,32 +129,30 @@ def test_desktop_reuses_success_but_rechecks_changed_inputs_and_failures(hiro_ho
     bench = hiro_home / "bench"
     for path in (master, bench):
         path.mkdir()
-    commit = "test-snapshot"
-    pointer = master / "current.json"
-    pointer.write_text(json.dumps({"commit": commit, "database": "catalog.sqlite"}), encoding="utf-8")
-    (master / "catalog.sqlite").write_bytes(b"catalog")
-    exported = bench / f"uinet-master-{commit[:12]}"
-    exported.mkdir()
-    for table in UINET_TABLES:
-        (exported / f"{table}.jsonl").write_bytes(b"")
+
+    def write_master(commit: str) -> None:
+        (master / "current.json").write_text(json.dumps({"commit": commit}), encoding="utf-8")
+        exported = bench / f"uinet-master-{commit[:12]}"
+        exported.mkdir(exist_ok=True)
+        for table in UINET_TABLES:
+            (exported / f"{table}.jsonl").write_bytes(b"")
+
+    write_master("test-snapshot-1")
     model = bench / f"gkms_uinet-{UINET_COMMIT[:12]}-opset18.onnx"
     model.write_bytes(b"model")
-    runtime = bench / "package.py"
-    runtime.write_bytes(b"runtime")
 
     monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
     monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
     monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet")
     monkeypatch.setenv("HIRO_BENCH_CACHE", str(bench))
     monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(master))
-    for name in ("GAKUMAS_MASTER_COMMIT", "GKBENCH_UINET_MASTER", "GKMS_UINET_MODEL", "GAKUMAS_PLAYER"):
+    for name in ("GAKUMAS_MASTER_COMMIT", "GKBENCH_UINET_MASTER", "GKMS_UINET_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(preflight, "find_spec", lambda name: SimpleNamespace(origin=str(runtime)))
     monkeypatch.setattr(cmd_run, "exam_algo_problem", _algo_ok)
 
     frames = []
     calls = []
-    outcomes = iter([0, 0, 0, 0, 0, 1, 0])
+    outcomes = iter([0, 0, 0, 0, 1, 0])
 
     def check(argv, **kw):
         assert argv[-2:] == ["hiro.bench_bridge", "check"]
@@ -181,20 +179,17 @@ def test_desktop_reuses_success_but_rechecks_changed_inputs_and_failures(hiro_ho
     model.write_bytes(b"updated model")
     start(2)
     start(1)
-    (exported / "ProduceCard.jsonl").write_bytes(b"updated export")
+    write_master("test-snapshot-2")
     start(2)
     start(1)
-    (master / "updated.sqlite").write_bytes(b"new catalog")
-    pointer.write_text(json.dumps({"commit": commit, "database": "updated.sqlite"}), encoding="utf-8")
-    start(2)
     monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet:threads=2")
     start(2)
     start(1)
-    runtime.write_bytes(b"updated runtime")
+    model.write_bytes(b"broken model")
     start(2, "gkbench")
     start(2)
     start(1)
-    assert calls == [0, 0, 0, 0, 0, 1, 0]
+    assert calls == [0, 0, 0, 0, 1, 0]
 
 
 # ---------------------------------------------------------------- 写编成：库存 / 方案过期

@@ -400,7 +400,7 @@ func TestPageStartPreviewShowsCardUntilExamCheckFinishes(t *testing.T) {
 				return
 			}
 			if tc.interrupt {
-				if !tt.HasText("检查未完成。请取消后重试。") {
+				if !tt.HasText("考试出牌算法检查未完成，请取消后重试。") {
 					t.Fatal("检查中断没有提示")
 				}
 				m, card := a.pageWaiting()

@@ -288,7 +288,7 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 }
 
 func (s Settings) uinetResident() bool {
-	return s.ExamUINetResident && settings.UINetEnabled(s.ExamUINet)
+	return s.ExamUINetResident && !s.ExamUINetOff
 }
 
 // pickFolderFor / moveHomeFor：没有运行环境（测试里的 appDeps）时为 nil，存储空间页只写数据目录在哪。

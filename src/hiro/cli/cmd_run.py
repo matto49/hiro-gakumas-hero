@@ -783,19 +783,21 @@ def exam_algo_problem(*, on_check: Callable[[], None] | None = None) -> str | No
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env["PYTHONUTF8"] = "1"
     ready = home / "work" / "exam-algo-ready.json"
-    if preflight.is_ready(ready, env["PYTHONPATH"]):
+    if preflight.is_ready(ready):
         return None
     if keep_running:
         from hiro.bench_bridge import resident
 
         if resident.ready() is not None:
-            preflight.remember_success(ready, env["PYTHONPATH"])
+            preflight.remember_success(ready)
             return None
-    if on_check is not None:
+        if on_check is not None:
+            on_check()
+        if resident.ready(wait=True) is not None:
+            preflight.remember_success(ready)
+            return None
+    elif on_check is not None:
         on_check()
-    if keep_running and resident.ready(wait=True) is not None:
-        preflight.remember_success(ready, env["PYTHONPATH"])
-        return None
     try:
         r = subprocess.run(
             [sys.executable, "-m", "hiro.bench_bridge", "check"],
@@ -807,7 +809,7 @@ def exam_algo_problem(*, on_check: Callable[[], None] | None = None) -> str | No
         return f"检查没跑完：{type(e).__name__}"
     if r.returncode != 0:
         return _first_reason((r.stdout or "") + (r.stderr or ""))
-    preflight.remember_success(ready, env["PYTHONPATH"])
+    preflight.remember_success(ready)
     return None
 
 

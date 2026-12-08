@@ -149,7 +149,7 @@ def _execute(cmd: registry.Command, args: dict) -> tuple[int, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # 只有桌面确认窗按行读预检结果；其他调用方仍只收到一个信封。
+    # 桌面确认窗流式读取预检进度
     preview = emit if os.environ.get("HIRO_DESKTOP_START_PREVIEW") == "1" else None
     code, env = run(sys.argv[1:] if argv is None else argv, on_exam_pending=preview)
     emit(env)

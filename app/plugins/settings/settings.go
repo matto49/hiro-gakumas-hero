@@ -4,7 +4,6 @@ package settings
 
 import (
 	"context"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -63,7 +62,7 @@ type Settings struct {
 	RetryHandoff      bool   `json:"retry_handoff"`
 	HifGuides         bool   `json:"hif_guides"`
 	ExamScheduleProbe bool   `json:"exam_schedule_probe"`
-	ExamUINet         *bool  `json:"exam_uinet,omitempty"`
+	ExamUINetOff      bool   `json:"exam_uinet_off,omitempty"`
 	ExamUINetResident bool   `json:"exam_uinet_resident,omitempty"`
 	// ExamEngineGakumas：使用独立考试引擎（gakumas-engine，可选的实验功能，12-03 用户定缺省关；hiro.cli.play_prefs 变成 HIRO_GAKUMAS_ENGINE）。
 	// ExamEngineSeedlock：它的子开关「种子还原」（反推随机种子、提前知道抽牌，缺省关；用了的对局单独标记、不算进正常战绩；只在上一项开着时生效）。
@@ -840,30 +839,17 @@ const (
 	examUINetResidentLabel  = "在后台常驻 UINet"
 )
 
-// UINetEnabled 保留还没设置过此项的运行环境缺省值。
-func UINetEnabled(value *bool) bool {
-	if value != nil {
-		return *value
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("HIRO_BENCH_ADVISOR"))) {
-	case "0", "false", "off", "no":
-		return false
-	}
-	return true
-}
-
 func (s *S) examUINetSection(c *ui.Context, st *Settings, changed *bool) {
-	on := UINetEnabled(st.ExamUINet)
-	configured := on
+	on := !st.ExamUINetOff
 	ui.Row(c).Key("exam-uinet").Children(func() { ui.Checkbox(c, &on, examUINetLabel) })
 	resident := on && st.ExamUINetResident
 	shown := resident
 	ui.Row(c).Key("exam-uinet-resident").Children(func() {
 		ui.Checkbox(c, &resident, examUINetResidentLabel).Disabled(!on)
 	})
-	kit.Note(c, "常驻只适用于内置 UINet。窗口打开后后台加载，同一配置的后续培育可复用模型；常驻工作集约 240 MB。")
-	if on != configured {
-		st.ExamUINet, *changed = &on, true
+	kit.Note(c, "开启后在后台预载 UINet 模型供后续培育复用，约占 240 MB 内存。")
+	if !on != st.ExamUINetOff {
+		st.ExamUINetOff, *changed = !on, true
 	}
 	if on && resident != shown {
 		st.ExamUINetResident, *changed = resident, true

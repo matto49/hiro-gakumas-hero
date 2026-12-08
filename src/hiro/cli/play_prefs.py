@@ -24,8 +24,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from hiro.bench_bridge import enabled
-
 USER_WAIT_CHOICES = ("30", "60", "120", "180", "300")
 USER_WAIT_DEFAULT = "60"
 USER_WAIT_VARS = (
@@ -58,8 +56,7 @@ def _settings(home: Path) -> dict:
 
 def uinet_settings(home: Path) -> tuple[bool, bool]:
     s = _settings(home)
-    selected = s.get("exam_uinet")
-    use = selected if isinstance(selected, bool) else enabled()
+    use = not s.get("exam_uinet_off")
     return use, use and s.get("exam_uinet_resident") is True
 
 
@@ -83,12 +80,9 @@ def env_from_settings(home: Path) -> dict[str, str]:
     env["HIRO_GAKUMAS_ENGINE_MODE"] = (
         "auto" if engine_on and _flag(s.get("exam_engine_seedlock", False)) == "1" else "public-tree"
     )
-    selected = s.get("exam_uinet")
-    env["HIRO_UINET"] = _flag(selected) if isinstance(selected, bool) else ""
-    if selected is True:
-        env["HIRO_BENCH_ADVISOR"] = "1"
-    use = selected if isinstance(selected, bool) else enabled()
-    env["HIRO_UINET_RESIDENT"] = "1" if use and s.get("exam_uinet_resident") is True else ""
+    use_uinet, keep_uinet = uinet_settings(home)
+    env["HIRO_UINET"] = "1" if use_uinet else "0"
+    env["HIRO_UINET_RESIDENT"] = "1" if keep_uinet else ""
     wait = w if (w := str(s.get("user_wait", ""))) in USER_WAIT_CHOICES else USER_WAIT_DEFAULT
     for var in USER_WAIT_VARS:  # 所有「等你」统一一个时间
         env[var] = wait

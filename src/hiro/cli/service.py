@@ -301,7 +301,7 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
             elif path == "exam/uinet/decide":
                 generation, obs = body.get("generation"), body.get("obs")
                 if not isinstance(generation, int) or not isinstance(obs, dict):
-                    return self._send(400, _err("bad_request", "缺少 UINet 进程编号或公开观测"))
+                    return self._send(400, _err("bad_request", "缺少 generation 或 obs"))
                 res = {"ok": True, "data": uinet.decide(generation, obs)}
             elif path in ("pause", "takeover", "resume", "stop"):
                 res = mgr.control(path, body.get("job"))

@@ -285,6 +285,7 @@ def test_disabling_uinet_keeps_round_search(monkeypatch):
     assert advisor.round_algo is search and loaded == [A.EXAM_DEFAULT_ALGO]
 
 
+@pytest.mark.bench_on
 def test_bench_load_failure_uses_rules(monkeypatch):
     def boom(*a, **k):
         raise ImportError("No module named 'gkbench'")

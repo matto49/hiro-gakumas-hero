@@ -110,7 +110,7 @@ func serviceRequest(ctx context.Context, path string, body map[string]any) *http
 	return req
 }
 
-// syncUINet 不在界面线程跑。关掉常驻时无需重新拉起服务。
+// syncUINet 同步后台服务的 UINet 常驻状态；start=true 时若服务未启动会先拉起。
 func (h *Hiro) syncUINet(start bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

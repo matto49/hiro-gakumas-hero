@@ -63,7 +63,6 @@ func main() {
 	mygo.App.WhenReady(func() {
 		runner := &lateRunner{}
 		app := buildApp(appDeps{Home: home, Call: hiro.Call, PreviewStart: hiro.PreviewStart, Hiro: hiro, Assistant: assistant, Bootstrap: boot, Run: runner, Web: web, Quit: mygo.App.Quit, Updater: &mygoUpdater{}})
-		warmUINet := assistant.Settings().uinetResident()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     AppName,
 			Width:     1280,
@@ -72,12 +71,10 @@ func main() {
 			MinHeight: 640,
 			StateKey:  "main",
 			Content:   ui.View(app.View),
-			Hidden:    warmUINet,
 		})
 		web.setWindow(win)
 		runner.set(shell.WindowRunner{Update: win.Update})
-		if warmUINet {
-			win.Show() // 首帧先布局并显示，再让可选模型在后台预热。
+		if assistant.Settings().uinetResident() {
 			go hiro.syncUINet(true)
 		}
 		// 外部插件的新版本：启动 1 分钟后查一次，之后一天最多一次（只查从 GitHub 装的，只提示不自动装）

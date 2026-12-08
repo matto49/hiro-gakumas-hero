@@ -410,10 +410,10 @@ func (a *App) runArgs(label string, args []string, done func(ok bool)) {
 		}
 		a.save(t)
 	}
-	// 页面记录不存盘；对话和外部调用仍使用原来的单次回复。
+	// 页面开局先展示确认卡，后台检查完成后放行确认。
 	if t == a.pages && a.d.PreviewStart != nil && len(args) >= 2 && args[0] == "run" && args[1] == "start" {
 		a.d.Run.Go(func() func() {
-			var card plugin.Card // 只在 Post 的界面回调里读写
+			var card plugin.Card
 			r := a.d.PreviewStart(a.ctx, args, func(p hiroapi.Pending) {
 				a.d.Run.Post(func() {
 					card = ConfirmCard(p)
@@ -429,13 +429,12 @@ func (a *App) runArgs(label string, args []string, done func(ok bool)) {
 				var data struct {
 					Warning *string `json:"exam_warning"`
 				}
-				p, _ := pendingOf(card)
-				ready := r.Pending != nil && r.Pending.ID == p.ID && r.Decode(&data) == nil && data.Warning != nil
+				ready := r.OK && r.Decode(&data) == nil && data.Warning != nil
 				if a.waiting(card) {
 					if ready {
 						card["examCheck"] = examCheck{text: *data.Warning, warn: true}
 					} else {
-						card["examCheck"] = examCheck{blocked: true, text: "检查未完成。请取消后重试。", warn: true}
+						card["examCheck"] = examCheck{blocked: true, text: "考试出牌算法检查未完成，请取消后重试。", warn: true}
 					}
 				}
 				if done != nil {
