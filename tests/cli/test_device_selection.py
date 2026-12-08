@@ -10,6 +10,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def isolated(hiro_home, monkeypatch):
+    monkeypatch.setattr(sel, "_startup", None)
     for key in (
         "HIRO_DEVICE",
         "HIRO_ADB",
@@ -91,14 +92,39 @@ def test_switch_rejects_active_clients_and_unauthorized_device(hiro_home, monkey
     sel.select(mgr, {"backend": "scrcpy", "serial": "USB-ONE"})
 
 
-def test_unconfigured_keeps_original_environment_and_bad_config_is_reported(hiro_home, run_cli):
+def test_bad_config_keeps_startup_settings_and_service_can_start(hiro_home, caplog):
+    from hiro.cli.service import Manager
+
+    hiro_home.mkdir(exist_ok=True)
+    target = hiro_home / "device.json"
+    target.write_text("{bad", encoding="utf-8")
     env = {"HIRO_DEVICE": "mumu", "HIRO_ADB": "127.0.0.1:5555"}
     sel.apply_selected(env=env)
+    assert Manager(hiro_home).current is None
     assert env == {"HIRO_DEVICE": "mumu", "HIRO_ADB": "127.0.0.1:5555"}
-    hiro_home.mkdir(exist_ok=True)
-    (hiro_home / "device.json").write_text("[]", encoding="utf-8")
-    code, out = run_cli("device", "list")
-    assert code == 1 and out["error"]["code"] == "device_config"
+    assert "育成设备配置无效" in caplog.text
+    assert target.read_text(encoding="utf-8") == "{bad"
+
+
+def test_auto_restores_launch_settings_after_explicit_android_selection(hiro_home, monkeypatch):
+    monkeypatch.setenv("HIRO_DEVICE", "mumu")
+    monkeypatch.setenv("HIRO_ADB", "127.0.0.1:5555")
+    monkeypatch.setenv("HIRO_SCRCPY_DISPLAY", "main")
+    monkeypatch.setenv("HIRO_SCRCPY_START_APP", "0")
+    found = inventory()
+    found["backends"].append({"id": "mumu", "available": True})
+    monkeypatch.setattr(sel, "discover", lambda: found)
+    mgr = NS(home=hiro_home, current=None)
+    sel.select(mgr, {"backend": "mumu"})
+    assert sel.os.environ["HIRO_ADB"] == "127.0.0.1:5555"
+    sel.select(mgr, {"backend": "scrcpy", "serial": "USB-ONE"})
+    assert sel.os.environ["HIRO_ADB"] == "USB-ONE"
+    assert sel.service_env()["HIRO_ADB"] == "127.0.0.1:5555"
+    out = sel.select(mgr, {"backend": "auto"})["current"]
+    assert out == {"backend": "mumu", "serial": "127.0.0.1:5555", "automatic": True}
+    assert sel.os.environ["HIRO_SCRCPY_DISPLAY"] == "main"
+    assert sel.os.environ["HIRO_SCRCPY_START_APP"] == "0"
+    assert not (hiro_home / "device.json").exists()
 
 
 def test_prepare_pins_session_independently_of_jobs(monkeypatch):

@@ -72,8 +72,10 @@ def _wait_alive(home) -> dict:
 
 
 def _start_process(home) -> None:
+    from hiro.devices.selection import service_env
+
     src = str(Path(__file__).resolve().parents[2])
-    env = os.environ.copy()
+    env = service_env()
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     log = open(home / "service.log", "ab")  # noqa: SIM115 交给子进程
     kw: dict = (

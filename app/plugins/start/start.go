@@ -546,7 +546,7 @@ func intOr(p *int) string {
 // ---- 面板 ----
 
 func (s *state) panel(c *ui.Context, h plugin.Host) {
-	if kit.Secondary(c, "选择育成设备").Clicked() {
+	if kit.Secondary(c, "选择育成设备").Key("start-device-picker").Clicked() {
 		h.OpenPanel("settings", "game")
 	}
 	s.search.load(h) // 「更多设置」收起时也要按存着的考试出牌算摘要和命令（#270 审查：原来只在展开时读）

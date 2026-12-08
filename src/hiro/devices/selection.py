@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -13,8 +14,13 @@ from pathlib import Path
 
 from hiro.cli.home import hiro_home
 
+logger = logging.getLogger(__name__)
+_STARTUP_KEYS = ("HIRO_DEVICE", "HIRO_ADB", "HIRO_SCRCPY_DISPLAY", "HIRO_SCRCPY_START_APP")
+_startup: dict[str, str] | None = None
+
 ANDROID = ("scrcpy", "adb", "mumu", "leidian")
 LABELS = {
+    "auto": "自动（沿用启动设置）",
     "scrcpy": "Android · scrcpy 虚拟屏（推荐）",
     "adb": "Android · ADB 主屏（不推荐）",
     "mumu": "MuMu 模拟器",
@@ -43,29 +49,67 @@ def load(home: Path | None = None) -> dict | None:
     p = (home or hiro_home()) / "device.json"
     if not p.is_file():
         return None
-    return validate(json.loads(p.read_text(encoding="utf-8")))
+    try:
+        target = validate(json.loads(p.read_text(encoding="utf-8")))
+    except ValueError as exc:
+        logger.warning("育成设备配置无效，沿用启动设置：%s", exc)
+        return None
+    return None if target["backend"] == "auto" else target
 
 
 def current(env=None, home: Path | None = None) -> dict:
     env = os.environ if env is None else env
-    return load(home) or {"backend": env.get("HIRO_DEVICE") or "auto", "serial": env.get("HIRO_ADB") or ""}
+    target = load(home)
+    return {
+        **(target or {"backend": env.get("HIRO_DEVICE") or "auto", "serial": env.get("HIRO_ADB") or ""}),
+        "automatic": target is None,
+    }
+
+
+def _startup_settings() -> dict[str, str]:
+    global _startup
+    if _startup is None:
+        _startup = {key: os.environ[key] for key in _STARTUP_KEYS if key in os.environ}
+    return _startup
+
+
+def _set_device_settings(env, settings: dict[str, str]) -> None:
+    for key in _STARTUP_KEYS:
+        if key in settings:
+            env[key] = settings[key]
+        else:
+            env.pop(key, None)
+
+
+def service_env() -> dict[str, str]:
+    """CLI may already use device.json; the daemon needs the original launch settings for Auto."""
+    env = os.environ.copy()
+    _set_device_settings(env, _startup_settings())
+    return env
+
+
+def _apply_settings(env, settings: dict[str, str]) -> None:
+    defaults = {"HIRO_SCRCPY_DISPLAY": "virtual", "HIRO_SCRCPY_START_APP": "1"}
+    if any((env.get(key) or defaults.get(key)) != (settings.get(key) or defaults.get(key)) for key in _STARTUP_KEYS):
+        env.pop("HIRO_SCRCPY_SESSION", None)
+        env.pop("HIRO_SCRCPY_SESSION_OWNER", None)
+    _set_device_settings(env, settings)
 
 
 def apply_selected(home: Path | None = None, env=None) -> None:
-    env = os.environ if env is None else env
+    if env is None:
+        env, settings = os.environ, _startup_settings().copy()
+    else:
+        settings = {key: env[key] for key in _STARTUP_KEYS if key in env}
     target = load(home)
     if target is None:
         return
-    changed_target = (env.get("HIRO_DEVICE"), env.get("HIRO_ADB", "")) != (target["backend"], target["serial"])
-    changed_display = target["backend"] == "scrcpy" and (env.get("HIRO_SCRCPY_DISPLAY") or "virtual") != "virtual"
-    if changed_target or changed_display:
-        env.pop("HIRO_SCRCPY_SESSION", None)
-        env.pop("HIRO_SCRCPY_SESSION_OWNER", None)
-    env["HIRO_DEVICE"] = target["backend"]
-    env["HIRO_ADB"] = target["serial"]
+    settings["HIRO_DEVICE"] = target["backend"]
+    if target["serial"]:
+        settings["HIRO_ADB"] = target["serial"]
     if target["backend"] == "scrcpy":
-        env["HIRO_SCRCPY_DISPLAY"] = "virtual"
-        env["HIRO_SCRCPY_START_APP"] = "1"
+        settings.update(HIRO_SCRCPY_DISPLAY="virtual", HIRO_SCRCPY_START_APP="1")
+    _apply_settings(env, settings)
 
 
 def save(home: Path, target: dict) -> None:
@@ -112,7 +156,8 @@ def discover() -> dict:
         {
             "id": key,
             "name": label,
-            "available": key in ANDROID
+            "available": key == "auto"
+            or key in ANDROID
             or (key == "dmm" and sys.platform == "win32")
             or (key == "maatools" and sys.platform == "darwin"),
         }
@@ -137,6 +182,10 @@ def select(manager, body: dict) -> dict:
                 raise ValueError("当前 scrcpy 会话版本较旧，请先显式关闭该会话再切换设备")
             if clients:
                 raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
+    if target["backend"] == "auto":
+        (manager.home / "device.json").unlink(missing_ok=True)
+        _apply_settings(os.environ, _startup_settings())
+        return {"current": current(home=manager.home)}
     found = discover()
     backend = next(b for b in found["backends"] if b["id"] == target["backend"])
     if not backend["available"]:
@@ -148,7 +197,7 @@ def select(manager, body: dict) -> dict:
         if row is None and ":" not in target["serial"]:
             raise ValueError("搜索结果中没有这台设备，请重新搜索")
     save(manager.home, target)
-    return {"current": target}
+    return {"current": {**target, "automatic": False}}
 
 
 RESTART_MESSAGE = "检测到已有游戏，建议在虚拟屏重建游戏。"

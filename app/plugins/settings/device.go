@@ -11,8 +11,9 @@ import (
 )
 
 type deviceTarget struct {
-	Backend string `json:"backend"`
-	Serial  string `json:"serial"`
+	Backend   string `json:"backend"`
+	Serial    string `json:"serial"`
+	Automatic bool   `json:"automatic"`
 }
 
 type deviceSearch struct {
@@ -56,6 +57,9 @@ func (s *S) searchDevices(h plugin.Host) {
 				return
 			}
 			s.devices.data, s.devices.draft = &data, data.Current
+			if data.Current.Automatic {
+				s.devices.draft = deviceTarget{Backend: "auto"}
+			}
 		}
 	})
 }
@@ -76,6 +80,9 @@ func (s *S) saveDevice(h plugin.Host) {
 				return
 			}
 			s.devices.data.Current, s.devices.draft = saved.Current, saved.Current
+			if saved.Current.Automatic {
+				s.devices.draft = deviceTarget{Backend: "auto"}
+			}
 			s.devices.note = "育成设备已保存；后续连接和任务使用此设备。"
 			s.devMu.Lock()
 			s.device, s.deviceOK, s.lastProbeOK = "设备已切换，等待检测连接", nil, nil
@@ -83,9 +90,6 @@ func (s *S) saveDevice(h plugin.Host) {
 			s.devices.prompt = virtualDisplayPrompt{}
 			s.probedAt = h.Now()
 			s.devMu.Unlock()
-			if saved.Current.Backend == "scrcpy" {
-				s.connectDevice(h)
-			}
 		}
 	})
 }
@@ -121,6 +125,9 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 			return
 		}
 		current := p.data.Current.Backend
+		if p.data.Current.Automatic {
+			current = "auto"
+		}
 		if current == "" || current == "auto" {
 			current = "自动（启动设置）"
 		}
@@ -195,7 +202,7 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host) {
 		}
 
 		ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
-			ready := p.draft.Backend != "" && p.draft.Backend != "auto" &&
+			ready := p.draft.Backend != "" &&
 				(p.draft.Serial != "" || p.draft.Backend == "mumu" || p.draft.Backend == "leidian" || !androidBackend(p.draft.Backend))
 			if kit.Primary(c, "使用此设备").Disabled(!ready || p.busy || p.prompt.Busy || s.probing || h.LiveJob() != "" || h.Pending()).Clicked() {
 				s.saveDevice(h)

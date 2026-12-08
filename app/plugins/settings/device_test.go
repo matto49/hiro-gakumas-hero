@@ -32,10 +32,16 @@ func TestSelectDiscoveredDevicePersistsExplicitSerial(t *testing.T) {
 	if !h.Called("device select --backend scrcpy --serial PHONE") {
 		t.Fatal(h.Calls)
 	}
-	if !tt.HasText("建议重建游戏") {
-		t.Fatal(tt.Texts())
+	if h.Called("device prepare") || tt.HasText("建议重建游戏") {
+		t.Fatal("保存设备不应启动或重建游戏", h.Calls)
 	}
-
+	if err := plugintest.ClickButton(tt, "连接游戏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !h.Called("device prepare") || !tt.HasText("建议重建游戏") {
+		t.Fatal(tt.Texts(), h.Calls)
+	}
 }
 
 func TestDevicePickerDisablesUnauthorizedUnsupportedAndLiveSwitch(t *testing.T) {
@@ -58,6 +64,22 @@ func TestDevicePickerDisablesUnauthorizedUnsupportedAndLiveSwitch(t *testing.T) 
 	button, _ := tt.AccessByRole(ui.RoleButton, "使用此设备")
 	if !button.Disabled {
 		t.Fatal("must not switch a live task's device")
+	}
+}
+
+func TestDevicePickerSavesAutomaticSelection(t *testing.T) {
+	inventory := strings.Replace(deviceInventoryJSON, `"backends":[`, `"backends":[{"id":"auto","name":"自动（沿用启动设置）","available":true},`, 1)
+	h := plugintest.New(map[string]string{"device list": inventory, "device select": `{"current":{"backend":"mumu","automatic":true}}`})
+	s := &S{}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { s.deviceSelection(c, h) }), 960, 1000)
+	for _, label := range []string{"自动（沿用启动设置）", "使用此设备"} {
+		if err := plugintest.ClickButton(tt, label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if !h.Called("device select --backend auto --serial ") || s.devices.draft.Backend != "auto" || !s.devices.data.Current.Automatic {
+		t.Fatal(h.Calls, s.devices.draft)
 	}
 }
 
