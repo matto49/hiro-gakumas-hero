@@ -10,8 +10,9 @@
    - open（打开 / 展开，重点无害）、advance（推进，点两次可能多走一步）：隔 BACKOFF 秒、重新等稳，先看 expect 是不是已经成立
      （成立 = 算成功，不再点）、目标还在不在（不在 = 画面去了别处，不重点，交回调用方）；advance 还要求整屏和点之前差不多；
    - commit（会改东西、花资源）：不自动重点，停下交回调用方（调用方照旧走自己的兜底 / 停机），只存帧、记原因。
-5. 结果写进 log（trace 事件 step_press）。前后帧：失败或用了重试的一律存（截图设置为「不保存」也存，同 HIRO_SHOTS_KEEP_ERROR
-   的出错现场口径；那个设置为 0 时不存）；一次就成的按截图设置走（不保存时不存）。
+5. 结果写进 log（trace 事件 step_press）。前后帧：失败或用了重试的一律存，截图设置为「不保存」也存、任务正常结束也不删
+   （hiro.cli.storage.after_job 跳过 *-press-* 目录），这时每局最多留 KEEP_PAIRS 对，按存储空间总量上限和别的截图一起清；
+   HIRO_SHOTS_KEEP_ERROR=0（出错也不留画面）时不存。一次就成的按截图设置走（不保存时不存），不占名额。
 
 危险操作（ジュエル、破棄等）照旧由 hiro.runtime.guard 拦，这里不放宽。坐标是 720x1280 逻辑坐标。
 """
@@ -40,6 +41,8 @@ GONE_ROI_DIFF = ops.ROI_DIFF_THRESHOLD  # 点击位置那块和第一次点之�
 # advance：整屏灰度缩略图平均差小于这个算「画面没变」（同一考试画面角色在动实测 < 4，见 schedule_probe）
 SCREEN_SAME = 8.0
 MIN_CHECKS = 2  # 等确认时超时前至少看几帧（expect 本身慢时不能只看点完立刻截的那一帧）
+KEEP_PAIRS = 10  # 失败 / 补点过的点击前后帧每局（每个进程、每个排查截图目录）最多留几对（matto 12-08，#460）
+_kept: dict[str, int] = {}  # 排查截图目录 → 这一局已经留了几对
 
 
 @dataclass
@@ -195,13 +198,26 @@ def _want_frames(forced: bool) -> bool:
 
 
 def _save(name: str, pairs: list[tuple[str, np.ndarray]], forced: bool) -> list[str]:
-    """存前后帧到排查截图目录（imgio.calib_root()/<时间>-press-<步骤名>/）；不走 shots.written 的滚动删除。返回路径。"""
+    """存前后帧到排查截图目录（imgio.calib_root()/<时间>-press-<步骤名>/）；不走 shots.written 的滚动删除。返回路径。
+    截图「不保存」时 forced（失败 / 补点过）的每局最多留 KEEP_PAIRS 对：超出时只留最近的几次点击，名额用完不再存。"""
     if not pairs or not _want_frames(forced):
         return []
     import cv2
 
+    root = imgio.calib_root()
+    if forced and shots.mode() == "off":  # 截图设成保存时本来就都留，不设上限
+        key = str(root.resolve())
+        left = KEEP_PAIRS - _kept.get(key, 0)
+        taps = (len(pairs) + 1) // 2  # 一次点击 = 点前、点后两帧
+        if left <= 0:
+            logger.info("%s：这一局已经留了 %d 对点击前后帧，不再存", name, KEEP_PAIRS)
+            return []
+        if taps > left:
+            pairs = pairs[-2 * left :]
+            taps = left
+        _kept[key] = _kept.get(key, 0) + taps
     safe = re.sub(r"[^\w.-]+", "_", name)
-    d = imgio.calib_root() / f"{time.strftime('%Y%m%d-%H%M%S')}-press-{safe}"
+    d = root / f"{time.strftime('%Y%m%d-%H%M%S')}{shots.PRESS_MARK}{safe}"
     out: list[str] = []
     try:
         d.mkdir(parents=True, exist_ok=True)

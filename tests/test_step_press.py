@@ -1,6 +1,7 @@
 """关键点击 hiro.exec.step.press（issue #453，设计稿 docs/ryugi/specs/2026-12-07-key-step-retry-design.md）：
 等稳再点、点前存帧、等预期结果、没确认到按 kind 重试；失败或重试过的点击前后帧一律存。假设备、假时钟。"""
 
+from hiro import shots
 from hiro.exec import step
 
 import numpy as np
@@ -71,6 +72,7 @@ class Dev:
 
 @pytest.fixture(autouse=True)
 def _calib(tmp_path, monkeypatch):
+    monkeypatch.setattr(step, "_kept", {})
     monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
     monkeypatch.setenv("HIRO_SAVE_SHOTS", "off")
     monkeypatch.delenv("HIRO_SHOTS_KEEP_ERROR", raising=False)
@@ -179,3 +181,30 @@ def test_keep_error_off_respected(_calib, monkeypatch):
     monkeypatch.setenv("HIRO_SHOTS_KEEP_ERROR", "0")
     r = Dev(swallow=99).press()
     assert not r.ok and r.frames == [] and _saved(_calib) == []
+
+
+def test_kept_frames_capped_per_run(_calib):
+    """#460（matto 12-08）：失败 / 补点过的点击前后帧每局最多留 KEEP_PAIRS 对，超出的不再存（trace 事件照写）。"""
+    got = []
+    for _ in range(4):
+        r = Dev(swallow=99).press(retries=2)  # 每次点 3 下没开：3 对
+        got.append(len(r.frames) // 2)
+    assert got == [3, 3, 3, step.KEEP_PAIRS - 9]
+    assert len(_saved(_calib)) == 2 * step.KEEP_PAIRS
+    assert all(shots.PRESS_MARK in p.parent.name for p in _calib.rglob("*.jpg"))
+
+
+def test_once_ok_frames_not_counted_against_cap(_calib, monkeypatch):
+    """一次就成的按截图设置存（设成保存时），不占出错现场的名额。"""
+    monkeypatch.setenv("HIRO_SAVE_SHOTS", "all")
+    for _ in range(6):
+        assert Dev().press().ok
+    r = Dev(swallow=99).press(retries=2)
+    assert len(r.frames) == 6
+
+
+def test_cap_only_when_shots_off(_calib, monkeypatch):
+    """截图设成保存（all / 7d）时本来就都留：失败点击的前后帧不设上限。"""
+    monkeypatch.setenv("HIRO_SAVE_SHOTS", "7d")
+    got = [len(Dev(swallow=99).press(retries=2).frames) // 2 for _ in range(4)]
+    assert got == [3, 3, 3, 3]
