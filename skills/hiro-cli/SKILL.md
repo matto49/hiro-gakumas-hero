@@ -88,7 +88,6 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro usage recent [--limit N]` | 最近几局各花了多少（每局一行） |
 | `hiro storage usage` | 本机占用：截图 / 日志 / 缓存 / 复盘页 / 对局记录各多少，每个任务的截图和记录多大（删除、清缓存只在初星助手的「存储空间」页做） |
 | `hiro storage delete --jobs <任务号,…> --what shots\|all` / `hiro storage clear-cache` / `hiro storage prune` | 初星助手「存储空间」页调的：删任务的截图（或整局）、清识别缓存、按设置清理。会删文件，agent 不调（对话里不给） |
-| `hiro storage move-home <新位置> [--write-pointer] [--delete-old]` | 初星助手「存储空间 · 数据目录」调的：整个数据目录搬到别处（复制、核对、改写运行环境里的路径，失败回滚）；有任务在跑时不搬。会搬 / 删文件，agent 不调 |
 
 ## 开局和扫描（会动游戏：待确认）
 
@@ -141,7 +140,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 | 命令 | 用途 |
 |---|---|
-| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务 |
+| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务；暂停或接管时须等 `pause_ready: true` 才已停稳 |
 | `hiro run events [--job 编号] [--since N] [--follow]` | 任务事件：每一步的日志和结果。轮询时把上次最后一条的 `seq + 1` 作为 `--since`；`--follow` 一直跟到结束（每条事件一行） |
 | `hiro run pause` | 暂停：主循环停在下一个检查点，不再点击 |
 | `hiro job list [--limit N]` | 最近的任务（新的在前）：编号、种类、状态、出错原因。直接读 `HIRO_HOME/jobs`，服务没开也能用 |
@@ -151,12 +150,13 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro report bundle <编号>` | 整理出错任务的材料给开发者：zip（密钥打码）写到 `HIRO_HOME/reports/`，返回固定格式的 issue 正文、群消息和预填的新建 issue 链接；不上传 |
 | `hiro settings show` | 初星助手现在的设置（`settings.json`），密钥一律打码；`model_keys` 只说每家服务商有没有存 Key |
 | `hiro skill list` / `hiro skill read <名字>` | 初星助手内置 agent 的 skill（`HIRO_HOME/agent/skills/`）：列名字和说明、读全文 |
-| `hiro run takeover` | 使用者要自己点几下：自动操作停下 |
+| `hiro run takeover` | 请求接管；等任务确认检查点后再操作游戏 |
 | `hiro run resume` | 继续：从当前画面重新判断在哪一页，接着打 |
 | `hiro run report --job <编号>` | 一局的成绩摘要：每场考试分数、决策来源（规则 / 算法 / LLM）、LLM 次数、故障恢复次数。对局结束时事件流里也有一条 `report` |
 | `hiro run review --job <编号>` | 生成复盘页（逐回合出牌和理由，带截图），返回本机 html 路径 |
 | `hiro run stop` | 停止任务（不放弃培育，游戏停在原地，之后可以 `hif --command resume` 续跑） |
 | `hiro game close [--what game\|emulator]` | 关游戏（缺省只关游戏）；有任务在跑时不关。桌面程序「跑完关游戏」开着时任务结束自动调用 |
+| `hiro game preview` | 连接 scrcpy 实时预览（只读，桌面程序界面用；返回实时流地址与接管状态） |
 | `hiro game screen` | 截一张游戏现在的画面（只读，不点），存到 `HIRO_HOME/work/screen/`，返回 `path` / `width` / `height`；有任务在跑时不截（任务自己会发实时画面）。桌面程序「游戏运行现状」页没任务时用 |
 | `hiro service stop` | 关掉后台服务（正在跑的任务先停）；桌面程序关窗口时调用，平时不用 |
 

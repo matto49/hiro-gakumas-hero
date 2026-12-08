@@ -233,3 +233,56 @@ def test_main_prints_menu_unreachable_skip(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(m, "survey_modes", lambda *a, **kw: out)
     assert m.main() == 0
     assert "编成菜单进不去" in capsys.readouterr().out
+
+
+def test_sync_survey_confirms_empty_by_pixels(monkeypatch):
+    """同步读（开局前找空编成 stop_at_blank、或 HIRO_SCAN_PIPELINE=0）：翻到号后两帧 5 格都是「＋」就当空，不做稳定读。"""
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import cv2
+    import pytest
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "formation_menu"
+        / "hajime-support13-acct3.jpg"
+    )
+    if not p.exists():
+        pytest.skip("需要实机截图 formation_menu/hajime-support13-acct3.jpg")
+    empty = cv2.resize(cv2.imread(str(p)), (720, 1280))
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")
+    monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: setattr(self, "last_texts", []))
+    monkeypatch.setattr(fm.Menu, "open", lambda self: None)
+    monkeypatch.setattr(fm.Menu, "ensure_mode", lambda self, mode: None)
+    monkeypatch.setattr(fm.Menu, "ensure_tab", lambda self, tab: None)
+    monkeypatch.setattr(fm.Menu, "ensure_set", lambda self, n: None)
+    settled = []
+    monkeypatch.setattr("hiro.produce.formation_writer._settled_step2", lambda *a, **k: settled.append(1))
+    dev = SimpleNamespace(shoot=lambda: empty, sleep=lambda _: None)
+    out = m.survey(dev, "nia", kinds=("support",), sets=(1, 2, 3), stop_at_blank=True)
+    assert settled == [] and out["stopped_at_blank"] and [r["filled"] for r in out["sets"]] == [0]
+
+
+def test_stop_at_blank_keeps_reading_from_set_1(monkeypatch):
+    """开局前找空编成（stop_at_blank）要从小号找起：不按当前停的号倒着读（不然会挑最大的空号）。"""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")
+    moves = []
+    monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: setattr(self, "last_texts", []))
+    monkeypatch.setattr(fm.Menu, "open", lambda self: None)
+    monkeypatch.setattr(fm.Menu, "ensure_mode", lambda self, mode: None)
+    monkeypatch.setattr(fm.Menu, "ensure_tab", lambda self, tab: None)
+    monkeypatch.setattr(fm.Menu, "ensure_set", lambda self, n: moves.append(n))
+    monkeypatch.setattr(fm, "_dot_number", lambda img: 20)
+    monkeypatch.setattr(
+        "hiro.produce.formation_writer._settled_step2",
+        lambda *a, **k: {"slots": [{"support_card_id": None, "level": None}] * 5},
+    )
+    dev = SimpleNamespace(shoot=lambda: np.zeros((1280, 720, 3), np.uint8), sleep=lambda _: None)
+    m.survey(dev, "nia", kinds=("support",), sets=range(1, 21), stop_at_blank=True)
+    assert moves == [1]
