@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import secrets
 import sys
@@ -20,6 +21,8 @@ from pathlib import Path
 
 from hiro.cli.home import ensure_home
 from hiro.cli.jobs import KINDS, LIVE, RESUME_CHAIN, Job, jobs_dir
+
+logger = logging.getLogger(__name__)
 
 RECENT = 10
 PRODUCE_KINDS = ("hif", "hajime", "nia", "tower")
@@ -320,7 +323,19 @@ def _images_loop(home: Path) -> None:
     paths.apply_to_process(home)
     while True:
         update_quietly()
+        _warm_card_icons(home)  # 卡图补完再建：卡面变了渲染库要重建
         time.sleep(3600)
+
+
+def _warm_card_icons(home: Path) -> None:
+    """后台把回忆认卡渲染库建好（识别效率 goal 12-08：第一次一键全收集在编成位里白等 3.2 分钟建它，期间没有进度）。
+    路径和任务一样：任务的工作目录是 HIRO_HOME/work，库在它下面的 cache/。已是这一版素材的就什么都不做；出错只记日志。"""
+    try:
+        from hiro.vision import card_icon_render
+
+        card_icon_render.ensure(home / "work" / card_icon_render.CACHE)
+    except Exception as e:  # noqa: BLE001  后台预热失败不影响服务，任务用到时会自己再建
+        logger.warning("回忆认卡渲染库预热失败（任务用到时再建）：%s", e)
 
 
 def main() -> int:

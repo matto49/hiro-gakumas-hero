@@ -1,0 +1,88 @@
+"""回忆认卡渲染库（cache/card_icons.npz）提前建好（识别效率 goal，12-08 实测）：
+Mac 账号 3 第一次一键全收集在支援卡编成和回忆编成之间白等 3.2 分钟生成它、期间没有进度。
+改成服务一开就在后台建（和任务同一个路径），写文件原子替换，任务撞上正在建时等它建完、不重复建。"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+from hiro.vision import card_icon_render as cir
+
+import numpy as np
+import pytest
+
+
+def test_save_is_atomic(tmp_path, monkeypatch):
+    out = tmp_path / "cache" / "card_icons.npz"
+
+    def boom(path, **arrays):
+        Path(path).write_bytes(b"half")  # 写了一半就出错
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cir.np, "savez_compressed", boom)
+    with pytest.raises(OSError):
+        cir._save(out, names=np.array(["a"]), imgs=np.zeros((1, 2, 2, 3), np.uint8))
+    assert not out.exists() and not list(out.parent.glob("*"))  # 不留半截文件、不留临时文件
+
+
+def test_ensure_waits_for_a_build_in_progress(tmp_path, monkeypatch):
+    out = tmp_path / "cache" / "card_icons.npz"
+    monkeypatch.setattr(cir, "card_dir_stamp", lambda: "s1")
+    calls = []
+    monkeypatch.setattr(cir, "build", lambda o, stamp=None: calls.append(o))
+    from hiro.cli.lock import FileLock
+
+    lock = FileLock(cir._lock_path(out))
+    assert lock.acquire()
+
+    def other_builder():  # 服务那边正在建
+        time.sleep(0.3)
+        cir._save(out, names=np.array(["a"]), imgs=np.zeros((1, 2, 2, 3), np.uint8), stamp=np.array("s1"))
+        lock.release()
+
+    t = threading.Thread(target=other_builder)
+    t.start()
+    assert cir.ensure(out) == out
+    t.join()
+    assert calls == []  # 等它建完直接用，不重复建
+
+
+def test_service_warms_the_job_cache_path(tmp_path, monkeypatch):
+    from hiro.cli import service
+
+    seen = []
+    monkeypatch.setattr(cir, "ensure", lambda out=cir.CACHE: seen.append(Path(out)) or Path(out))
+    service._warm_card_icons(tmp_path)
+    assert seen == [tmp_path / "work" / "cache" / "card_icons.npz"]  # 任务的工作目录是 HIRO_HOME/work
+
+
+def test_images_loop_warms_after_new_card_art(tmp_path, monkeypatch):
+    from hiro.cli import paths, service
+
+    order = []
+    monkeypatch.setattr(paths, "apply_to_process", lambda home: None)
+    monkeypatch.setattr("hiro.game_images_update.update_quietly", lambda: order.append("images"))
+    monkeypatch.setattr(service, "_warm_card_icons", lambda home: order.append("warm"))
+
+    class Stop(Exception):
+        pass
+
+    def stop(_s):
+        raise Stop
+
+    monkeypatch.setattr(time, "sleep", stop)
+    with pytest.raises(Stop):
+        service._images_loop(tmp_path)
+    assert order == ["images", "warm"]  # 新卡图补完再建（卡面变了渲染库要重建）
+
+
+def test_warm_failure_does_not_crash_the_service(tmp_path, monkeypatch):
+    from hiro.cli import service
+
+    def boom(out=None):
+        raise RuntimeError("素材坏了")
+
+    monkeypatch.setattr(cir, "ensure", boom)
+    service._warm_card_icons(tmp_path)  # 只记日志，不往外抛
