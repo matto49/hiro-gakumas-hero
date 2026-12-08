@@ -998,3 +998,56 @@ def test_totals_only_cards_when_plan_has_no_own_stats(caplog, monkeypatch):
     with caplog.at_level(logging.INFO):
         assert fm.check_memory_totals(_totals_dev([0, 0, 0, 0], monkeypatch), plan) is None
     assert "只核了卡" in caplog.text
+
+
+# ---------------------------------------------------------------- 翻号前不再重复确认当前号（12-09 提速探索）
+
+
+def _count_ocr(dev):
+    n = {"ocr": 0}
+    real = dev.ocr
+
+    def ocr(img):
+        n["ocr"] += 1
+        return real(img)
+
+    dev.ocr = ocr
+    return n
+
+
+def test_next_set_skips_reconfirming_the_set_just_confirmed(game, monkeypatch):
+    """探索（12-09）：ensure_set 开头连读两次 OCR 确认当前号，可上一号刚刚确认过、中间没点过东西（每号多 2 次整屏 OCR + 0.5 s）。
+    现在上一号确认的结果缓存下来，底部圆点（像素）还是那一号就直接用。"""
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    n = _count_ocr(dev)
+    assert menu.ensure_set(3)["number"] == 3 and g.number == 3
+    assert n["ocr"] <= 3  # 原来 5 次：开头确认 2 次 + 点后等号变 1 次 + 读稳 2 次
+
+
+def test_cached_set_is_not_trusted_when_dots_disagree(game, monkeypatch):
+    """缓存的号和圆点对不上（中间被翻过 / 别的原因）、或圆点读不出（被弹窗盖住）：照旧读稳再翻。"""
+    g, dev = game
+    dots = {"on": True}
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if dots["on"] and isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    g.number = 7  # 中间被翻到了 7
+    assert menu.ensure_set(3)["number"] == 3 and g.number == 3
+    menu.ensure_set(4)
+    dots["on"] = False
+    n = _count_ocr(dev)
+    assert menu.ensure_set(5)["number"] == 5 and n["ocr"] >= 5  # 圆点读不出：退回原来的确认
+
+
+def test_switching_tab_drops_the_cached_set(game, monkeypatch):
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    menu.ensure_tab("memory")
+    n = _count_ocr(dev)
+    menu.ensure_set(3)
+    assert n["ocr"] >= 5  # 换了页签：不用上一页签的缓存
