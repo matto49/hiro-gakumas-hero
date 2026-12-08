@@ -76,6 +76,7 @@ var pages = map[string]string{
 	"STAR_GAIN":             "获得星",
 	"MENU":                  "菜单",
 	"TRANSITION":            "切换中",
+	"LOADING":               "加载中",
 	"GIFT":                  "礼物",
 	"commu":                 "剧情",
 	"unknown":               "未知页面",

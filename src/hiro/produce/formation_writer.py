@@ -23,10 +23,12 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field  # noqa: F401
+from time import monotonic
 
 from hiro.devices.active import sleep as _sleep
 
 logger = logging.getLogger(__name__)
+SEARCH_PROGRESS_S = 10.0
 
 
 class FormationWriteError(RuntimeError):
@@ -131,7 +133,11 @@ def pick_support(dev: Device, target: str, *, read_list) -> None:
     pages = r.get("pages") or 1
     for page in range(1, pages + 1):
         seen_screens, last = 0, None
+        next_progress = monotonic()
         while seen_screens < LIST_MAX_SCREENS:
+            if (now := monotonic()) >= next_progress:
+                logger.info("支援卡选择：在第 %d/%d 页第 %d 屏寻找 %s", page, pages, seen_screens + 1, target)
+                next_progress = now + SEARCH_PROGRESS_S
             img = dev.shoot()
             r = read_list(img)
             if r is None:
@@ -270,6 +276,7 @@ def fix_support(dev: Device, plan: dict, *, read_formation, read_list, view: str
             raise FormationWriteError(f"支援卡第 {slot + 1} 格改完是 {got}，不是 {target}")
         page = page2
         done.append({"slot": slot, "from": current[slot], "to": target})
+        logger.info("支援卡第 %d 格：已写入 %s，回读核对通过", slot + 1, target)
     return done
 
 
@@ -363,6 +370,7 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
     if target.get("slice"):  # 分片库存（D15）：行号是这一片的筛选 + 入手排序下的，先套上同样的筛选
         from hiro.produce import memory_filter
 
+        logger.info("回忆选择：正在设置库存筛选和排序")
         memory_filter.apply_slice(picker, target["slice"])
     want_core, want_ab = _core(target["key"]), _abilities_text(target["key"])
     tried = 0
@@ -376,13 +384,16 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
     reached = {"max": -1}  # 列表实际走到的最大位置（数行对不上时 iter_rows 提前结束，走不到目标）
     budget: dict = {"left": None}  # N169：读到三项一致的之后还能读几格（None：还没读到 / 已解除）
 
-    def walk(accept, want: list[int]) -> bool:
+    def walk(phase: str, accept, want: list[int]) -> bool:
         """从顶往下按精确行号走（memory_picker.iter_rows），只点开 want 里这些位置的格子读详情（滑动只对齐、不读详情）。"""
         nonlocal tried
         want_set = {i for i in want if i >= 0 and i not in seen}
         if not want_set:
             return False
-        last = max(want_set)
+        first, last = min(want_set), max(want_set)
+        logger.info("回忆选择：%s，从列表顶部定位第 %d 行第 %d 列", phase, first // ncol + 1, first % ncol + 1)
+        next_progress = monotonic() + SEARCH_PROGRESS_S
+        checking = False
         for g, r in iter_rows(picker):
             reached["max"] = max(reached["max"], g * ncol + ncol - 1)
             if g * ncol > last:
@@ -395,6 +406,10 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
                     return False
                 if budget["left"] is not None:
                     budget["left"] -= 1
+                if not checking or monotonic() >= next_progress:
+                    logger.info("回忆选择：正在核对第 %d 行第 %d 列，已读 %d 份候选", g + 1, cell["col"] + 1, tried)
+                    next_progress = monotonic() + SEARCH_PROGRESS_S
+                    checking = True
                 if not _select(picker, cell, i):
                     continue
                 seen.add(i)
@@ -413,6 +428,9 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
                     if i != pos:
                         logger.info("回忆选择页：方案的回忆从库存记的位置 %d 挪到了 %d（偏移 %+d）", pos, i, i - pos)
                     return True
+            if (now := monotonic()) >= next_progress:
+                logger.info("回忆选择：已翻到第 %d 行，已读 %d 份候选", g + 1, tried)
+                next_progress = now + SEARCH_PROGRESS_S
         return False
 
     unique = bool(target.get("core_unique"))
@@ -440,7 +458,7 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
         best = max(near, key=lambda t: t[1])[0]
         near.clear()
         seen.discard(best)
-        ok = walk(lambda key: _core_match(_core(key), want_core) and _similar(_abilities_text(key), want_ab) >= ABILITY_SIMILAR,
+        ok = walk("复查能力文字最像的候选", lambda key: _core_match(_core(key), want_core) and _similar(_abilities_text(key), want_ab) >= ABILITY_SIMILAR,
                   [best])  # fmt: skip
         if ok:
             logger.warning("回忆选择页：没有能力数字完全一样的，选了能力文字最像的一份（位置 %d）", best)
@@ -448,27 +466,31 @@ def pick_memory(picker, target: dict, *, decide=PICKER_DECIDE, hint: dict | None
 
     # 每读一格详情约 20 秒（11-20 MuMu 从窗口顶读起一个槽位要 4 分钟以上）：先读最可能的格子
     d = (hint or {}).get("d")
-    order = [[pos]] + ([[pos + d]] if d else [])
-    order.append(list(range(pos + 1, pos + SHIFT_FWD + 1)))
-    for w in order:
-        if walk(strong, w):
+    order = [("检查库存记录的位置", [pos])]
+    if d:
+        order.append(("按上一次找到的偏移查找", [pos + d]))
+    order.append(("向后查找附近候选", list(range(pos + 1, pos + SHIFT_FWD + 1))))
+    for phase, positions in order:
+        if walk(phase, strong, positions):
             return
         if budget["left"] == 0:
             break  # N169：读到三项一致的之后往后读的格数用完，不再往后找
     budget["left"] = None  # 往前几格、near / 兜底再走回去选那一格，不算在上限里
     if walk(
-        strong, list(range(pos - SHIFT_BACK, pos))
+        "向前查找附近候选", strong, list(range(pos - SHIFT_BACK, pos))
     ):  # 往前 SHIFT_BACK 格照读（回忆用掉 / 分解后往前挪，真正那份可能在前面）
         return
     # 最后同一列上下 SEARCH_ROWS 行（扫描漏行时整行偏，11-16 账号 2 偏了十几行）；N169：已经读到三项一致的就不是整行偏，不扫
-    if not core_at and walk(strong, [(row + k) * ncol + col for k in range(-SEARCH_ROWS, SEARCH_ROWS + 1)]):
+    if not core_at and walk(
+        "检查同列附近几行", strong, [(row + k) * ncol + col for k in range(-SEARCH_ROWS, SEARCH_ROWS + 1)]
+    ):
         return
     if take_near():
         return
     if core_at:  # 兜底：读到过的第一份卡 / 强化 / 时机一致的（再走过去选它）
         first = max(core_at, key=lambda t: t[1])[0]  # 能力文字最像的那份（原来是读到的第一份）
         seen.discard(first)
-        if walk(lambda key: _core_exact(_core(key), want_core), [first]):
+        if walk("复查卡、强化和时机一致的候选", lambda key: _core_exact(_core(key), want_core), [first]):
             logger.warning(
                 "回忆选择页：位置 %d 附近没有能力文字也对得上的，选了卡 / 强化 / 时机一致、能力文字最像的一份（位置 %d）",
                 pos,
@@ -510,7 +532,6 @@ def _select(picker, cell: dict, i: int) -> bool:
 
 
 _STATS = ("Vo", "Da", "Vi", "hp")
-CONTENT_LOG_EVERY = 20  # 按内容逐格找时每读这么多格写一行进度（整片可能上百格）
 
 
 def content_verdict(got: dict, target: dict) -> str:
@@ -575,6 +596,7 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
             f"回忆「{name}」没有格子位置，也不知道它是哪个获得模式（初 / N.I.A / H.I.F）的，没法在选择页里找；"
             "请在导入数据里写上 produce（或 slice），或者扫一次回忆库存后重新生成方案"
         )
+    logger.info("回忆选择页：按内容找「%s」，正在设置筛选和排序", name)
     memory_filter.apply_slice(picker, sl)
     ncol = len(COL_X)
     seen: set[int] = set()
@@ -585,6 +607,7 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
         last = None if want is None else max(want, default=-1)
         if last is not None and last < 0:
             return None
+        next_progress = monotonic() + SEARCH_PROGRESS_S
         for g, row in iter_rows(picker):
             if last is not None and g * ncol > last:
                 return None
@@ -595,8 +618,6 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
                 if not _select(picker, cell, i):
                     continue
                 seen.add(i)
-                if len(seen) % CONTENT_LOG_EVERY == 0:
-                    logger.info("回忆选择页：按内容找「%s」，已读 %d 格", name, len(seen))
                 got = picker.read_selected()
                 v = content_verdict(got, target)
                 if v == "yes" or (accept_tie and v == "tie"):
@@ -605,6 +626,12 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
                     return i
                 if v == "tie":
                     ties.append((i, got.get("stats")))
+                if (now := monotonic()) >= next_progress:
+                    logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, g + 1, len(seen))
+                    next_progress = now + SEARCH_PROGRESS_S
+            if (now := monotonic()) >= next_progress:
+                logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, g + 1, len(seen))
+                next_progress = now + SEARCH_PROGRESS_S
         return None
 
     est = target.get("est")
@@ -686,6 +713,7 @@ def fix_memory(dev: Device, plan: dict, *, read_icons, make_picker, slots=STEP3_
                 raise
     finally:
         if filter_state is not None and not closed:
+            logger.info("回忆编成：正在恢复列表排序并重置筛选")
             _restore_filter(dev, make_picker, slots[0], filter_state, read_icons=read_icons)
     return done
 
@@ -787,6 +815,7 @@ def _fix_slot(dev: Device, picker, target: dict, slot: int, key: str, current: l
             f"回忆第 {slot + 1} 格：找方案里的回忆时进了回忆详情页、退不回选择页，没点过格子、这一格没被改；"
             "请回到游戏退回首页后重试"
         ) from e
+    logger.info("回忆第 %d 格：已确认选择，正在回读编成", slot + 1)
     img, reads = None, []
     for _ in range(10):
         img = dev.shoot()
@@ -798,6 +827,7 @@ def _fix_slot(dev: Device, picker, target: dict, slot: int, key: str, current: l
         dev.snap(img, f"memory-verify-fail-{slot}")
         raise FormationWriteError(why)
     done.append({"slot": slot, "from": current[slot], "to": key})
+    logger.info("回忆第 %d 格：已写入 %s，回读核对通过", slot + 1, key)
 
 
 def verify_slot(img, reads: list, slot: int, key: str) -> str | None:

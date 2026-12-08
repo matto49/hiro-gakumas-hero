@@ -114,6 +114,30 @@ func TestPageRowsKeepsExamGroup(t *testing.T) {
 	}
 }
 
+func TestLiveStageWinsOverLateStepAndKeepsFreshFrame(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Events = []plugin.JobEvent{
+		{Seq: 1, T: 1001, At: 1001, Type: "progress", Page: "HIF_EXAM", Text: "读取审查日程"},
+		{Seq: 2, T: 1002, FrameT: 1002, Type: "frame", Frame: "live.jpg"},
+		{Seq: 3, T: 1003, At: 1000, FrameT: 999, Type: "step", Page: "SELECT_CARD", Text: "选卡结束", Frame: "older.jpg"},
+		{Seq: 4, T: 1004, Type: "log", Text: "调试日志"},
+	}
+	if e := activeUpdate(v); e.Seq != 1 || v.LastFrame() != "live.jpg" {
+		t.Fatalf("当前阶段或画面回退：%+v，%s", e, v.LastFrame())
+	}
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("考试中 · 读取审查日程") || !tt.HasText("步骤记录") || tt.HasText("最近完成的步骤") {
+		t.Fatalf("应同时显示正在做的事和已完成的步骤：%q", tt.Texts())
+	}
+	v.Events = append(v.Events, plugin.JobEvent{Seq: 5, T: 1005, At: 1005, Type: "step", Page: "HIF_EXAM"})
+	tt.Frame()
+	if !tt.HasText("最近完成的步骤") || tt.HasText("考试中 · 读取审查日程") {
+		t.Fatalf("更新的实际步骤应替换旧阶段：%q", tt.Texts())
+	}
+}
+
 // 11-29 复审：截图失败后旧图不能写「刚截的」；有确认卡在等时「刷新画面」不可点、不把时间清零
 func TestShotLabelsAndRefreshBlocked(t *testing.T) {
 	h := plugintest.New(map[string]string{"run status": `{"current":null,"recent":[]}`})

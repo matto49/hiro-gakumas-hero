@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from hiro.loop import pause_flag
 from hiro.loop.errors import HandBack, ResumeBlocked
+from hiro.progress import report as report_progress
 from hiro.runtime import interrupts as _interrupts
 from hiro.runtime.frame import Frame, Screen
 from hiro.runtime.guard import GuardedDevice
@@ -169,6 +170,7 @@ class Runtime:
     exec_stall_s: float | None = EXEC_STALL_S  # 执行层看门狗（见 EXEC_STALL_S）；None = 不管
 
     def __post_init__(self) -> None:
+        self._progress_page = ""
         self.screen = Screen(self.raw_device, self.clock)
         # 执行层看门狗：处理器在跑时的 [页面, 上次有进展的时刻, 那时会话的 guard.progress_t, 上次过检查点的时刻]；不在处理器里时 None
         self._exec: list | None = None
@@ -283,11 +285,17 @@ class Runtime:
     def drive(self, step: Callable[[Frame], object], timeout: float, what: str, *, every: float = TICK):
         """多步流程的一段：每拍过检查点和中断层后调 step(帧)（可以点），返回非 None 就结束并返回它；
         超时抛 ResumeBlocked（what 写进原因）。开局 / 续跑这类「看画面 → 点 → 等下一页」的步骤都用它。"""
+        report_progress(what)
+        self._progress_page = ""  # 下一次主循环重新判页，即使回到同一页也更新状态
         t0, paused, live = self.clock(), 0.0, 0.0
+        was_live = False
         while True:
             t1 = self.clock()
             f, done = self.tick()
             if done is None and self._live_beat(f):
+                if not was_live:
+                    report_progress("等待 LIVE 演出结束")
+                    was_live = True
                 # 横屏 LIVE（初 True End 等结算流程里的演出，协调 11-17）：步骤是竖屏流程，不交给它点（原来点 (12,12) 空点、黑屏也不切全屏）；
                 # 演出的时间不算这一段的超时（最多 LIVE_MAX_S）
                 live = min(live + self.clock() - t1 + every, LIVE_MAX_S)
@@ -296,6 +304,9 @@ class Runtime:
                     raise ResumeBlocked(f"{what}：{timeout:.0f}s 没完成")
                 self.sleep(every)
                 continue
+            if done is None and was_live:
+                report_progress(what)
+                was_live = False
             if done is None and (r := self._guarded(step, f, what)) is not None:
                 return r
             if done is not None:
@@ -443,6 +454,9 @@ class Runtime:
         hit = self.classify(f.img)
         if self._resync_if_stalled(f, t_cls, STEP_GAP_S, "判页"):
             return STAY  # 卡在判页里：不拿卡住前的画面交处理器，下一拍重截重判
+        if hit.name != self._progress_page:
+            self._progress_page = hit.name
+            report_progress("识别游戏画面中" if hit.name == UNKNOWN.name else "", page=hit.name)
         self._watch_progress(hit, f)
         if self.session is not None:
             # 判页给了字段就带上；没给不在这里做完整字段提取（贵），由处理器自己观测

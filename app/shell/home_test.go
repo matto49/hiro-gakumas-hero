@@ -119,7 +119,7 @@ func TestHomeRunning(t *testing.T) {
 	a.PollJobs()
 	run.Drain()
 	tt.Frame()
-	for _, s := range []string{"运行中", "初 · 月村手毬", "现在：相谈", "算法", "买「青汁」", "已用时 12 分钟", "任务进行中，跑完再开始"} {
+	for _, s := range []string{"运行中", "初 · 月村手毬", "最近完成：相谈", "算法", "买「青汁」", "已用时 12 分钟", "任务进行中，跑完再开始"} {
 		if !tt.HasText(s) {
 			t.Errorf("在跑没有 %q：%q", s, tt.Texts())
 		}
@@ -217,7 +217,7 @@ func countText(tt *ui.Tester, s string) int {
 	return n
 }
 
-// CLI 给了日程进度（#263 的 turn / turns）：只在 1 ≤ turn ≤ turns 时写「第 N / M 步」，否则退回「现在：页面」（#262 审查）。
+// CLI 给了日程进度（#263 的 turn / turns）：只在 1 ≤ turn ≤ turns 时写「第 N / M 步」，否则退回「最近完成：页面」（#262 审查）。
 func TestHomeRunningProgress(t *testing.T) {
 	st := fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"running","summary":"初 · 月村手毬","started_at":%d},"recent":[]}`, at(12*time.Minute))
 	ev := func(turn string) string {
@@ -225,10 +225,10 @@ func TestHomeRunningProgress(t *testing.T) {
 	}
 	for _, c := range []struct{ turn, want, not string }{
 		{`"turn":9,"turns":13,`, "第 9 / 13 步 · 相谈", ""},
-		{`"turn":9,`, "现在：相谈", "第 9"},
-		{`"turn":14,"turns":13,`, "现在：相谈", "第 14"},
-		{`"turn":0,"turns":13,`, "现在：相谈", "第 0"},
-		{``, "现在：相谈", "第"},
+		{`"turn":9,`, "最近完成：相谈", "第 9"},
+		{`"turn":14,"turns":13,`, "最近完成：相谈", "第 14"},
+		{`"turn":0,"turns":13,`, "最近完成：相谈", "第 0"},
+		{``, "最近完成：相谈", "第"},
 	} {
 		f := &homeFx{gameOK: true, status: st, events: ev(c.turn)}
 		a, run, _, tt := f.app(t)
@@ -381,8 +381,14 @@ func TestHomeDataDetails(t *testing.T) {
 		a.PollJobs()
 		run.Drain()
 		l := a.homeModel().Live
-		if l == nil || l.Phase != "现在：相谈" || l.Detail != "买「青汁」" {
+		if l == nil || l.Phase != "最近完成：相谈" || l.Detail != "买「青汁」" {
 			t.Errorf("更新的日志不能占住这一步：%+v", l)
+		}
+		v := a.Job("j7")
+		v.Events = append(v.Events, plugin.JobEvent{Type: "progress", Page: "HIF_EXAM", Text: "读取审查日程", At: 1795999002},
+			plugin.JobEvent{Type: "step", Page: "CONSULT", T: 1795999003, At: 1795999001})
+		if l = a.homeModel().Live; l == nil || l.Phase != "考试中" || l.Detail != "读取审查日程" {
+			t.Errorf("晚到的相谈步骤不能覆盖现在的考试进度：%+v", l)
 		}
 	})
 	t.Run("jobTitle", func(t *testing.T) {
@@ -445,7 +451,7 @@ func TestChatHeaderStatus(t *testing.T) {
 	a2.PollJobs()
 	run.Drain()
 	t2.Frame()
-	if err := plugintest.ClickButton(t2, "运行中 · 现在：相谈（查看运行状态）"); err != nil {
+	if err := plugintest.ClickButton(t2, "运行中 · 最近完成：相谈（查看运行状态）"); err != nil {
 		t.Fatalf("在跑要写跑到哪：%v %q", err, t2.Texts())
 	}
 	t2.Frame()
