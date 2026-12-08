@@ -130,7 +130,7 @@ class RemoteUINet:
             if "error" in result:
                 raise RuntimeError(result["error"])
             if result:
-                from gkbench.algos.base import Decision
+                from gkbench.algos.base import Decision  # type: ignore[import-not-found]
 
                 return Decision(tuple(result["action"]), result["meta"])
             from hiro.bench_bridge.advisor import load_algo
