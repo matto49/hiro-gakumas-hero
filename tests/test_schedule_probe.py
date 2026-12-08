@@ -53,8 +53,14 @@ class Screen:
 
 @pytest.fixture(autouse=True)
 def _calib(tmp_path, monkeypatch):
-    """关键点击失败 / 重试时存前后帧（hiro.exec.step）：存到临时目录，不写进仓库的 reports/。"""
+    """关键点击失败 / 重试时存前后帧（hiro.exec.step）：存到临时目录，不写进仓库的 reports/。
+    截图设置固定成缺省（不保存、出错留画面），不受跑测试的人自己的环境变量影响（CodeRabbit #460）。"""
+    from hiro.exec import step
+
+    monkeypatch.setattr(step, "_kept", {})
     monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
+    monkeypatch.setenv("HIRO_SAVE_SHOTS", "off")
+    monkeypatch.delenv("HIRO_SHOTS_KEEP_ERROR", raising=False)
     return tmp_path
 
 

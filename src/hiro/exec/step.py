@@ -101,7 +101,9 @@ def press(
     """点 target（(x, y) / (x, y, w, h) / 带 xywh 的框），确认 expect 成立；见模块说明。
 
     roi：等稳、判断目标还在用的区域，缺省是 target（点给的就取以它为中心的 140x70）。
-    still_there(img)：目标还在不在，缺省 = roi 那块和第一次点之前的样子还像（advance 另外要求整屏没变）。"""
+    still_there(img)：目标还在不在，缺省 = roi 那块和第一次点之前的样子还像（advance 另外要求整屏没变）。
+    给了 still_there 就整个替换缺省判据（含 advance 的整屏检查）：调用方有更准的判据时用，例如审查日程关面板传 panel_open——
+    面板开着时 ✕ 点在面板上，整屏会因为滚动惯性变化（第一下 ✕ 只停住滚动），这时仍该补点。"""
     if kind not in KINDS:
         raise ValueError(f"press kind 只能是 {KINDS}，收到 {kind!r}")
     if shoot is None or click is None:
