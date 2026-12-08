@@ -148,10 +148,13 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	if st, _ := stagePlan(detail); st != nil {
 		stageBar(c, v, st, wide)
 	}
-	if v.Live() {
-		nowBlock(c, v, wide)
-	} else {
+	current := activeUpdate(v)
+	if !v.Live() {
 		resultBlock(c, h, v)
+		current = v.LatestEvent(func(e plugin.JobEvent) bool { return e.Type == "step" })
+	}
+	if v.Live() || current.Type == "step" {
+		nowBlock(c, v, current, wide)
 	}
 	tileLine(c, jobTiles(h, v))
 	if v.State == "takeover" {
@@ -168,7 +171,7 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	}
 	switch {
 	case plays(v) && wide:
-		dropLast := v.State == "running" && activeUpdate(v).Type == "step"
+		dropLast := current.Type == "step"
 		if len(pageRows(v, dropLast)) > 0 {
 			block(c, "步骤记录", func() {
 				ui.Column(c).Margin(0, -kit.S2).Children(func() { s.streamBefore(c, id, v, PageStreamSteps, dropLast) })
@@ -182,7 +185,7 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 			n = 4
 		}
 		rows := logRows(v, n+1)
-		if v.State == "running" && len(rows) > 0 && rows[len(rows)-1].Seq == activeUpdate(v).Seq {
+		if v.Live() && len(rows) > 0 && rows[len(rows)-1].Seq == current.Seq {
 			rows = rows[:len(rows)-1] // 最新那条就是上面的「现在」
 		}
 		if len(rows) > n {
@@ -483,20 +486,18 @@ func sliceLine(t string) (title string, n, m int, rest string, ok bool) {
 	return "回忆扫描 · " + g[3], n, m, g[4], true
 }
 
-func nowBlock(c *ui.Context, v *plugin.JobView, wide bool) {
-	e := activeUpdate(v)
+func nowBlock(c *ui.Context, v *plugin.JobView, e plugin.JobEvent, wide bool) {
 	heading := "当前进度"
-	if v.State == "running" && e.Type == "step" {
+	if e.Type == "step" {
 		heading = "最近完成的步骤"
 	}
 	block(c, heading, func() {
-		if v.State != "running" || e.Type != "step" {
-			text := labels.State(v.State)
-			if v.State == "running" {
-				text = "正在连接游戏…"
-				if e.Type != "" {
-					text = activityText(e)
-				}
+		if e.Type != "step" {
+			text := "正在连接游戏…"
+			if e.Type != "" {
+				text = activityText(e)
+			} else if v.State != "running" {
+				text = "尚无步骤记录"
 			}
 			main, note := progressParts(text)
 			if title, n, m, rest, ok := sliceLine(main); ok {
@@ -512,7 +513,7 @@ func nowBlock(c *ui.Context, v *plugin.JobView, wide bool) {
 			if note != "" {
 				ui.Text(c, note).FontSize(kit.FNote).TextColor(kit.Ink3).Wrap()
 			}
-			if stamp := activityClock(e); v.State == "running" && stamp != "" {
+			if stamp := activityClock(e); stamp != "" {
 				ui.Text(c, "更新于 "+stamp).FontSize(kit.FLabel).TextColor(kit.Ink3)
 			}
 			return

@@ -167,7 +167,7 @@ func (a *App) homeLive(now time.Time) *HomeLive {
 		l.Title = "任务进行中"
 	}
 	l.frame = v.LastFrame()
-	if v.State != "running" && v.State != "" {
+	if v.State != "" && !v.Live() {
 		l.Phase = labels.State(v.State)
 		return l
 	}

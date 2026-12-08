@@ -298,7 +298,7 @@ func TestHomeKeepsLiveWhenStatusFails(t *testing.T) {
 // 在跑卡的状态照实写：暂停时写「已暂停」，不写死运行中（#262 审查 / CodeRabbit）。
 func TestHomeLivePillFollowsState(t *testing.T) {
 	f := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","summary":"初","started_at":%d},"recent":[]}`, at(time.Minute)),
-		events: `{"state":"paused","events":[]}`}
+		events: `{"state":"paused","events":[{"seq":1,"t":2,"type":"step","page":"CONSULT","turn":9,"turns":13}]}`}
 	a, run, _, tt := f.app(t)
 	a.PollJobs()
 	run.Drain()
@@ -306,8 +306,13 @@ func TestHomeLivePillFollowsState(t *testing.T) {
 	if a.homeModel().Live == nil || a.homeModel().Live.State != "paused" {
 		t.Fatalf("要读到暂停：%+v", a.homeModel().Live)
 	}
-	if !tt.HasText(labels.StateOf("hajime", "paused")) {
-		t.Errorf("暂停要照实写：%q", tt.Texts())
+	if !tt.HasText(labels.StateOf("hajime", "paused")) || !tt.HasText("第 9 / 13 步 · 相谈") || a.homeModel().Live.Progress != 9.0/13 {
+		t.Errorf("暂停时首页保留日程和状态：%q", tt.Texts())
+	}
+	a.SetMode(ModeChat)
+	tt.Frame()
+	if !tt.HasText(labels.State("paused")+" · 第 9 / 13 步 · 相谈") || tt.HasText("运行中 · 已暂停") {
+		t.Errorf("对话顶栏使用实际状态：%q", tt.Texts())
 	}
 }
 

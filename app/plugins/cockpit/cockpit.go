@@ -236,7 +236,7 @@ func activityClock(e plugin.JobEvent) string {
 
 // progress 是紧凑任务卡的一行状态。
 func progress(v *plugin.JobView) string {
-	if v != nil && v.State == "running" {
+	if v.Live() {
 		e := activeUpdate(v)
 		if e.Type == "step" {
 			return "最近完成：" + labels.Page(e.Page)
@@ -291,7 +291,7 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 		}
 		ui.Column(c).Padding(kit.S1, kit.S3, kit.S3, kit.S3).Children(func() {
 			hasRows := len(streamRows(steps)) > 0
-			if v.State == "running" {
+			if v.Live() {
 				if e := activeUpdate(v); e.Type == "progress" {
 					ui.Text(c, activityText(e)+"  "+activityClock(e)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Padding(kit.S3, kit.S2)
 					if !hasRows {
@@ -345,7 +345,7 @@ func (s *state) streamBefore(c *ui.Context, id string, v *plugin.JobView, limit 
 		if len(r.exam) > 0 {
 			seq = r.exam[len(r.exam)-1].Seq
 		}
-		now := i == len(rows)-1 && v.State == "running" && latest.Type == "step" && latest.Seq == seq
+		now := i == len(rows)-1 && v.Live() && latest.Type == "step" && latest.Seq == seq
 		if len(r.exam) > 0 {
 			s.examRow(c, id, r.exam, now)
 		} else {

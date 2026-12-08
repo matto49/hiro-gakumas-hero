@@ -87,22 +87,71 @@ def make_reopen(dev, where: dict, *, ready):
     return reopen
 
 
-def pick_empty_set(rows: list[dict], mode: str | None, arch: dict | None = None) -> tuple[str, int] | None:
+def pick_empty_set(
+    rows: list[dict], mode: str | None, arch: dict | None = None, *, unknown: bool = True
+) -> tuple[str, int] | None:
     """编成快照里全空的回忆编成 → (模式, 编成号)，取号最大的；当前模式有就用当前模式的，没有就用别的模式的
-    （11-26 实机：「初」没有全空的回忆编成；回忆列表各模式一样，切过去扫、扫完切回）。都没有返回 None（设计 5.3）。"""
+    （11-26 实机：「初」没有全空的回忆编成；回忆列表各模式一样，切过去扫、扫完切回）。都没有返回 None（设计 5.3）。
+    #478：哪个模式都没有确认空的（filled == 0）时，unknown=True 再挑快照里不知道空不空的（filled 是 None：编成补读失败），
+    由 open_picker 现场读 4 格图标核对，不空就换下一个。"""
     from hiro.produce.formation_menu import MODES
     from hiro.state import unlocks
 
-    def empty(m):
+    def pick(m, want):
         if unlocks.state_of(arch or {}, f"modes.{m}") == unlocks.LOCKED:  # 没解锁的模式切不过去（低等级账号设计 5.1）
             return None
-        sets = [r["set"] for r in rows if r.get("mode") == m and r.get("kind") == "memory" and r.get("filled") == 0]
+        sets = [
+            r["set"]
+            for r in rows
+            if r.get("mode") == m
+            and r.get("kind") == "memory"
+            and (r.get("filled") is None if want is None else r.get("filled") == want)
+        ]
         return max(sets) if sets else None
 
-    for m in ([mode] if mode else []) + [m for m in MODES if m != mode]:
-        if (n := empty(m)) is not None:
-            return m, n
+    order = ([mode] if mode else []) + [m for m in MODES if m != mode]
+    for want in (0, None) if unknown else (0,):
+        for m in order:
+            if (n := pick(m, want)) is not None:
+                return m, n
     return None
+
+
+UNKNOWN_TRIES = 3  # 快照里不知道空不空的回忆编成最多现场核对几个（每个要切过去、点开选择页再退出，#478）
+
+
+def _set_label(mode: str | None, n) -> str:
+    from hiro.produce.formation_menu import MODE_NAMES
+
+    return f"{MODE_NAMES.get(mode or '', mode or '?')} {n} 号"
+
+
+def _sets_label(sets: list[tuple[str, int]]) -> str:
+    """[(nia, 17), (nia, 16), (hajime, 9)] →「N.I.A 17、16 号，初 9 号」。"""
+    from hiro.produce.formation_menu import MODE_NAMES
+
+    groups: dict[str, list[str]] = {}
+    for m, n in sets:
+        groups.setdefault(m, []).append(str(n))
+    return "，".join(f"{MODE_NAMES.get(m, m)} {'、'.join(ns)} 号" for m, ns in groups.items())
+
+
+def _snapshot_unknown(rows: list[dict], target: tuple[str, int]) -> bool:
+    row = next((r for r in rows if r.get("kind") == "memory" and (r.get("mode"), r.get("set")) == tuple(target)), None)
+    return row is not None and row.get("filled") is None
+
+
+def not_empty_note(where: dict | None) -> str | None:
+    """续扫 / 跳过刚读过的片 / 增量补扫都要从空回忆编成读（数值才是回忆本身的）；这次用不上时给玩家看的一句（#478）。
+    从空编成进的返回 None。"""
+    tail = "读数带其余几格的偏移，不接着上次读、也不跳过 12 小时内读过的片，每片从头读"
+    if where is None:
+        return f"回忆扫描：不是从首页进的选择页，不知道是哪套编成、空不空：{tail}"
+    if where.get("empty"):
+        return None
+    at = _set_label(where.get("used_mode") or where.get("mode"), where.get("used") or where.get("set"))
+    why = where.get("not_empty_why")
+    return f"回忆扫描：这次从 {at}回忆编成进，不是空编成" + (f"（{why}）" if why else "") + f"：{tail}"
 
 
 def _formation_rows() -> list[dict]:
@@ -124,17 +173,37 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
     tried = False
     original = None
     picked: list[tuple[str, int]] = []
+    busy: list[tuple[str, int]] = []  # 现场核对有回忆的候选（#478：原因写进 where，进度里给玩家看）
+    unreachable: list[tuple[str, int]] = []  # 切不过去的候选
+    unknown_tried = 0
 
     def choose(mode):
         picked.clear()
-        choice = pick_empty_set(eligible, mode, arch)
+        choice = pick_empty_set(eligible, mode, arch, unknown=unknown_tried < UNKNOWN_TRIES)
         if choice is not None:
             picked.append(choice)
+            if _snapshot_unknown(rows, choice):
+                logging.getLogger(__name__).info(
+                    "编成快照里不知道 %s回忆编成空不空，切过去现场核对", _set_label(*choice)
+                )
         elif tried:
             logging.getLogger(__name__).warning(
                 "记录中的空回忆编成均未通过现场核对，改用当前编成带偏移全量读取，不清空或改写编成"
             )
         return choice
+
+    def why_not_empty() -> str:
+        if not rows:
+            return "读不到编成快照"
+        parts = []
+        if busy:
+            parts.append(f"快照里的 {_sets_label(busy)}现场核对有回忆")
+        if unreachable:
+            parts.append(f"切不到 {_sets_label(unreachable)}")
+        left = [r for r in eligible if r.get("kind") == "memory" and r.get("filled") is None]
+        if left and unknown_tried >= UNKNOWN_TRIES:
+            parts.append(f"还有 {len(left)} 个快照里不知道空不空的没核对")
+        return "，".join(parts) or "编成快照里没有空的回忆编成"
 
     while True:
         picked.clear()
@@ -148,14 +217,23 @@ def open_scan_picker(d, picker, rows: list[dict], arch: dict, *, sliced: bool) -
             return None
         if original is None:
             original = where["mode"], where["set"]
+        at = (where.get("used_mode") or where.get("mode"), where.get("used") or where.get("set"))  # 实际从哪个编成进的
         if not sliced or where.get("empty") or not picked:
             if where.get("used") is None and (where.get("mode"), where.get("set")) != original:
                 where.update(used_mode=where.get("mode"), used=where.get("set"))
             where.update(mode=original[0], set=original[1])
+            if sliced and not where.get("empty"):
+                where["not_empty_why"] = why_not_empty()
             return where
         target = picked[0]
+        reached = at == tuple(target)
+        (busy if reached else unreachable).append(target)
+        if _snapshot_unknown(rows, target):
+            unknown_tried += 1
         logging.getLogger(__name__).warning(
-            "候选空回忆编成 %s %s 号未通过现场全空核对，尝试下一个；不清空或改写编成", *target
+            "候选空回忆编成 %s %s 号未通过现场全空核对（%s），尝试下一个；不清空或改写编成",
+            *target,
+            "现场有回忆" if reached else "没切过去",
         )
         if not picker.cancel():
             raise RuntimeError("切换空编成前未能退出回忆选择页，保留现场")
@@ -329,6 +407,47 @@ def slices_progress_writer(out: Path, context: dict | None):
     return write
 
 
+def slice_hooks(out: Path, context: dict | None, *, resume_on: bool):
+    """按片扫描每片 / 每页的落盘（on_slice, on_progress）：写任务目录的 out.json，同时直接写进信息库。
+    12-08 实机（job 20261208-164836-4f2a）：一键全收集、开局前补扫被停，或关掉初星助手时，外层进程跟着被结束，
+    没人去导入 out.json，读完的片和停下那片的断点都没进信息库，再扫又从第 1 片从头读。现在扫描进程自己边读边写：
+    - 每读完一片（不管全读还是增量）就入库；
+    - 全读的片每页把目前读到的写进去（没读完，资料库记下断点）。增量补扫读到一半不写：写了会把这片标成没读完、下次得全读。
+    写成功的记录带 stored（读了几份、新的几份），之后导入 out.json 时跳过，不再写一遍。写信息库出错不影响扫描。
+    resume_on 关着时只在每片读完时落盘（同原来）。"""
+    writer = slices_progress_writer(out, context)
+    added: dict[
+        str, int
+    ] = {}  # 每片这次扫描各次写库新增的累计：全读的片每页先写，读完再写那次新增是 0（CodeRabbit #493）
+
+    def store(rec: dict) -> None:
+        if rec.get("rejected"):
+            return  # 流派核对没过的片不入库（终审 C2）
+        try:
+            from hiro.cli.cmd_info import import_inventory
+
+            rec.pop("stored", None)
+            r = import_inventory("memories", {"slices": [rec], "context": context,
+                                              "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S")}, source="scan-progress")  # fmt: skip
+            key = rec.get("key") or ""
+            added[key] = added.get(key, 0) + int(r["added"] or 0)
+            rec["stored"] = {"read": r["count"], "added": added[key]}
+        except Exception as e:  # noqa: BLE001  写不进信息库：照样写 out.json，结束后的导入再补
+            rec.pop("stored", None)
+            logging.getLogger(__name__).warning("回忆片 %s：边扫边写信息库失败，结束后再导入：%s", rec.get("key"), e)
+
+    def on_slice(rec: dict) -> None:
+        store(rec)
+        writer(rec)
+
+    def on_progress(rec: dict) -> None:
+        if rec.get("mode") == "full":
+            store(rec)
+        writer(rec, final=False)
+
+    return on_slice, (on_progress if resume_on else None)
+
+
 _PLAN_CODES = {"sense": "ProducePlanType_Plan1", "logic": "ProducePlanType_Plan2", "anomaly": "ProducePlanType_Plan3",
                "common": "ProducePlanType_Common"}  # fmt: skip
 
@@ -344,6 +463,15 @@ def slice_label(key: str) -> str:
     return f"{PLAN_LABELS.get(plan, plan)} · {_PRODUCE_NAMES.get(produce, produce)}"
 
 
+def new_in_store(slices: list[dict]) -> int | None:
+    """这次扫描往信息库里新增了几份：各片写库时记的 stored.added 加起来（流派核对没过、不入库的片不算）。
+    有片没写成（要等结束后导入）时还不知道，返回 None。不用片上的 new：全读时每格都算「新」，那是这次读到的格数（#489 实机）。"""
+    kept = [x for x in slices if not x.get("rejected")]
+    if any(not x.get("stored") for x in kept):
+        return None
+    return sum(int(x["stored"].get("added") or 0) for x in kept)
+
+
 def finish_line(inv: dict, total: int) -> str:
     """按片扫描结束时的一句话（#454）：读完几片、这次读了多少张、还剩哪几片、为什么停。初星助手把最后一行当进度 / 结果显示。"""
     slices = [s for s in inv.get("slices") or [] if not s.get("rejected")]
@@ -351,9 +479,11 @@ def finish_line(inv: dict, total: int) -> str:
     done = sum(1 for s in slices if s.get("complete")) + len(fresh)
     read = sum(len(s.get("entries") or []) for s in slices)
     skip = f"（{len(fresh)} 片刚读过、跳过）" if fresh else ""
+    added = new_in_store(inv.get("slices") or []) if slices else None
+    got = f"这次读了 {read} 张" + (f"、新入库 {added} 份" if added is not None else "")
     pending = list(inv.get("pending") or [])
     if inv.get("complete") and not pending:
-        return f"回忆扫描结束：{total} 片全部读完{skip}，这次读了 {read} 张"
+        return f"回忆扫描结束：{total} 片全部读完{skip}，{got}"
     why = (
         "进了回忆详情页、退不回选择页"
         if inv.get("left_picker")
@@ -370,7 +500,7 @@ def finish_line(inv: dict, total: int) -> str:
         else ""
     )
     left = "、".join(slice_label(k) for k in pending)
-    return (f"回忆扫描结束：{total} 片里读完 {done} 片{skip}，这次读了 {read} 张；还有 {len(pending)} 片没扫完（{left}）"
+    return (f"回忆扫描结束：{total} 片里读完 {done} 片{skip}，{got}；还有 {len(pending)} 片没扫完（{left}）"
             + (f"，停下原因：{why}" if why else "") + "。再扫一次会接着补")  # fmt: skip
 
 
@@ -667,12 +797,14 @@ def main():
                 reopen = make_reopen(fm_reopen.tool_device(d), where, ready=lambda img: picker_open(picker.ocr(img)))
             # #454 从断点接着扫（开关 HIRO_MEMORY_SCAN_RESUME，缺省开）：没读完的片接着读；全读时刚读完的片跳过；正在读的片每页落盘
             resume_on = resume_enabled()
+            if (resume_on or args.incremental) and (note := not_empty_note(where)):
+                print(note, flush=True)  # #478：续扫 / 跳过 / 增量因为不是空编成用不上，写明原因（原来静默关掉）
             fresh = _fresh_for(keys, now_empty) if resume_on and not args.incremental else {}
-            writer = slices_progress_writer(Path(args.out), ctx)
+            on_slice, on_progress = slice_hooks(Path(args.out), ctx, resume_on=resume_on)
             inv = scan_slices(picker, keys, Path(args.out).parent, known_for=known_for, budget_s=args.budget_s,
-                              on_slice=writer, reopen=reopen, fresh=fresh,
+                              on_slice=on_slice, reopen=reopen, fresh=fresh,
                               resume_for=(lambda key: _resume_for(key, now_empty)) if resume_on else None,
-                              on_progress=(lambda rec: writer(rec, final=False)) if resume_on else None)  # fmt: skip
+                              on_progress=on_progress)  # fmt: skip
             inv["skipped"] = skipped
             keep_scene = bool(inv.get("formation_may_have_changed"))
             left = inv.get("left_picker")  # 进了回忆详情页退不回：已读的片照样存，停在原地
@@ -691,9 +823,9 @@ def main():
                     )
             Path(args.out).write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
             n = sum(len(x["entries"]) for x in inv["slices"])
-            new = sum(x["new"] or 0 for x in inv["slices"])
-            logging.getLogger(__name__).info("%d 片、%d 格（新的 %d）→ %s（complete=%s）", len(inv["slices"]), n, new,
-                                             args.out, inv["complete"])  # fmt: skip
+            new = new_in_store(inv["slices"])
+            logging.getLogger(__name__).info("%d 片、%d 格（新入库 %s）→ %s（complete=%s）", len(inv["slices"]), n,
+                                             "结束后导入时算" if new is None else f"{new} 份", args.out, inv["complete"])  # fmt: skip
             print(finish_line(inv, len(keys)), flush=True)  # 最后一行：初星助手当进度 / 结果显示（#454）
         else:
             inv = scan(picker, Path(args.out), max_pages=args.max_pages)

@@ -138,6 +138,25 @@ func TestLiveStageWinsOverLateStepAndKeepsFreshFrame(t *testing.T) {
 	}
 }
 
+func TestPausedStatusKeepsLastCompletedStep(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+	turn, turns := 9, 13
+	e.Turn, e.Turns = &turn, &turns
+	v.Events = append(v.Events, e)
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "job:j7") }, 1180, 1000)
+	for _, state := range []string{"paused", "takeover", "stopping", "done", "failed"} {
+		v.State, v.Job.State = state, state
+		tt.Frame()
+		for _, want := range []string{"最近完成的步骤", "相谈", "算法", "第 9 / 13 步"} {
+			if !tt.HasText(want) {
+				t.Errorf("%s 丢了 %q：%q", state, want, tt.Texts())
+			}
+		}
+	}
+}
+
 // 11-29 复审：截图失败后旧图不能写「刚截的」；有确认卡在等时「刷新画面」不可点、不把时间清零
 func TestShotLabelsAndRefreshBlocked(t *testing.T) {
 	h := plugintest.New(map[string]string{"run status": `{"current":null,"recent":[]}`})
