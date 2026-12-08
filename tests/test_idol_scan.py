@@ -350,3 +350,41 @@ def test_tap_points_skip_empty_cells_in_last_row():
 
 def test_tap_points_fall_back_to_fixed_grid_when_not_an_image():
     assert m.tap_points(None) == [(x, y) for y in m.ROW_Y for x in m.COL_X]
+
+
+def _one_screen_list(flaky_first_read_of):
+    """一屏 3 张卡（固定网格前 3 格），之后滑不动；flaky_first_read_of 那张卡第一次读卡头读不出（返回空），再点一次就正常。"""
+    cards = [("A卡", "有村麻央"), ("B卡", "姫崎莉波"), ("C卡", "葛城リーリヤ")]
+    state = {"last": None, "reads": {}}
+
+    def tap(x, y):
+        if (x, y) == m.BACK or y not in m.ROW_Y:
+            return
+        i = m.COL_X.index(x) + 4 * m.ROW_Y.index(y)
+        state["last"] = cards[i] if i < 3 else None
+
+    def shoot():
+        return ("frame", state["last"])  # 不是图片：tap_points 退回固定 16 下；截图时就带上当前卡（流水线异步识别）
+
+    def ocr(img):
+        c = img[1] if isinstance(img, tuple) else None
+        if c is None:
+            return []
+        n = state["reads"][c] = state["reads"].get(c, 0) + 1
+        return [] if (c == flaky_first_read_of and n == 1) else head(*c)
+
+    return shoot, tap, ocr
+
+
+def test_scan_retaps_once_when_a_header_read_fails():
+    """复核（12-09）：每屏只点一次后，约 40% 的卡全程只被点 1 次；那一下卡头读不出就漏卡、还报 complete。读不出就原位补点一次。"""
+    shoot, tap, ocr = _one_screen_list(("B卡", "姫崎莉波"))
+    out = m.scan(shoot, tap, lambda *a: None, ocr, sleep=lambda s: None, max_screens=1)
+    assert "B卡" in [c["title"] for c in out["idols"]]
+
+
+def test_batched_scan_retaps_once_when_a_header_read_fails(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    shoot, tap, ocr = _one_screen_list(("B卡", "姫崎莉波"))
+    out = m.scan(shoot, tap, lambda *a: None, ocr, sleep=lambda s: None, max_screens=1, on_list=lambda img: True)
+    assert "B卡" in [c["title"] for c in out["idols"]]
