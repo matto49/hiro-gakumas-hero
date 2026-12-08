@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import time
 from datetime import datetime
@@ -19,7 +18,6 @@ from pathlib import Path
 
 KINDS = ("account", "idols", "supports", "memories", "affection", "game_settings", "formations")
 _DEVICE_PREFIX = "@hiro-device:"
-DEVICE_INVENTORY_ENV = "HIRO_DEVICE_INVENTORY_ONLY"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -91,10 +89,9 @@ def now() -> str:
 
 
 class Store:
-    def __init__(self, path: Path, *, device_only: bool = False):
+    def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.home = path.parent
-        self.device_only = device_only
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(snapshots)")}
@@ -211,7 +208,6 @@ class Store:
 
     def _account_for_device(self, device: str | None) -> tuple[str | None, str]:
         if device is None:
-            # meta.account is the default for the legacy entry point, not the selected device.
             return self._auto_account(None), "legacy"
         if account := self._bound_account(device):
             return account, "bound"
@@ -220,12 +216,8 @@ class Store:
         return None, "device"
 
     def library_scope(self) -> dict:
-        """Account library used for inventory, distinct from the last scanned home values."""
         device = self._device_key()
-        if self.device_only:
-            account, source = None, "device" if device is not None else "legacy"
-        else:
-            account, source = self._account_for_device(device)
+        account, source = self._account_for_device(device)
         return {"account": account, "device": device, "source": source}
 
     @staticmethod
@@ -245,7 +237,7 @@ class Store:
         device = self._device_key()
         bound = self._bound_account(device)
         if bound and producer_id != bound:
-            raise ValueError("游戏账号与本设备绑定的资料库不一致；请切回对应账号，或在「设置 → 游戏」更改绑定")
+            raise ValueError("游戏账号与本设备绑定的资料库不一致；请切回对应账号，或在「设置 → 游戏与账号」更改绑定")
         prev = self._auto_account(device)
         changed = producer_id != prev
         with self.db:
@@ -527,7 +519,7 @@ class Store:
 def open_store() -> Store:
     from hiro.cli.home import ensure_home
 
-    return Store(ensure_home() / "hiro.db", device_only=os.environ.get(DEVICE_INVENTORY_ENV) == "1")
+    return Store(ensure_home() / "hiro.db")
 
 
 def bound_device_account(home: Path) -> str | None:

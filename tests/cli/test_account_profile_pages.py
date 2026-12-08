@@ -52,6 +52,7 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
     selection.save(hiro_home, {"backend": "scrcpy", "serial": "MAIN-DEVICE"})
     st.switch_account("MAIN")
     main = paths.profile(hiro_home).directory
+    assert main == hiro_home / "profiles" / "accounts" / "MAIN"
     scoped_plan = fp.save_plan(main, plan, "hif")
     assert run_cli("plan", "show", "--idol", card, "--mode", "hif")[1]["data"]["path"] == str(scoped_plan)
     assert cmd_run.slot_written_by_us(hiro_home, "hif", "support", 18)

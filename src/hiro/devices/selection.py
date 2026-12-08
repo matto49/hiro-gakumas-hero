@@ -26,10 +26,8 @@ LABELS = {
 
 
 def validate(value: dict) -> dict:
-    if not isinstance(value, dict):
-        raise ValueError("设备配置必须是对象")
-    backend, serial = value.get("backend"), value.get("serial", "")
-    if not isinstance(backend, str) or backend not in LABELS or not isinstance(serial, str):
+    backend, serial = value.get("backend"), value.get("serial") or ""
+    if backend not in LABELS or not isinstance(serial, str):
         raise ValueError("请选择支持的设备类型")
     if serial and (not re.fullmatch(r"[A-Za-z0-9_.:\[\]%-]+", serial) or serial.startswith("-")):
         raise ValueError("ADB 序列号或地址格式不正确")
@@ -44,7 +42,10 @@ def load(home: Path | None = None) -> dict | None:
     p = (home or hiro_home()) / "device.json"
     if not p.is_file():
         return None
-    return validate(json.loads(p.read_text(encoding="utf-8")))
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("设备配置必须是对象")
+    return validate(raw)
 
 
 def library_device_key(target: dict) -> str:
@@ -68,7 +69,7 @@ def library_options(home: Path) -> dict:
 
 
 def identity() -> dict:
-    """当前设备与资料库的显示名；不搜索 ADB，也不连接游戏。"""
+    """读取当前设备与资料库的显示名。"""
     from hiro.cli.store import Store
 
     home = hiro_home()
@@ -100,9 +101,9 @@ def _validate_device_key(key: str) -> None:
 def rename(home: Path, body: dict) -> dict:
     from hiro.cli.store import Store
 
-    kind, key, alias = body.get("kind"), body.get("id"), body.get("name")
-    if kind not in ("device", "account") or not isinstance(key, str) or not isinstance(alias, str):
-        raise ValueError("别名目标或名称无效")
+    kind, key, alias = body.get("kind"), body.get("id", ""), body.get("name", "")
+    if kind not in ("device", "account"):
+        raise ValueError("别名类别无效")
     if kind == "device":
         _validate_device_key(key)
     store = Store(home / "hiro.db")
@@ -131,9 +132,7 @@ def _bind_library(home: Path, key: str, account: str) -> None:
 
 
 def bind(manager, body: dict) -> dict:
-    key, account = body.get("id"), body.get("library")
-    if not isinstance(key, str) or not isinstance(account, str):
-        raise ValueError("资料库选择无效")
+    key, account = body.get("id", ""), body.get("library", "")
     _validate_device_key(key)
     if (target := load(manager.home)) is not None and library_device_key(target) == key:
         _require_idle(manager, "更改当前设备的资料库绑定")
@@ -234,12 +233,8 @@ def select(manager, body: dict) -> dict:
     if switching:
         if is_scrcpy_device():
             active = find_active_session()
-            if active is not None:
-                clients = active[1].get("clients")
-                if clients is None:
-                    raise ValueError("当前 scrcpy 会话版本较旧，请先显式关闭该会话再切换设备")
-                if clients:
-                    raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
+            if active is not None and active[1].get("clients"):
+                raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
         found = discover()
         backend = next(b for b in found["backends"] if b["id"] == target["backend"])
         if not backend["available"]:
@@ -251,8 +246,6 @@ def select(manager, body: dict) -> dict:
             if row is None and ":" not in target["serial"]:
                 raise ValueError("搜索结果中没有这台设备，请重新搜索")
     if library is not None:
-        if not isinstance(library, str):
-            raise ValueError("资料库选择无效")
         _bind_library(manager.home, library_device_key(target), library)
     if switching:
         save(manager.home, target)
@@ -292,7 +285,7 @@ def prepare(*, confirm_restart: bool = False) -> dict:
         deadline = time.monotonic() + 3.0
         while device._game_tasks():
             if time.monotonic() >= deadline:
-                raise DeviceUnavailable("游戏界面尚未退出，未在虚拟屏重建")
+                raise DeviceUnavailable("等待旧游戏退出超时")
             time.sleep(0.1)
     _path, info, created = acquire_session(pin=True, persistent=True)
     if not created:

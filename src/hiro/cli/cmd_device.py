@@ -60,9 +60,9 @@ def _bind(a: dict) -> dict:
 @command(
     "device prepare",
     Risk.READ,
-    "准备所选 scrcpy 屏；已有游戏须确认退出后重建（桌面内部接口）",
+    "连接所选 scrcpy 虚拟屏并准备游戏",
     agent=False,
-    args=(Arg("--confirm-restart", "用户已确认退出当前游戏并在虚拟屏重建", type="bool", default=False),),
+    args=(Arg("--confirm-restart", "确认退出当前游戏并在虚拟屏重建", type="bool", default=False),),
 )
 def _prepare(a: dict) -> dict:
     return client.data("device/prepare", a)

@@ -276,7 +276,7 @@ func (s *S) activePairing(c *ui.Context, h plugin.Host, wizard bool) {
 		s.deviceLine(c, h)
 		if p.prompt.View(c, h, func() { s.Probe(h) }, func() {
 			s.devMu.Lock()
-			s.device = "已取消连接，游戏保持原样"
+			s.device = "已取消连接"
 			s.devMu.Unlock()
 		}) {
 			return

@@ -193,8 +193,6 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
     from hiro.state.catalog import CatalogUnavailable
 
     sup, mem = st.latest_raw("supports"), memory_inventory(st, _plan_style(fp, idol))
-    if path != paths.plan_path(home):
-        raise CliError("profile_changed", "读取库存时切换了资料库", "请在当前资料库重新生成方案")
     if sup is None and mem is None:
         raise CliError(
             "no_inventory",

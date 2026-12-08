@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +27,8 @@ class Profile:
         return not job.get("account") and job.get("device_key") == self.device
 
 
-def profile(home: Path, *, device_only: bool = False) -> Profile:
-    """SQLite 决定资料归属；同账号共用目录，尚未识别时使用本设备的空目录。"""
+def profile(home: Path) -> Profile:
+    """按当前资料库决定目录；同账号共用目录，尚未识别时使用本设备目录。"""
     from hiro.cli.store import Store
     from hiro.devices.selection import library_device_key, load
 
@@ -37,18 +38,19 @@ def profile(home: Path, *, device_only: bool = False) -> Profile:
     device = library_device_key(selected)
     account = None
     db = home / "hiro.db"
-    if not device_only and db.is_file():
+    if db.is_file():
         store = Store(db)
         try:
             account = store.current_account()
         finally:
             store.db.close()
     kind, key = ("accounts", account) if account else ("devices", device)
-    return Profile(home / "profiles" / kind / key.encode("utf-8").hex(), account, device)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", key)
+    return Profile(home / "profiles" / kind / name, account, device)
 
 
-def plan_path(home: Path, *, device_only: bool = False) -> Path:
-    return profile(home, device_only=device_only).directory / "formation-plan.json"
+def plan_path(home: Path) -> Path:
+    return profile(home).directory / "formation-plan.json"
 
 
 def _asset_env() -> dict[str, str]:

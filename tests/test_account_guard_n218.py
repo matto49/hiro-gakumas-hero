@@ -86,7 +86,7 @@ def test_bound_library_requires_verified_game_account(monkeypatch, tmp_path, see
         assert bool(ran) is allowed
         assert st.current_account() == "GAMEAAA1"
         if not allowed:
-            with pytest.raises(ValueError, match="资料库"):
+            with pytest.raises(ValueError, match="账号"):
                 import_inventory("account", {"producer_id": seen, "name": "Wrong"}, source="scan")
             assert st.latest("account")[0]["snapshot"] == original
         st.bind_library("serial:TEST", "")

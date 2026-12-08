@@ -407,7 +407,7 @@ class ScrcpyDevice:
                 target=self._video_loop, args=(av, decoder), name="scrcpy-video", daemon=True
             )
             self._reader_thread.start()
-            # 先确认虚拟屏已创建；已有游戏不擅自退出，由桌面取得重建确认
+            # 先确认虚拟屏已创建，再启动或复用游戏
             ready = self._session_ready.wait(timeout=5.0)
             if self._stream_error is not None:
                 err = self._stream_error
@@ -433,12 +433,12 @@ class ScrcpyDevice:
     def _prepare_game(self, previous_displays: set[int]) -> None:
         displays = self._display_ids() - previous_displays
         if len(displays) != 1:
-            raise DeviceUnavailable("不能唯一确认本次 scrcpy 虚拟屏，未迁移或重启游戏")
+            raise DeviceUnavailable("未能确认新建的 scrcpy 虚拟屏")
         self.display_id = displays.pop()
         self.prepare_app()
 
     def prepare_app(self) -> None:
-        """只在已确认的虚拟屏内启动或复用；已有游戏跨屏必须先由桌面取得重建确认。"""
+        """在当前虚拟屏内启动或复用游戏；游戏在其他屏运行时需先由桌面确认重建。"""
         target = self.display_id
         if target is None:
             raise DeviceUnavailable("scrcpy 虚拟屏尚未建立")
@@ -451,14 +451,9 @@ class ScrcpyDevice:
         while True:
             current = self._game_tasks()
             if current and all(display == target for _, display in current):
-                # 小米实测：直接跨屏后进程在约 250 ms 后退出，不能把瞬时落屏当成连接成功。
-                time.sleep(0.5)
-                stable = self._game_tasks()
-                if stable and all(display == target for _, display in stable):
-                    return
-                raise DeviceUnavailable("游戏进入虚拟屏后退出，未确认连接成功；请检查游戏启动状态")
+                return
             if time.monotonic() >= deadline:
-                raise DeviceUnavailable(f"游戏尚未进入 scrcpy 显示 {target}，未退回主屏或强停游戏")
+                raise DeviceUnavailable(f"等待游戏进入虚拟屏（display {target}）超时")
             time.sleep(0.2)
 
     def _open_sockets(self, port: int, timeout: float = 10.0) -> tuple[socket.socket, socket.socket]:

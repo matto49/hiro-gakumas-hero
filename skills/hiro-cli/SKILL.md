@@ -40,18 +40,12 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 ## 桌面设备选择
 
-在「设置 → 游戏与账号」选择育成设备、设置别名或换绑资料库。操作说明见 `docs/device-selection.md`。下列命令是桌面内部接口，不开放给对话工具：
+在「设置 → 游戏与账号」选择育成设备、设置别名或换绑资料库，说明见 `docs/device-selection.md`。以下均为桌面内部接口，agent 不调用：
 
 | 命令 | 用途 |
 |---|---|
-| `hiro device list` | 搜索设备并列出可用后端、账号资料库和绑定 |
-| `hiro device current` | 读取当前设备与资料库显示名，不搜索设备或连接游戏 |
-| `hiro device select --backend scrcpy --serial <序列号>` | 保存所选育成设备 |
-| `hiro device alias --kind <device 或 account> --id <设备键或制作人ID> --name <别名>` | 保存设备或资料库别名；`--name=` 恢复原名 |
-| `hiro device bind --id <设备键> --library <制作人ID>` | 换绑资料库，不切换设备；`--library=` 恢复自动识别 |
-| `hiro device prepare` | 连接所选 scrcpy 虚拟屏；已有游戏时由玩家点「重建游戏」确认，取消保留原游戏 |
-
-不要替玩家调用 `hiro device prepare --confirm-restart`。`hiro doctor --probe` 只检测连接，不会重建游戏。
+| `hiro device list` / `hiro device current` / `hiro device select` | 搜索设备、读取当前显示名、保存所选设备 |
+| `hiro device alias` / `hiro device bind` / `hiro device prepare` | 设置别名、换绑资料库、连接 scrcpy 虚拟屏 |
 
 ## 查信息（只读，直接执行）
 

@@ -10,10 +10,10 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
-// LibraryRevision changes when the desktop selects a different account-data source.
+// LibraryRevision 在当前资料库变化时递增，用于让各插件刷新缓存。
 var LibraryRevision atomic.Uint64
 
-// ProfileHome leaves the public plugin Host interface and its global Home unchanged.
+// ProfileHome 返回当前资料库目录；宿主未实现按资料库隔离时退回 Home。
 func ProfileHome(h plugin.Host) string {
 	if h == nil {
 		return ""

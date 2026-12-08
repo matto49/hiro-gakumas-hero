@@ -116,7 +116,7 @@ func (s *S) saveDevice(h plugin.Host) {
 					return
 				}
 			}
-			s.devices.note = "育成设备已保存；后续连接和任务使用此设备。"
+			s.devices.note = "育成设备已保存。"
 			s.devMu.Lock()
 			s.device, s.deviceOK, s.lastProbeOK = "设备已切换，等待检测连接", nil, nil
 			s.doctor = nil

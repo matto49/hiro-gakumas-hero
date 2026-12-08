@@ -7,10 +7,10 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
-// DeviceNamesRevision refreshes display names without changing the current library.
+// DeviceNamesRevision 在设备或资料库别名变化时递增，仅刷新显示名。
 var DeviceNamesRevision atomic.Uint64
 
-// DeviceIdentity shares the read-only label lookup between the sidebar and start views.
+// DeviceIdentity 供侧栏和开局入口读取当前设备与资料库的显示名。
 type DeviceIdentity struct {
 	home           string
 	profile, names uint64
