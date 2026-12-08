@@ -355,7 +355,9 @@ func TestStatusPolish(t *testing.T) {
 	h, p := liveHost(), New()
 	v := h.Job("j7")
 	turn, turns := 9, 13
-	v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: &turn, Turns: &turns})
+	e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+	e.Turn, e.Turns = &turn, &turns
+	v.Events = append(v.Events, e)
 	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
 	tt.Frame()
 	if !tt.HasText("第 9 / 13 步") {
@@ -398,7 +400,9 @@ func TestStatusProgressBounds(t *testing.T) {
 	} {
 		h, p := liveHost(), New()
 		v := h.Job("j7")
-		v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: c.turn, Turns: c.turns})
+		e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+		e.Turn, e.Turns = c.turn, c.turns
+		v.Events = append(v.Events, e)
 		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
 		tt.Frame()
 		got := false

@@ -42,10 +42,15 @@ func TestRunCardStreamsSteps(t *testing.T) {
 	h, p := liveHost(), New()
 	_, view := p.Cards["run"], p.Cards["run"]
 	tt := ui.NewTester(func(c *ui.Context) { view(c, h, plugin.Card{"type": "run", "jobId": "j7"}) }, 760, 600)
-	for _, s := range []string{"现在", "选行动", "算法", "LLM", "规则", "声乐课「レッスン」：声乐离上限还差 210", "选第 2 个选项（体力 +）"} {
+	latest := h.Job("j7").Events[2]
+	wantClock := time.Unix(int64(latest.T), 0).Format("15:04:05")
+	for _, s := range []string{wantClock, "选行动", "算法", "LLM", "规则", "声乐课「レッスン」：声乐离上限还差 210", "选第 2 个选项（体力 +）"} {
 		if !tt.HasText(s) {
 			t.Errorf("对局卡里没有 %q：%q", s, tt.Texts())
 		}
+	}
+	if tt.HasText("现在") {
+		t.Error("已完成的步骤不应标为现在")
 	}
 	// 最新一步在最下面（流式往下长）
 	r1, _ := tt.Find("选第 2 个选项（体力 +）")
