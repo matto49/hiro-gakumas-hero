@@ -1,4 +1,4 @@
-"""The live task stream reports work in progress without replaying a resumed trace."""
+"""任务实时阶段进度与续跑不重放旧步骤的测试。"""
 
 import json
 import sys

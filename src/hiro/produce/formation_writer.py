@@ -608,6 +608,13 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
         if last is not None and last < 0:
             return None
         next_progress = monotonic() + SEARCH_PROGRESS_S
+
+        def maybe_log(row_no: int) -> None:
+            nonlocal next_progress
+            if (now := monotonic()) >= next_progress:
+                logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, row_no, len(seen))
+                next_progress = now + SEARCH_PROGRESS_S
+
         for g, row in iter_rows(picker):
             if last is not None and g * ncol > last:
                 return None
@@ -626,12 +633,8 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
                     return i
                 if v == "tie":
                     ties.append((i, got.get("stats")))
-                if (now := monotonic()) >= next_progress:
-                    logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, g + 1, len(seen))
-                    next_progress = now + SEARCH_PROGRESS_S
-            if (now := monotonic()) >= next_progress:
-                logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, g + 1, len(seen))
-                next_progress = now + SEARCH_PROGRESS_S
+                maybe_log(g + 1)
+            maybe_log(g + 1)
         return None
 
     est = target.get("est")

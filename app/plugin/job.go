@@ -121,7 +121,7 @@ func (e JobEvent) OccurredAt() float64 {
 	return e.T
 }
 
-// LatestEvent uses source time rather than arrival order, which can differ between stdout and trace events.
+// LatestEvent 按事件发生时间取满足条件的最新一条。
 func (v *JobView) LatestEvent(match func(JobEvent) bool) JobEvent {
 	var latest JobEvent
 	for i := len(v.Events) - 1; i >= 0; i-- {

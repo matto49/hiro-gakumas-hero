@@ -1195,7 +1195,7 @@ class Job:
                 except ValueError:
                     continue
                 if isinstance(stamp := rec.get("t"), (int, float)) and stamp < self.started_at:
-                    continue  # 续跑时，旧步骤仍在复盘里，不作为新任务的实时事件重放
+                    continue  # 续跑时跳过旧步骤
                 ev = step_event(rec, self.trace)
                 self.emit("step", ev.pop("text"), **ev)
 

@@ -212,8 +212,7 @@ func activityText(e plugin.JobEvent) string {
 	return tidyProgress(e.Text)
 }
 
-// activeUpdate compares when events happened: a step collected by the trace poller
-// after a new stage starts must not replace the current stage.
+// activeUpdate 按发生时间取当前状态。
 func activeUpdate(v *plugin.JobView) plugin.JobEvent {
 	if v == nil {
 		return plugin.JobEvent{}
@@ -291,15 +290,16 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 			h.OpenPanel("cockpit", "job:"+id)
 		}
 		ui.Column(c).Padding(kit.S1, kit.S3, kit.S3, kit.S3).Children(func() {
+			hasRows := len(streamRows(steps)) > 0
 			if v.State == "running" {
 				if e := activeUpdate(v); e.Type == "progress" {
 					ui.Text(c, activityText(e)+"  "+activityClock(e)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Padding(kit.S3, kit.S2)
-					if len(streamRows(steps)) == 0 {
+					if !hasRows {
 						return
 					}
 				}
 			}
-			if len(streamRows(steps)) == 0 {
+			if !hasRows {
 				msg := "暂无步骤记录"
 				switch {
 				case !plays(v):
