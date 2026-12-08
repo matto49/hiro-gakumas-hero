@@ -87,11 +87,20 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             return f
         if at_title_screen(f):
             return _TITLE
+        if (xy := _home_move_ok(f)) is not None:
+            # N282（12-08 DMM）：本战「開始確認」页点了 ⌂ 会弹「ホーム移動確認」；原来只认首页按钮 / ✕，框后面变暗的 ⌂ 还会再被点，
+            # 一直停在框上直到「回首页没完成」。OK 只是回首页，本战之后仍可从「プロデュース > 本戦」开（同 runtime.finish）
+            rt.device.tap(*xy)
+            return None
         if (m := home_button(f)) is not None:
             tap_match(rt, m)
             return None
         if (b := tower_back(f)) is not None:
             rt.device.tap(*b.rect.center)
+            return None
+        if (xy := _idol_list_back(f)) is not None:
+            # N286（12-08 DMM）：扫偶像卡中途被停，游戏留在偶像卡一览页（左下只有「≪」没有 ⌂），原来一下不点、60 秒停
+            rt.device.tap(*xy)
             return None
         if (xy := _photo_step(f)) is not None:
             if xy is not _PHOTO_SAVING:
@@ -125,6 +134,30 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
 
         raise ResumeBlocked("回不到首页：点了两次还停在游戏标题页")
     return r
+
+
+IDOL_LIST_BACK = (85, 1210)  # 偶像卡一览页左下「≪」（同 hiro.produce.idol_scan.BACK）：不点「決定」直接退出
+
+
+def _idol_list_back(f):
+    """偶像卡一览页（顶部选中卡详情的「おすすめ効果」+「現在状態」，下面卡片网格和「決定」）：左下只有「≪」、没有 ⌂。
+    Pアイドル 详情页也有「おすすめ効果」但没有「現在状態」（它左下是 ⌂，先由 home_button 接）。
+    开局第 1 步「アイドル選択」点开的偶像一览也是这个样子、也会认成这一页：那里 (85,1210) 同样是「≪」，只是取消一览回第 1 步，
+    不会提交选卡；第 1 步页面左下是 ⌂，照样一路回首页（#497 review）。不是这一页返回 None。"""
+    texts = [t.text for t in f.texts]
+    if any("現在状態" in t for t in texts) and any("おすすめ効果" in t for t in texts):
+        return IDOL_LIST_BACK
+    return None
+
+
+def _home_move_ok(f):
+    """「ホーム移動確認」框（本战开始确认页点 ⌂ 后弹出）的 OK；OK 读不到时点固定位置。不是这个框返回 None。"""
+    from hiro.loop.resume_rules import HOME_MOVE_OK, is_home_move_confirm
+
+    if not is_home_move_confirm([t.text for t in f.texts]):
+        return None
+    ok = next((t for t in f.texts if "OK" in t.text.upper() and t.rect.center.y > 1000), None)  # 同 runtime.finish
+    return tuple(ok.rect.center) if ok is not None else HOME_MOVE_OK
 
 
 def _login_bonus_step(f):

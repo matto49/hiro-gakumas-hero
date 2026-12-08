@@ -784,3 +784,300 @@ def test_memory_records_survive_cancelled_and_failed_reads():
         out = reads.records(drain=drain)
         assert [r["slot"] for r in out] == [0, 1]
         assert "suspect" not in out[0] and out[1]["suspect"] == "detail_capture_incomplete"
+
+
+# ---------------------------------------------------------------- 编成位：空编成用像素确认（12-09 一键全收集提速）
+
+
+def _formation_frame(name):
+    import os
+    from pathlib import Path
+
+    import cv2
+
+    p = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "formation_menu" / name
+    if not p.exists():
+        pytest.skip(f"需要实机截图 formation_menu/{name}")
+    return cv2.resize(cv2.imread(str(p)), (720, 1280))
+
+
+def _patch_menu(monkeypatch, moves, cur):
+    monkeypatch.setattr(fm.Menu, "__init__", lambda self, dev: setattr(self, "last_texts", []))
+    monkeypatch.setattr(fm.Menu, "open", lambda self: None)
+    monkeypatch.setattr(fm.Menu, "ensure_mode", lambda self, _: None)
+    monkeypatch.setattr(fm.Menu, "ensure_tab", lambda self, _: None)
+
+    def move(_, number):
+        cur["n"] = number
+        moves.append(number)
+
+    monkeypatch.setattr(fm.Menu, "ensure_set", move)
+
+
+@pytest.mark.fixtures
+def test_empty_support_sets_confirmed_by_pixels_without_going_back(monkeypatch):
+    """B2（12-08 Mac 账号 3）：空支援卡编成约 17.5 s / 号——识别队列读出 0 格后要翻回去、连读 4 次整屏 OCR 才信。
+    实机连拍（formation-burst，12-09）：翻号后约 0.6 s 内格子滑完，之后不再变；没有「先显示＋、过一会儿冒出卡」。
+    现在翻到号后隔一下再截一帧，两帧 5 格都是「＋」、格区不动就当空编成，不再翻回去补读。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    empty, full = _formation_frame("hajime-support13-acct3.jpg"), _formation_frame("hajime-support1.jpg")
+    moves, cur = [], {"n": 0}
+    _patch_menu(monkeypatch, moves, cur)
+    settled = []
+    monkeypatch.setattr("hiro.produce.formation_writer._settled_step2", lambda *a, **k: settled.append(cur["n"]))
+    slot = {"support_card_id": "s_card", "level": 1}
+
+    frames = {n: (empty if n in (2, 3) else full).copy() for n in (1, 2, 3, 4)}  # 每号一张：识别队列异步读，按画面认号
+
+    def read_formation(img):
+        n = next(k for k, v in frames.items() if v is img)
+        return {"view": "formation", "number": n, "slots": [] if n in (2, 3) else [slot] * 5}
+
+    dev = SimpleNamespace(shoot=lambda: frames[cur["n"] or 1], sleep=lambda _: None)  # 没翻号前停在 1 号
+    out = formation_survey.survey(dev, "nia", kinds=("support",), sets=(1, 2, 3, 4), read_formation=read_formation)
+    assert moves == [1, 2, 3, 4] and settled == []  # 没翻回去、没做稳定读
+    assert out["complete"] and [r["filled"] for r in out["sets"]] == [5, 0, 0, 5]
+    assert [r["cards"] for r in out["sets"]][1] == [None] * 5
+
+
+@pytest.mark.fixtures
+def test_empty_looking_frame_that_turns_into_cards_is_not_confirmed(monkeypatch):
+    """第一帧 5 格都是「＋」，隔一下再截已经有卡（还在过场）：不当空编成，照旧送识别、读出几格算几格。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    empty, full = _formation_frame("hajime-support13-acct3.jpg"), _formation_frame("hajime-support1.jpg")
+    moves, cur = [], {"n": 0}
+    _patch_menu(monkeypatch, moves, cur)
+    on2 = {"n": 0}  # 翻到 2 号以后截了几张（不用全局截图计数：#509 每趟开头多截一帧读圆点，全局计数会错开）
+    empties = []
+
+    def shoot():
+        if cur["n"] != 2:
+            return full
+        on2["n"] += 1
+        if on2["n"] == 1:  # 2 号翻过去的第一帧还是空格
+            empties.append(1)
+            return empty
+        return full
+
+    slot = {"support_card_id": "s_card", "level": 1}
+
+    def read_formation(img):
+        return {"view": "formation", "number": cur["n"], "slots": [] if img is empty else [slot] * 5}
+
+    dev = SimpleNamespace(shoot=shoot, sleep=lambda _: None)
+    out = formation_survey.survey(dev, "nia", kinds=("support",), sets=(1, 2), read_formation=read_formation)
+    assert empties == [1]  # 确实给了那张空帧（不然这条测试什么也没测）
+    assert [r["filled"] for r in out["sets"]] == [5, 5]
+
+
+@pytest.mark.fixtures
+def test_empty_memory_sets_confirmed_by_pixels_without_going_back(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    frame = _formation_frame("nia-memory17-empty-dmm-20261208.jpg")
+    moves, cur = [], {"n": 0}
+    _patch_menu(monkeypatch, moves, cur)
+    settled = []
+    monkeypatch.setattr(fm, "_settle_icons", lambda *a, **k: settled.append(cur["n"]) or [])
+
+    frames = {n: frame.copy() for n in (1, 2, 3)}  # 每号一张：识别队列异步读，按画面认号
+
+    def icons(img):
+        n = next(k for k, v in frames.items() if v is img)
+        return [{"slot": i, "card": None, "known": False, "empty": True} for i in range(4)] if n != 1 else \
+            [{"slot": i, "card": f"m{i}", "known": True, "empty": False} for i in range(4)]  # fmt: skip
+
+    dev = SimpleNamespace(shoot=lambda: frames[cur["n"] or 1], sleep=lambda _: None)
+    out = formation_survey.survey(dev, "nia", kinds=("memory",), sets=(1, 2, 3), read_icons=icons)
+    assert sorted(moves) == [1, 2, 3] and settled == []  # 每号只到一次（帧上圆点停在 17 号：就近倒着读）
+    assert out["complete"] and [r["filled"] for r in out["sets"]] == [4, 0, 0]
+
+
+@pytest.mark.fixtures
+@pytest.mark.parametrize(
+    ("kind", "name"), [("support", "hajime-support13-acct3.jpg"), ("memory", "nia-memory17-empty-dmm-20261208.jpg")]
+)
+def test_empty_looking_frames_that_differ_are_not_confirmed(kind, name):
+    """复核（12-09）：两帧都像空编成、但格区在变（过场 / 贴图晚到）：不确认。回忆原来核对的 y 范围写成了图标的 x（222–352），看不到图标。"""
+    img = _formation_frame(name)
+    y1, y2 = {"support": (640, 930), "memory": (345, 475)}[kind]  # 只动格子 / 大图标那一条（别的地方不变）
+    moved = img.copy()
+    moved[y1:y2] = np.roll(img[y1:y2], 6, axis=1)  # 格子横移 6 像素：仍像空的，但格区两帧差很大
+    dev = SimpleNamespace(shoot=lambda: moved, sleep=lambda _: None)
+    assert formation_survey._looks_empty(kind, moved, None) is not None
+    assert formation_survey._confirmed_empty(dev, kind, img, None) is None
+
+
+def test_black_frames_are_not_an_empty_memory_set():
+    """复核（12-09）：Mac 锁屏时截图拿全黑帧顶上：回忆 4 个图标标准差都是 0，原来算全空，两帧 0.4 s 就确认成空编成。"""
+    black = np.zeros((1280, 720, 3), np.uint8)
+    dev = SimpleNamespace(shoot=lambda: black, sleep=lambda _: None)
+    assert formation_survey._confirmed_empty(dev, "memory", black, None) is None
+    white = np.full((1280, 720, 3), 255, np.uint8)
+    assert formation_survey._looks_empty("memory", white, None) is None
+
+
+@pytest.mark.fixtures
+def test_memory_empty_check_is_pixels_only(monkeypatch):
+    """复核（12-09）：判空只看 4 个图标灰度，不跑整套图标识别（有卡的号原来每号在主线程多识别一遍，约 0.14 s）。"""
+
+    def boom(img):
+        raise AssertionError("判空不该调识别")
+
+    monkeypatch.setattr(fm, "read_memory_icons", boom)
+    empty = _formation_frame("nia-memory17-empty-dmm-20261208.jpg")
+    full = _formation_frame("hif-memory1.jpg")
+    assert formation_survey._looks_empty("memory", empty, None) == [None] * 4
+    assert formation_survey._looks_empty("memory", full, None) is None
+
+
+# ---------------------------------------------------------------- 编成位：从当前停的号就近读（12-09 提速探索）
+
+
+def _order_fixture(monkeypatch, start_frame_name):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    start = _formation_frame(start_frame_name)
+    moves, cur = [], {"n": None}
+    _patch_menu(monkeypatch, moves, cur)
+    made = {}
+
+    def shoot():
+        img = start.copy()  # 圆点停在 start 那一号（翻号只记 moves，不重画）
+        made[id(img)] = cur["n"]
+        return img
+
+    slot = {"support_card_id": "s_card", "level": 1}
+
+    def read_formation(img):
+        return {"view": "formation", "number": made[id(img)], "slots": [slot] * 5}
+
+    return SimpleNamespace(shoot=shoot, sleep=lambda _: None), moves, read_formation
+
+
+@pytest.mark.fixtures
+def test_formation_reads_downward_when_menu_rests_at_20(monkeypatch):
+    """探索（12-09，Mac 9077 / 67ce / 2ebf）：游戏按「模式 × 页签」各记各的编成号，上次扫完都停在 20 号；
+    下一次一键全收集每趟都从 20 翻回 1，每趟白翻 26–48 s、没有日志。现在停在后半段就 20 → 1 倒着读，输出照旧按号升序。"""
+    dev, moves, read_formation = _order_fixture(monkeypatch, "hif-support20.jpg")
+    out = formation_survey.survey(dev, "nia", kinds=("support",), sets=range(1, 21), read_formation=read_formation)
+    assert moves[:20] == list(range(20, 0, -1))
+    assert [r["set"] for r in out["sets"]] == list(range(1, 21))
+
+
+@pytest.mark.fixtures
+def test_formation_reads_upward_when_menu_rests_low(monkeypatch):
+    dev, moves, read_formation = _order_fixture(monkeypatch, "hajime-support1.jpg")
+    out = formation_survey.survey(dev, "nia", kinds=("support",), sets=range(1, 21), read_formation=read_formation)
+    assert moves[:20] == list(range(1, 21))
+    assert [r["set"] for r in out["sets"]] == list(range(1, 21))
+
+
+# ---------------------------------------------------------------- 回忆逐格：上一格翻页后那帧直接当下一格的「点之前」（12-09 提速探索）
+
+
+def _counting_picker(clock_box):
+    shots = {"n": 0}
+    img = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    def shoot():
+        shots["n"] += 1
+        return img
+
+    picker = mp.Picker(
+        shoot, lambda *a: None, lambda *a: None, ocr=lambda im: [], clock=lambda: clock_box["t"], sleep=lambda s: None
+    )
+    picker.ensure_open = lambda boxes=None, img=None: []
+    return picker, shots, img
+
+
+def test_select_reuses_the_frame_left_by_the_previous_cell(monkeypatch):
+    """探索（12-09）：回忆逐格每格至少 5 次截图（MuMu adb 每次约 214 ms），其中「点之前」那张就是上一格翻页后刚截的那帧，
+    中间什么都没点。上一格留下的帧（同一屏、1.5 s 内）直接用，不再截。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    clock = {"t": 0.0}
+    picker, shots, img = _counting_picker(clock)
+    monkeypatch.setattr(picker, "_wait_select", lambda before, cell, timeout=3.0: (True, True, img))
+    picker.offer_frame(img)
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == 0  # 「点之前」没截
+
+
+def test_offered_frame_is_dropped_after_scroll_or_when_stale(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    clock = {"t": 0.0}
+    picker, shots, img = _counting_picker(clock)
+    monkeypatch.setattr(picker, "_wait_select", lambda before, cell, timeout=3.0: (True, True, img))
+    picker.offer_frame(img)
+    picker.scroll(1)  # 滑过列表：上一格的帧作废
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == n + 1
+    picker.offer_frame(img)
+    clock["t"] += 2.0  # 放久了也作废
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})
+    assert shots["n"] == n + 1
+    n = shots["n"]
+    picker.select_checked({"center": (100, 700)})  # 用一次就清
+    assert shots["n"] == n + 1
+
+
+def test_capture_hands_its_last_frame_to_the_next_cell(monkeypatch):
+    """复核（12-09）：交帧 / 取帧的接线（真 Picker + 真 MemoryReads.capture）：第 2 格「点之前」就是第 1 格翻完页的那帧；
+    那帧里第 2 格已经是选中的就不点（再点已选中的格可能被当成「決定」）；中间滑过列表就重新截。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    state = {"page": 1, "selected": None, "shots": 0}
+    taps = []
+
+    def frame():
+        img = np.zeros((1280, 720, 3), dtype=np.uint8)
+        x, y, w, h = mp.DETAIL_ROI
+        col = {140: 1, 360: 2, 580: 3}.get(state["selected"], 0)
+        img[y : y + h, x : x + w] = 40 + 60 * state["page"] + 20 * col  # 详情随选中格 / 页变
+        return img
+
+    def shoot():
+        state["shots"] += 1
+        return frame()
+
+    def click(x, y):
+        taps.append((x, y))
+        if (x, y) == mp.PAGE_NEXT:
+            state["page"] = 2
+        elif (x, y) == mp.PAGE_PREV:
+            state["page"] = 1
+        else:
+            state["selected"] = x
+
+    picker = mp.Picker(shoot, click, lambda *a: None, ocr=lambda im: [], sleep=lambda s: None)
+    picker.ensure_open = lambda boxes=None, img=None: []
+    picker._detail_ocr = lambda img: [("1/2", 1.0, (340, 520, 380, 545))]
+    seen_before = []
+    real_wait = picker._wait_select
+
+    def wait_select(before, cell, timeout=3.0):
+        seen_before.append(before)
+        return real_wait(before, cell, timeout=timeout)
+
+    picker._wait_select = wait_select
+    reads = MemoryReads(picker)
+    monkeypatch.setattr(reads.queue, "submit", lambda fn, *a: None)
+    offered = []
+    real_offer = picker.offer_frame
+    picker.offer_frame = lambda img: (offered.append(img), real_offer(img))[1]
+    reads.capture({"center": (140, 700)}, {"slot": 0, "page": 0, "cell": [0, 0], "thumb": "a"})
+    reads.capture({"center": (360, 700)}, {"slot": 1, "page": 0, "cell": [0, 1], "thumb": "b"})
+    assert offered and seen_before[1] is offered[0]  # 第 2 格的基准就是第 1 格交出的帧
+
+    # 交出的帧里第 3 格已经是选中的：不点
+    monkeypatch.setattr(mp, "cell_selected", lambda img, cell: cell.get("center") == (580, 700))
+    n = len(taps)
+    picker.select_checked({"center": (580, 700), "rect": [475, 640, 210, 118]})
+    assert len(taps) == n
+
+    # 滑过列表：重新截
+    monkeypatch.setattr(mp, "cell_selected", lambda img, cell: False)
+    picker.offer_frame(frame())
+    picker.scroll(1)
+    shots = state["shots"]
+    picker.select_checked({"center": (140, 840)})
+    assert state["shots"] > shots

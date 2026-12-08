@@ -760,15 +760,10 @@ def _summary(a: dict) -> str:
     return text
 
 
-_exam_algo_checked: list = []
-
-
 def exam_algo_problem() -> str | None:
     """任务环境里考试出牌算法（hiro.bench_bridge，缺省 uinet）能不能加载；不能时返回一句原因。
-    在任务同样的环境里跑一次 `python -m hiro.bench_bridge check`（不下载），同一进程只查一次。
+    在任务同样的环境里跑一次 `python -m hiro.bench_bridge check`（不下载）。
     Mac 11-24 18:27：测试目录缺主数据，uinet 没加载上，整局考试退回规则，只有日志里一行 WARNING。"""
-    if _exam_algo_checked:
-        return _exam_algo_checked[0]
     import subprocess
 
     from hiro.cli import paths
@@ -789,7 +784,6 @@ def exam_algo_problem() -> str | None:
         why = None if r.returncode == 0 else _first_reason((r.stdout or "") + (r.stderr or ""))
     except (OSError, subprocess.TimeoutExpired) as e:
         why = f"检查没跑完：{type(e).__name__}"
-    _exam_algo_checked.append(why)
     return why
 
 
@@ -950,6 +944,18 @@ def _game_close(a: dict) -> dict:
 SCREEN_KEEP = 3  # game screen 存的图只留最近几张
 
 
+@command("game preview", Risk.READ, "连接 scrcpy 实时预览（桌面内部接口）", agent=False)
+def _game_preview(a: dict) -> dict:
+    from hiro.devices.scrcpy_session import is_scrcpy_device
+
+    if not is_scrcpy_device():
+        return {"enabled": False}
+    status = client.data("status")
+    info = client._info()
+    assert info is not None
+    return {"enabled": True, "port": info["port"], "token": info["token"], "manual": status["preview_manual"]}
+
+
 @command(
     "game screen",
     Risk.READ,
@@ -1001,7 +1007,9 @@ def _service_stop(a: dict) -> dict:
 
 
 @command(
-    "run status", Risk.READ, "现在在跑什么任务（状态：running / paused / takeover / stopping），以及最近 10 个任务。"
+    "run status",
+    Risk.READ,
+    "查看当前任务和最近 10 个任务。paused / takeover 表示已请求；pause_ready 为 true 时才已停稳。",
 )
 def _status(a: dict) -> dict:
     return client.data("status")
@@ -1043,7 +1051,7 @@ def _control(action: str, help_: str):
 
 
 _control("pause", "暂停当前任务：主循环停在下一个检查点，不再点击。")
-_control("takeover", "用户接手：自动操作停下，用户在游戏里手动点；之后 hiro run resume 从当前画面接着打。")
+_control("takeover", "请求手动接管：等 pause_ready 为 true 后再操作游戏；之后用 hiro run resume。")
 _control(
     "resume",
     "继续暂停 / 接手中的任务：从当前画面重新判断在哪一页，接着自动打。任务已经停了 / 出错了要接着打：用 run start <种类> --command resume 开续打任务（H.I.F 本战再加 --mode main）。",

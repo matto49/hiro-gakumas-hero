@@ -50,7 +50,7 @@ def _python() -> dict:
     return _item("python", "Python 环境", True, f"Python {v.major}.{v.minor}.{v.micro}，依赖齐全")
 
 
-def _scrcpy_probe() -> tuple[int, int]:
+def _scrcpy_probe() -> tuple[int, int, bool]:
     from hiro.devices.base import DeviceUnavailable
     from hiro.devices.scrcpy import ScrcpyDevice, _import_av, resolve_server_path
     from hiro.devices.scrcpy_session import ScrcpySessionClient, find_active_session
@@ -58,24 +58,27 @@ def _scrcpy_probe() -> tuple[int, int]:
     import cv2
     import numpy as np
 
+    device = ScrcpyDevice()
+    device.validate_stream_config()
     resolve_server_path()
     _import_av()
-    if found := find_active_session():
+    if found := find_active_session(
+        display_mode=device.display_mode, new_display=device.new_display, codec=device.codec, package=device.package
+    ):
         # 诊断连接不计入会话生命周期，断开时不会触发最后一个客户端的清理。
         client = ScrcpySessionClient(*found, attach=False)
         try:
             h, w, _ = client.shot()
-            return h, w
+            return h, w, True
         finally:
             client.close()
 
-    device = ScrcpyDevice()
     device._select_device()
     png = device._adb("exec-out", "screencap", "-p")
     img = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise DeviceUnavailable("无法解码 ADB 截图")
-    return img.shape[0], img.shape[1]
+    return img.shape[0], img.shape[1], False
 
 
 def _platform(probe: bool) -> dict:
@@ -107,7 +110,9 @@ def _platform(probe: bool) -> dict:
         )
     try:
         if dev == "scrcpy":
-            h, w = _scrcpy_probe()
+            h, w, streaming = _scrcpy_probe()
+            detail = "已连接实时预览" if streaming else "手机已连接，尚未验证游戏实时画面"
+            return _item("platform", "游戏平台", True, f"{label}{suffix}：{detail}（{w}×{h}）")
         else:
             from hiro.devices import open_device
 
@@ -132,10 +137,16 @@ def _platform(probe: bool) -> dict:
                        "请点击「以管理员身份重新打开」，并在系统提示中允许")  # fmt: skip
             it["need_admin"] = True
             return it
-        hint = {
-            "darwin": "请确认游戏已启动、使用 hguandl 分支 PlayCover 且已开启 maaTools",
-            "win32": "请确认 DMM 版游戏已启动、窗口未最小化，并以管理员权限运行助手",
-        }.get(sys.platform, "请确认游戏已启动")
+        if dev == "mumu":
+            # N287：原来 MuMu 连不上也提示「请确认 DMM 版游戏已启动…」
+            hint = "请确认 MuMu 模拟器和学マス已打开；多开时用 HIRO_EMULATOR_INSTANCE 指定实例号（MuMu 多开器里的编号）"
+        elif dev in ("adb", "leidian"):
+            hint = "请确认模拟器 / 设备已打开学マス，并用 HIRO_ADB 指定 adb 地址"
+        else:
+            hint = {
+                "darwin": "请确认游戏已启动、使用 hguandl 分支 PlayCover 且已开启 maaTools",
+                "win32": "请确认 DMM 版游戏已启动、窗口未最小化，并以管理员权限运行助手",
+            }.get(sys.platform, "请确认游戏已启动")
         return _item("platform", "游戏平台", False, f"{label}{suffix}：无法连接游戏（{e}）", hint)
     if sys.platform == "darwin" and dev in (
         "auto",

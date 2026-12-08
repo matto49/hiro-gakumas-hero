@@ -139,10 +139,11 @@ type Deps struct {
 	// 取到了且运行环境和界面不一致，就自动「更新运行环境」。
 	MarkRuntimeUpgrade func()
 	TakeRuntimeUpgrade func() bool
-	// PickFolder 弹选文件夹的系统对话框（后台线程调）；取消返回 ""。MoveHome 停后台服务、把数据目录搬到 dest、成功后重启初星助手
-	// （不返回），失败返回原因、旧目录不动（设计 2026-12-07 2.2）。任一为 nil 时存储空间页只写数据目录在哪。
+	// PickFolder 弹选文件夹的系统对话框（后台线程调）；取消返回 ""。SwitchHome 把数据目录改成 dest（只改路径、不复制，
+	// 12-08 用户定）、成功后重启初星助手（不返回），失败返回原因、什么都没改（设计 2026-12-07 2.2）。
+	// 任一为 nil 时存储空间页只写数据目录在哪。
 	PickFolder func() (string, error)
-	MoveHome   func(ctx context.Context, dest string, deleteOld bool) error
+	SwitchHome func(dest string) error
 }
 
 var providerName = map[string]string{
@@ -561,10 +562,18 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 	if v.Job != nil && v.Job.Kind == "fit-window" {
 		return
 	}
+	previewManual := func() bool {
+		var preview struct {
+			Manual bool `json:"manual"`
+		}
+		r := h.Call(context.Background(), []string{"game", "preview"})
+		return r.Decode(&preview) == nil && preview.Manual
+	}
 	var check func(left int)
 	check = func(left int) {
 		h.Go(func() func() {
 			time.Sleep(closeWait)
+			manual := previewManual()
 			return func() {
 				// 下一项已经开始：不关
 				game, self := want()
@@ -579,6 +588,10 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 					} else {
 						h.Post("已跳过「跑完关游戏 / 关助手」：助手繁忙或存在待确认操作。", nil)
 					}
+					return
+				}
+				if manual {
+					h.Post("已跳过「跑完关游戏 / 关助手」：正在手动接管游戏。", nil)
 					return
 				}
 				quit := func() {
@@ -603,6 +616,8 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 						Closed bool `json:"closed"`
 					}
 					ok := r.OK && r.Decode(&d) == nil && d.Closed
+					_, self := want()
+					manual := ok && self && previewManual()
 					return func() {
 						if !ok {
 							why := "关闭游戏失败（DMM 版需以管理员权限运行助手）"
@@ -618,6 +633,10 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 						s.device, s.deviceOK, s.probedAt = "游戏已关闭（点击重连）", &off, h.Now()
 						s.devMu.Unlock()
 						h.Post("已按设置自动关闭游戏。下次启动前请先手动打开游戏。", nil)
+						if manual {
+							h.Post("已跳过「跑完关助手」：正在手动接管游戏。", nil)
+							return
+						}
 						quit()
 					}
 				})
