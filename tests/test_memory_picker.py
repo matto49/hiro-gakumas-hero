@@ -1114,3 +1114,41 @@ def test_scan_says_why_when_page_limit_hit(tmp_path, monkeypatch):
     monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
     inv = mp.scan(ListPicker(ScrollList(copies=3)), tmp_path / "inv.json", max_pages=2)
     assert not inv["complete"] and "2 页" in (inv.get("aborted") or "")
+
+
+# ---------------------------------------------------------------- 片尾：最后一行下面是空白就是到底（12-08 一键全收集提速）
+
+
+@pytest.mark.fixtures
+def test_list_ended_when_blank_below_last_row():
+    """实机：列表到底时最后一行下面留着约 2 行高的空白底（18 次实机扫描 876 页帧核对过，只有真到底的页满足）。
+    列表中间：最后一个完整行下面紧接着露出下一行的上半截，不算到底。"""
+    lst = ScrollList()
+    lst.offset = lst.max_offset  # 滑到底：最后两行 + 下面空白
+    assert mp.list_ended(lst.shoot())
+    lst.offset = 0.6 * mp.ROW_PITCH  # 列表中间：最后一个完整行下面露出下一行的上半截
+    assert not mp.list_ended(lst.shoot())
+    for img in PAGES:  # 实机中间页
+        assert not mp.list_ended(img)
+
+
+@pytest.mark.fixtures
+def test_scan_ends_on_blank_bottom_without_more_swipes(tmp_path, monkeypatch):
+    """B5（12-08 Mac）：每片读完最后一页后，原起点 + 3 个备用起点各滑一次、都滑不动才判到底，每片白等约 10.6 s；
+    实机还常在到底后回弹多翻 1–2 页。最后一页下面已经是空白：读完直接判到底，不再滑。"""
+    lst = ScrollList(copies=2)
+    at_last_read = {}
+    picker = ListPicker(lst)
+    real = picker.select_checked
+
+    def select_checked(cell):
+        out = real(cell)
+        at_last_read["swipes"] = lst.swipes
+        return out
+
+    picker.select_checked = select_checked
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    inv = mp.scan(picker, tmp_path / "inv.json")
+    assert sorted(set(lst.read)) == all_cells(lst) and len(lst.read) == len(all_cells(lst))
+    assert inv["complete"] and inv["gaps"] == [] and not inv.get("aborted")
+    assert lst.swipes == at_last_read["swipes"]  # 读完最后一格后一次都没再滑
