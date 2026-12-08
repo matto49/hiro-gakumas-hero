@@ -139,7 +139,8 @@ def _dot_number(img) -> int | None:
     return n if 1 <= n <= DOTS_N and abs(pos - round(pos)) < 0.3 else None
 
 
-DOT_POLLS, DOT_GAP = 12, 0.1  # 点箭头后看圆点：最多看几帧、每帧隔多久（连拍 12-09：圆点 70–350 ms 就跳到新号）
+DOT_POLLS, DOT_GAP = 16, 0.1  # 点箭头后看圆点：最多看几帧、每帧隔多久（连拍 12-09：圆点 70–350 ms 就跳到新号）
+DOT_HOLD = 0.5  # 到号后圆点要稳住这么久才认（防晚到的第二次翻号；原来 OCR 等号变 + 读稳约 1.3 s 以上）
 MENU_BAND = (1060, 1130)  # 编成页底部「サポート編成 / メモリー編成」页签那条带（翻号时不变）
 MENU_BAND_DIFF = 8.0  # 两帧这条带平均像素差不超过这个算同一页
 
@@ -442,6 +443,9 @@ class Menu:
         self.dev = dev
         self.last_texts: list = []
         self._confirmed = None  # ensure_set 刚确认的 (读数, 那一帧的字)：下一次翻号前用底部圆点核对还在这号就不再读稳
+        # 点箭头后按底部圆点快速确认到号（_dots_reached）：只给只读扫描（formation_survey）打开；写编成照旧 OCR 等号变 + 读稳
+        #（复核 12-09：写错号会覆盖玩家的编成）
+        self.fast_steps = False
 
     def look(self):
         img = self.dev.shoot()
@@ -686,11 +690,11 @@ class Menu:
             step = 1 if number > cur else -1
             seen = getattr(self, "_last_img", None)
             self.dev.click(*ARROWS["next" if step > 0 else "prev"])
-            if (got := self._dots_reached(cur + step, seen)) is not None:
-                m, stable = got, True  # 圆点连续两帧到了、同一页，认页 OCR 也对上（12-09 提速：每步 OCR ≥3 → 1）
+            if getattr(self, "fast_steps", False) and (got := self._dots_reached(cur + step, seen)) is not None:
+                m, stable = got, True  # 圆点到号且稳住、同一页、认页对上（12-09 提速：每步 OCR ≥3 → 1）
                 continue
             for attempt in range(ARROW_RETRIES + 1):
-                if attempt or self._stable_number()[0]["number"] == cur:  # 第一下已经点过：没变才再点
+                if attempt:  # 第一下已经点过：照旧先等号变，等不到才再点（复核 12-09：别比原来更早补点）
                     self.dev.click(*ARROWS["next" if step > 0 else "prev"])
                 # DMM 后台点击偶尔丢一下（11-21：12→18 都翻了，18 这一下没反应）：编号没变就再点，最多 ARROW_RETRIES 次
                 try:
@@ -713,19 +717,23 @@ class Menu:
         raise FormationWriteError(f"点了 {SET_MAX_TAPS} 次箭头还没到编成 {number}")
 
     def _dots_reached(self, want: int, seen) -> dict | None:
-        """点箭头后等底部圆点（像素）连续两帧都是 want、底部页签带和点之前像同一页，再做一次 OCR 认页（read_menu）且读数也是 want：
-        返回那次读数。圆点读不出 / 没到 / OCR 对不上：返回 None，调用方照旧 OCR 等号变 + 读稳（不会少核对：读号本来就优先信圆点）。"""
-        hits = 0
+        """点箭头后等底部圆点（像素）到 want 并稳住 DOT_HOLD 秒（连续每帧都是 want、底部页签带和点之前像同一页），
+        再做一次 OCR 认页（read_menu 读数也是 want），认完再看一眼圆点还是 want：返回那次读数。
+        稳住窗口防「一下点击被算成两次、第二次晚一会儿才生效」（复核 12-09：只看两帧约 0.2 s 会把 18 当到了、实际停在 19）。
+        圆点读不出 / 没到 / 没稳住 / 认页对不上：返回 None，调用方照旧 OCR 等号变 + 读稳（读号本来就优先信圆点）。"""
+        held = 0.0
         for _ in range(DOT_POLLS):
             self.dev.sleep(DOT_GAP)
             img = self.dev.shoot()
             if _dot_number(img) == want and (seen is None or _same_menu_page(seen, img)):
-                hits += 1
-                if hits >= 2:
+                if held >= DOT_HOLD:
                     _, _, m = self.look()
-                    return m if m is not None and m["number"] == want else None
+                    if m is None or m["number"] != want or _dot_number(self.dev.shoot()) != want:
+                        return None
+                    return m
+                held += DOT_GAP
             else:
-                hits = 0
+                held = 0.0
         return None
 
     def _cached_number(self) -> tuple[dict, bool] | None:
