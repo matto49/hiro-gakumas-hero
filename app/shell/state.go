@@ -414,11 +414,12 @@ func (a *App) runArgs(label string, args []string, done func(ok bool)) {
 	if t == a.pages && a.d.PreviewStart != nil && len(args) >= 2 && args[0] == "run" && args[1] == "start" {
 		a.d.Run.Go(func() func() {
 			var card plugin.Card
+			var message *Message
 			r := a.d.PreviewStart(a.ctx, args, func(p hiroapi.Pending) {
 				a.d.Run.Post(func() {
 					card = ConfirmCard(p)
 					card["examCheck"] = examCheck{blocked: true, text: "正在检查考试出牌算法…"}
-					a.addTo(t, "agent", "", []plugin.Card{card})
+					message = a.addTo(t, "agent", "", []plugin.Card{card})
 				})
 			})
 			a.d.Run.Post(func() {
@@ -433,6 +434,7 @@ func (a *App) runArgs(label string, args []string, done func(ok bool)) {
 				if a.waiting(card) {
 					if ready {
 						card["examCheck"] = examCheck{text: *data.Warning, warn: true}
+						a.autoStart(message, card)
 					} else {
 						card["examCheck"] = examCheck{blocked: true, text: "考试出牌算法检查未完成，请取消后重试。", warn: true}
 					}

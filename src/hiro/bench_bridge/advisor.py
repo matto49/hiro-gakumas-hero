@@ -743,8 +743,9 @@ class BenchAdvisor:
                     self.deck = list(xc["deck"])
                 logger.info("[%s] 编成：%s 回合，审查基准 %s，倍率 %s，最大体力 %s，开局牌组 %d 张", self.label, xc["turns"], xc["crit"],
                             xc["permil_fixed"], xc["max_stamina"], len(self.deck))  # fmt: skip
+        self._pick_algo()
         ench = items = None
-        if self.algo is not None:
+        if self.round_algo is not None:
             try:
                 from hiro.bench_bridge.enchants import Enchants
 
@@ -753,13 +754,12 @@ class BenchAdvisor:
             except Exception as e:  # noqa: BLE001  没有主数据：持续效果不记
                 logger.info("持续效果记账不可用：%s: %s", type(e).__name__, e)
         self.tracker = ScreenTracker(self.deck, trend, enchants=ench, items=items)
-        self._pick_algo()
         self.began = False
         self._hif_began = False  # 搜索算法某步搜不了时临时用 H.I.F 的算法：它这一场 begin 过没有
         self.rng = random.Random(hash((self.label, round_no)) & 0xFFFFFFFF)
         self.stats = {"bench": 0, "rules": 0}
-        if self.algo is None:
-            logger.info("[%s] 考试出牌用规则：%s", self.label, self.load_error)
+        if self.round_algo is None:
+            logger.info("[%s] 考试出牌用规则：%s", self.label, self.round_note or self.load_error)
 
     def _pick_algo(self) -> None:
         """这一场用哪个算法：偶像之路用 HIRO_TOWER_ALGO（加载失败或没配置就用 H.I.F 的算法兜底，写明原因），其余用 H.I.F 的。"""
