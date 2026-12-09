@@ -363,6 +363,43 @@ def test_prepared_game_reuses_hub_without_restart(monkeypatch):
     assert calls == [{"op": "prepare_app"}]
 
 
+def test_dead_hub_waits_for_confirmation_before_rebuild(monkeypatch, tmp_path):
+    from hiro.devices import scrcpy_session as ss
+    from hiro.devices.scrcpy import ScrcpyDevice
+
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    monkeypatch.setattr(ScrcpyDevice, "_select_device", lambda _: None)
+    session = tmp_path / "session.json"
+    tasks = [(11, 42)]
+    calls = []
+
+    def find(*, serial, include_dead):
+        assert include_dead
+        return session, {"alive": False, "clients": 0, "display_id": 42}
+
+    def close(path, *, close_app):
+        assert path == session and close_app
+        calls.append("close")
+        tasks.clear()
+
+    monkeypatch.setattr(ScrcpyDevice, "_game_tasks", lambda _: tasks)
+    monkeypatch.setattr(ss, "find_active_session", find)
+    monkeypatch.setattr(ss, "close_session", close)
+    monkeypatch.setattr(ss, "acquire_session", lambda **_: (calls.append("pin"), {"serial": "USB-ONE"}, True))
+    assert sel.prepare()["confirmation_required"] is True
+    assert calls == []
+    assert sel.prepare(confirm_restart=True)["prepared"] is True
+    assert calls == ["close", "pin"]
+
+
+def test_mumu_requires_an_instance_address(hiro_home):
+    from types import SimpleNamespace
+
+    with pytest.raises(ValueError, match="MuMu 实例的 ADB 地址"):
+        sel.select(SimpleNamespace(home=hiro_home, current=None), {"backend": "mumu"})
+    assert sel.load(hiro_home) is None
+
+
 def test_device_start_failure_is_failed_not_left_running(hiro_home, monkeypatch):
     from hiro.cli import service
     from hiro.devices.base import DeviceUnavailable

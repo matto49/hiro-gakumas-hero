@@ -121,7 +121,10 @@ class Store:
             LEFT JOIN memory_slices m ON m.account=c.account AND m.slice=c.slice
             GROUP BY c.account
         """):
-            counts.setdefault(account, {}).setdefault("memories", {"count": count, "scanned_at": scanned_at})
+            library = counts.setdefault(account, {})
+            whole = library.get("memories")
+            if whole is None or scanned_at > whole["scanned_at"]:
+                library["memories"] = {"count": count, "scanned_at": scanned_at}
         libraries = []
         for account, data in self.db.execute(
             """
@@ -187,6 +190,28 @@ class Store:
                 return
             self._require_library(account)
             self.db.execute("INSERT OR REPLACE INTO device_libraries VALUES (?, ?)", (device, account))
+            self._migrate_legacy_profile(account)
+
+    def _migrate_legacy_profile(self, account: str) -> None:
+        if account != self._auto_account(None) or self.metadata("legacy_profile_migrated"):
+            return
+
+        from shutil import copyfile
+
+        from hiro.brain.formation_plan import CURRENT, USED_SLOTS
+        from hiro.cli.paths import account_directory
+
+        destination = account_directory(self.home, account)
+        sources = (self.home / CURRENT, self.home / USED_SLOTS, *(self.home / "plans").rglob("*.json"))
+        for source in sources:
+            target = destination / source.relative_to(self.home)
+            if not source.is_file() or target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp = target.with_suffix(".migrating")
+            copyfile(source, temp)
+            temp.replace(target)
+        self.db.execute("INSERT INTO meta VALUES ('legacy_profile_migrated', ?)", (account,))
 
     def _device_key(self) -> str | None:
         from hiro.devices.selection import library_device_key, load
@@ -250,6 +275,8 @@ class Store:
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                     (self._account_key("account_switched_at", device), str(time.time())),
                 )
+            if device is not None:
+                self._migrate_legacy_profile(producer_id)
         return changed and not bound
 
     def account_switched_at(self) -> float | None:

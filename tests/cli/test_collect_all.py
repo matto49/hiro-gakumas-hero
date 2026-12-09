@@ -52,10 +52,18 @@ def test_partial_collect_does_not_add_an_account_scan_for_selected_device(tmp_pa
     assert imported == ["supports"] and len(calls) == 1
 
 
-def test_failed_step_does_not_block_later_steps(tmp_path, capsys):
+def test_failed_step_does_not_block_later_steps(tmp_path, capsys, monkeypatch):
     """低等级账号设计（按步隔离）：一步失败不挡后面，全部跑完再汇总；有失败时任务以非 0 结束。"""
     calls, imported, runner, importer = _fake(fail_at=3)
-    assert collect_all.run(tmp_path, None, runner=runner, importer=importer) != 0
+    receipt = tmp_path / "verified-account"
+    monkeypatch.setenv("HIRO_JOB_ACCOUNT_FILE", str(receipt))
+
+    def import_with_account(kind, inv, source):
+        result = importer(kind, inv, source)
+        return {**result, "account": "ACCOUNT1"} if kind == "account" else result
+
+    assert collect_all.run(tmp_path, None, runner=runner, importer=import_with_account) != 0
+    assert receipt.read_text(encoding="utf-8") == "ACCOUNT1"
     assert imported == ["account", "idols", "formations", "memories"] and len(calls) == 5
     out = capsys.readouterr().out
     assert "第 3 步（支援卡）" in out and "完成 4 步" in out and "失败 1 步（支援卡）" in out

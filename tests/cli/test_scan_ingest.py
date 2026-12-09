@@ -78,3 +78,48 @@ def test_scan_memories_default_is_old_whole_list_scan(hiro_home, monkeypatch):
     assert "--slices" not in argv and "--incremental" not in argv and "--from-home" in argv
     monkeypatch.delenv("HIRO_MEMORY_SLICES", raising=False)
     assert "--slices" in KINDS["scan-memories"].argv({}, hiro_home)  # 缺省开
+
+
+def test_import_rejection_marks_successful_scan_failed(hiro_home, monkeypatch):
+    import json
+    import sys
+    import time
+
+    from hiro.cli.jobs import Kind
+    from hiro.cli.service import Manager
+    from hiro.cli.store import Store
+    from hiro.devices import scrcpy_session, selection
+
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    monkeypatch.setenv("HIRO_ADB", "TEST")
+    monkeypatch.setattr(scrcpy_session, "acquire_session", lambda **_: (hiro_home / "session", {}, True))
+    selection.save(hiro_home, {"backend": "scrcpy", "serial": "TEST"})
+    store = Store(hiro_home / "hiro.db")
+    store.switch_account("ACCOUNT1")
+    store.save_snapshot("account", [{"name": "Account 1"}], "fixture")
+    store.bind_library("serial:TEST", "ACCOUNT1")
+    store.db.close()
+    payload = json.dumps({"producer_id": "ACCOUNT2"})
+    kind = Kind(
+        "scan-test",
+        "测试",
+        lambda _p, d: [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(d / 'out.json')!r}).write_text({payload!r})",
+        ],
+        lambda _p: "测试扫描",
+        output="account",
+    )
+    job = Job(hiro_home, kind, {}, on_exit=Manager(hiro_home)._exited)
+    assert job.account == "ACCOUNT1"
+    job.start()
+    saved_job = job.dir / "job.json"
+    deadline = time.monotonic() + 5
+    while json.loads(saved_job.read_text(encoding="utf-8"))["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert job.state == "failed" and job.exit_code == 1
+    assert "与本设备绑定的资料库不一致" in job.reason
+    assert [e["type"] for e in job.events()][-2:] == ["import_failed", "failed"]
+    saved = json.loads((job.dir / "job.json").read_text(encoding="utf-8"))
+    assert saved["state"] == "failed" and saved["account"] == "ACCOUNT1"

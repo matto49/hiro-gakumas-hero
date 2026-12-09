@@ -3,28 +3,29 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 from hiro.cli.cmd_info import import_inventory
+
+
+def _failed(job, reason: str) -> None:
+    job.emit("import_failed", reason)
+    if job.exit_code == 0:
+        job.exit_code, job.reason = 1, reason
 
 
 def ingest(job) -> None:
     kind = job.kind.output
     p = job.dir / "out.json"
     if not p.is_file():
-        job.emit("import_failed", "扫描没有产出结果，信息库没有更新（看上面的日志）")
+        _failed(job, "扫描没有产出结果，信息库没有更新（看上面的日志）")
         return
     try:
         inv = json.loads(p.read_text(encoding="utf-8"))
         r = import_inventory(kind, inv, source=f"scan:{job.id}")
-    except (OSError, ValueError, KeyError) as e:
-        job.emit("import_failed", f"扫描结果导入失败：{e}")
+    except (OSError, ValueError, KeyError, sqlite3.Error) as e:
+        _failed(job, f"扫描结果导入失败：{e}")
         return
     if kind == "account" and r.get("account"):
         job.account = r["account"]
-    elif getattr(job, "device_key", None):
-        from hiro.cli.paths import profile
-
-        scope = profile(job.dir.parent.parent)
-        if scope.device == job.device_key:
-            job.account = scope.account
     job.emit("imported", f"已更新信息库：{r['count']} 条", kind=kind, count=r["count"])

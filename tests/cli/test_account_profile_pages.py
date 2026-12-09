@@ -29,9 +29,14 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
     st = Store(hiro_home / "hiro.db")
     st.switch_account("MAIN")
     st.save_snapshot("account", [{"name": "原账号"}], "fixture")
+    st.save_snapshot("supports", [{"id": "legacy"}], "fixture")
+    fp.record_slots(hiro_home, "hif", {"memory": 19})
     old = hiro_home / "jobs" / "01-old" / "job.json"
     old.parent.mkdir(parents=True)
     old.write_text(json.dumps({"account": "MAIN", "id": "01-old", "state": "done"}), encoding="utf-8")
+    unknown = hiro_home / "jobs" / "00-unknown" / "job.json"
+    unknown.parent.mkdir()
+    unknown.write_text('{"id":"00-unknown","state":"done"}', encoding="utf-8")
     other = hiro_home / "jobs" / "02-other-device" / "job.json"
     other.parent.mkdir()
     other.write_text(
@@ -55,7 +60,10 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
     st.switch_account("MAIN")
     main = paths.profile(hiro_home).directory
     assert main == hiro_home / "profiles" / "accounts" / "MAIN"
-    scoped_plan = fp.save_plan(main, plan, "hif")
+    scoped_plan = main / legacy.relative_to(hiro_home)
+    assert (main / fp.CURRENT).is_file()
+    assert fp.recorded_slots(main, "hif", "memory") == [19]
+    assert st.latest("supports")[1] == [{"id": "legacy"}]
     assert run_cli("plan", "show", "--idol", card, "--mode", "hif")[1]["data"]["path"] == str(scoped_plan)
     assert cmd_run.slot_written_by_us(hiro_home, "hif", "support", 18)
     assert [j["id"] for j in manager.status()["recent"]] == ["01-old"]
@@ -63,9 +71,26 @@ def test_plan_slots_and_history_follow_account_profile(hiro_home, run_cli, monke
     selection.save(hiro_home, tablet)
     st.switch_account("ALT")
     assert manager.status()["recent"] == [] and run_cli("plan", "show")[1]["error"]["code"] == "no_plan"
+    fp.forget_slot(main, "hif", "memory", 19)
     st.bind_library("serial:NEW", "MAIN")
     assert paths.profile(hiro_home).directory == main
+    assert fp.recorded_slots(main, "hif", "memory") == []  # 换绑不能把已撤销的登记迁回来
     assert run_cli("plan", "show")[1]["data"]["idol"]["name"] == "原账号"
     st.bind_library("serial:NEW", "")
     assert run_cli("plan", "show")[1]["error"]["code"] == "no_plan"
     st.db.close()
+
+
+def test_library_memory_count_follows_latest_scan(hiro_home):
+    store = Store(hiro_home / "hiro.db")
+    try:
+        store.switch_account("ACCOUNT1")
+        store.save_snapshot("memories", [{"name": "whole"}], "fixture", scanned_at="2026-12-08 12:00:00")
+        store.save_slice(
+            "test", [{"name": "one"}, {"name": "two"}], mode="full", complete=True, scanned_at="2026-12-08 13:00:00"
+        )
+        assert store.library_accounts()[0]["counts"]["memories"] == {"count": 2, "scanned_at": "2026-12-08 13:00:00"}
+        store.save_snapshot("memories", [{"name": "new whole"}], "fixture", scanned_at="2026-12-08 14:00:00")
+        assert store.library_accounts()[0]["counts"]["memories"] == {"count": 1, "scanned_at": "2026-12-08 14:00:00"}
+    finally:
+        store.db.close()

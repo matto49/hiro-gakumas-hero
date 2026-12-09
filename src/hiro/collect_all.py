@@ -152,12 +152,15 @@ def _one_step(
             try:
                 source = f"collect:{job_dir.name}:{kind}"
                 if kind == "account":
+                    from hiro.account_guard import record_verified_account
                     from hiro.cli.home import hiro_home
                     from hiro.cli.paths import plan_path, refresh_plan_default
 
                     home = hiro_home()
                     previous_plan = plan_path(home)
                     res = importer(k.output, inv, source=source)
+                    if account := res.get("account"):
+                        record_verified_account(account)
                     refresh_plan_default(home, previous_plan)
                 else:
                     res = importer(k.output, inv, source=source)

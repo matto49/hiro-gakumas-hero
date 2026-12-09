@@ -911,6 +911,7 @@ class Job:
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        self.account_file = self.dir / "verified-account"
         from hiro.devices.selection import library_device_key, load
 
         selected = load(home)
@@ -1099,7 +1100,13 @@ class Job:
             env["HIRO_RESCUE_LLM"] = "0"
         env.update({"HIRO_PAUSE_FLAG": str(self.flag), "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"})
         # 模型用量流水账（hiro.usage.ledger）：写到 HIRO_HOME/usage，每行带任务编号（设计稿 §1）
-        env.update({"HIRO_JOB_ID": self.id, "HIRO_HOME": str(self.work.parent)})
+        env.update(
+            {
+                "HIRO_JOB_ID": self.id,
+                "HIRO_HOME": str(self.work.parent),
+                "HIRO_JOB_ACCOUNT_FILE": str(self.account_file),
+            }
+        )
         env.setdefault("HIRO_CALIB_DIR", str(self.dir / "calib"))  # 排查截图跟着任务走（hiro.imgio.calib_root）
         # 实时画面（hiro.devices.base.live_tap）：所有任务都有，不只初 / N.I.A
         env["HIRO_LIVE_DIR"] = str(self.dir / "live")
@@ -1283,11 +1290,14 @@ class Job:
         if self._on_exit:  # 扫描结果入库等收尾：在结束事件之前做完，跟事件流的客户端看到结束时信息库已经更新
             try:
                 self._on_exit(self)
-            except Exception as e:  # noqa: BLE001 收尾出错不影响任务状态
-                self.emit("import_failed", f"收尾出错：{e}")
+            except Exception as e:  # noqa: BLE001 任务收尾必须记录失败并退出
+                reason = f"收尾出错：{e}"
+                self.emit("import_failed", reason)
+                if self.kind.output and self.exit_code == 0:
+                    self.exit_code, self.reason = 1, reason
         # 先写结束事件、再改状态：客户端读到结束状态时，结束事件（含失败原因）一定已经在事件流里
         with self._end_lock:
-            self._finish(code, tail, recent)
+            self._finish(self.exit_code, tail, recent)
         try:
             self._save()
         except OSError as e:  # 磁盘满（N147）：内存里的状态已经是结束了，跟流的客户端照样看得到；记一句，线程正常收尾
@@ -1306,7 +1316,7 @@ class Job:
             self.emit("done", result or "完成")
             self.state = "done"
         else:
-            self.reason = failure_reason([*tail, *recent])
+            self.reason = self.reason or failure_reason([*tail, *recent])
             # 日常有一项出错时退出码是 1，但别的项（含已买 / 已抽的）做了什么照样要看得到：界面显示的是 reason，接在后面（#122 review）
             result = next((t.strip()[3:] for t in reversed(recent) if t.strip().startswith("结果：")), None)
             if result:  # 原因没认出来时也留着做了的（CodeRabbit #198）

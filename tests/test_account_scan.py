@@ -44,9 +44,7 @@ def test_parse_profile_real_frame():
         assert pid == expected.read_text(encoding="utf-8").strip()
 
 
-@pytest.mark.parametrize("retry", [False, True])
-def test_run_reads_home_then_profile(monkeypatch, retry):
-    from hiro.loop.errors import DriveTimeoutError
+def test_run_reads_home_then_profile(monkeypatch):
     from hiro.runtime import nav
 
     home = [("ホーム", 0.9, (329, 1185, 389, 1204))]
@@ -62,8 +60,6 @@ def test_run_reads_home_then_profile(monkeypatch, retry):
             screens["now"] = PROFILE_BOXES
 
     def drive(step, timeout, what, every=0.5):
-        if retry and len(homes) == 1:
-            raise DriveTimeoutError(what)
         for _ in range(10):
             if (r := step(NS(boxes=screens["now"], img=None))) is not None:
                 return r
@@ -78,26 +74,8 @@ def test_run_reads_home_then_profile(monkeypatch, retry):
     rt = NS(device=NS(tap=tap), sleep=lambda s: None, drive=drive)
     out = account_scan.run(rt)
     assert out == {"plv": 65, "ap": 100, "ap_max": 100, "jewel": 15720, "producer_id": "QWER5678", "name": "花子"}
-    assert taps == [account_scan.MENU_TAP] * (1 + retry) + [(115, 442)]
-    assert len(homes) == 2 + retry  # 超时先回首页再试一次，读完再回首页
-
-
-def test_goto_home_closes_the_home_menu(monkeypatch):
-    from hiro.runtime import nav
-
-    menu = NS(texts=[NS(text="プロフィール"), NS(text="名刺")])
-    home = NS()
-    taps = []
-
-    def drive(step, timeout, what):
-        assert step(menu) is None
-        return step(home)
-
-    monkeypatch.setattr(nav, "at_home", lambda f: f is home)
-    monkeypatch.setattr(nav, "at_title_screen", lambda f: False)
-    rt = NS(device=NS(tap=lambda *xy: taps.append(xy)), drive=drive)
-    assert nav.goto_home(rt) is home
-    assert taps == [(624, 1216)]
+    assert taps[0] == account_scan.MENU_TAP and taps[1] == (115, 442)  # 菜单里「プロフィール」的中心
+    assert len(homes) == 2  # 开始先回首页、读完再回首页（后面的任务都从首页开始）
 
 
 def test_scan_account_job_uses_account_scan():

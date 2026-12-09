@@ -27,6 +27,14 @@ class Profile:
         return not job.get("account") and job.get("device_key") == self.device
 
 
+def _profile_directory(home: Path, kind: str, key: str) -> Path:
+    return home / "profiles" / kind / re.sub(r"[^A-Za-z0-9._-]", "_", key)
+
+
+def account_directory(home: Path, account: str) -> Path:
+    return _profile_directory(home, "accounts", account)
+
+
 def profile(home: Path) -> Profile:
     """按当前资料库决定目录；同账号共用目录，尚未识别时使用本设备目录。"""
     from hiro.cli.store import Store
@@ -44,9 +52,8 @@ def profile(home: Path) -> Profile:
             account = store.current_account()
         finally:
             store.db.close()
-    kind, key = ("accounts", account) if account else ("devices", device)
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", key)
-    return Profile(home / "profiles" / kind / name, account, device)
+    directory = account_directory(home, account) if account else _profile_directory(home, "devices", device)
+    return Profile(directory, account, device)
 
 
 def plan_path(home: Path) -> Path:

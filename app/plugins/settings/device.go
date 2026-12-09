@@ -269,6 +269,9 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host, wizard bool) {
 			kit.Note(c, p.data.SearchError)
 		}
 		if androidBackend(p.draft.Backend) {
+			if p.draft.Backend == "mumu" && p.draft.Serial == "" {
+				kit.Note(c, "请选择 MuMu 实例，或手动输入它的 ADB 地址，例如 127.0.0.1:16384。")
+			}
 			kit.Disclosure(c, "manual-device-address", "手动输入设备地址", "", &p.manualAddress, func() {
 				ui.TextInput(c, &p.draft.Serial).Placeholder("ADB 序列号或已配对的无线地址，例如 192.168.1.10:5555").FillWidth()
 			})
@@ -288,7 +291,7 @@ func (s *S) deviceSelection(c *ui.Context, h plugin.Host, wizard bool) {
 
 		ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
 			ready := p.draft.Backend != "" && p.draft.Backend != "auto" &&
-				(p.draft.Serial != "" || p.draft.Backend == "mumu" || p.draft.Backend == "leidian" || !androidBackend(p.draft.Backend))
+				(p.draft.Serial != "" || p.draft.Backend == "leidian" || !androidBackend(p.draft.Backend))
 			if kit.Secondary(c, "使用此设备").Disabled(!ready || p.busy || p.prompt.Busy || s.probing || h.LiveJob() != "" || h.Pending()).Clicked() {
 				s.saveDevice(h)
 			}

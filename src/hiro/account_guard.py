@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,11 @@ def _similar(a: str, b: str) -> bool:
         return sum(x != y for x, y in zip(a, b, strict=True)) == 1
     short, long_ = sorted((a, b), key=len)
     return any(long_[:i] + long_[i + 1 :] == short for i in range(len(long_)))
+
+
+def record_verified_account(account: str) -> None:
+    if path := os.environ.get("HIRO_JOB_ACCOUNT_FILE"):
+        Path(path).write_text(account, encoding="utf-8")
 
 
 def _exec(argv: list[str]) -> int:
@@ -146,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     previous_plan = plan_path(home)
     import_inventory("account", {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **got}, source="account_guard")
     refresh_plan_default(home, previous_plan)
+    if before is None or before == pid or keep_going:
+        record_verified_account(pid)
     if before is None or before == pid:
         logger.info("开局前核对账号：%s%s", pid, "（第一次识别，记下）" if before is None else "")
         return _exec(inner)

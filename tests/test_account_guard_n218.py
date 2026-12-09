@@ -26,8 +26,11 @@ def test_same_account_starts(monkeypatch, tmp_path):
 
 
 def test_first_seen_account_recorded_and_starts(monkeypatch, tmp_path):
+    receipt = tmp_path / "verified-account"
+    monkeypatch.setenv("HIRO_JOB_ACCOUNT_FILE", str(receipt))
     rc, calls, acc = _run(monkeypatch, tmp_path, None, "LHLB56ZP")
     assert rc == 0 and calls and acc == "LHLB56ZP"
+    assert receipt.read_text(encoding="utf-8") == acc
 
 
 def test_switched_account_switches_store_and_stops(monkeypatch, tmp_path, capsys):

@@ -87,7 +87,12 @@ def test_after_job_and_prune_follow_settings(home):
     import os
 
     os.utime(logs / "old.log", (old, old))
+    profile_plan = home / "profiles/accounts/ACCOUNT1/formation-plan.json"
+    profile_plan.parent.mkdir(parents=True)
+    profile_plan.write_text("{}", encoding="utf-8")
+    os.utime(profile_plan, (old, old))
     storage.prune(home)
+    assert profile_plan.is_file()
     assert not (home / "jobs/20261118-100000-old/frames").exists() and not (logs / "old.log").exists()
     assert (home / "work/traces/20261118-100000-old/steps.jsonl").exists()
     (home / "settings.json").write_text(json.dumps({"shots": "all"}), encoding="utf-8")

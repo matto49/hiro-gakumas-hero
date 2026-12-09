@@ -225,6 +225,8 @@ def select(manager, body: dict) -> dict:
     from .scrcpy_session import find_active_session, is_scrcpy_device
 
     target = validate(body)
+    if target["backend"] == "mumu" and not target["serial"]:
+        raise ValueError("请填写该 MuMu 实例的 ADB 地址，例如 127.0.0.1:16384")
     switching = load(manager.home) != target
     library = body.get("library")
     if not switching and library is None:
@@ -264,9 +266,13 @@ def prepare(*, confirm_restart: bool = False) -> dict:
         return {"prepared": False}
     device = ScrcpyDevice()
     device._select_device()
-    found = find_active_session(serial=device.serial)
+    found = find_active_session(serial=device.serial, include_dead=True)
     tasks = device._game_tasks()
-    on_target = found is not None and tasks and all(display == found[1].get("display_id") for _, display in tasks)
+    on_target = (
+        found is not None
+        and found[1].get("alive") is not False
+        and all(display == found[1].get("display_id") for _, display in tasks)
+    )
     if tasks and not on_target:
         if not confirm_restart:
             return {
@@ -287,6 +293,8 @@ def prepare(*, confirm_restart: bool = False) -> dict:
             if time.monotonic() >= deadline:
                 raise DeviceUnavailable("等待旧游戏退出超时")
             time.sleep(0.1)
+    elif found is not None and found[1].get("alive") is False:
+        close_session(found[0], close_app=False)
     _path, info, created = acquire_session(pin=True, persistent=True)
     if not created:
         response = _rpc_once(info, {"op": "prepare_app"}, timeout=20)
