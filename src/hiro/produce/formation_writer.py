@@ -97,9 +97,11 @@ def _wait(dev: Device, read, ok, tries: int = 12, delay: float = 0.4):
 # ------------------------------------------------------------------ 支援卡（第 2 步）
 
 LIST_SWIPE = (360, 960, 360, 685)  # 选择列表上滑约 2 行（同 tools.support_inventory，实机扫描验证过）
-LIST_SWIPE_DURATION, LIST_SETTLE = 1.0, 1.2
-LIST_MAX_SCREENS = 12
-LIST_TOP_SWIPES = 6
+# N291 重开（12-09 第 62 张，066c17a 实机）：DMM 上名义 1.0 s 的滑动每一步都要挪窗口，实际 2–3 s，起步太慢被游戏当成长按、
+# 打开起点那张卡的详情页；0.3 s + 终点停 0.3 s 再松手（同 tool_device.LIST_HOLD_S）正常滚、不开详情页
+LIST_SWIPE_DURATION, LIST_SWIPE_HOLD, LIST_SETTLE = 0.3, 0.3, 1.2
+LIST_MAX_SCREENS = 20  # 每页最多往下滑几屏（0.3 s + hold 一下约 1.8 行，一页 20 来行；到底会提前停）
+LIST_TOP_SWIPES = 20  # 回顶最多滑几下（滑到列表不动就停）
 
 
 def _list_to_top(dev: Device, read_list) -> dict:
@@ -113,10 +115,36 @@ def _list_to_top(dev: Device, read_list) -> dict:
         dev.click(*r["controls"]["prev"])
         dev.sleep(1.5)
         r = read_list(dev.shoot()) or r
+    # 一直往回滑到列表不动为止（N291 重开：0.3 s + hold 没有惯性，一下只滚约 1.8 行；原来固定 6 下回不到一页 20 来行的列表顶）
+    prev = [c.get("support_card_id") for c in r.get("cards") or []]
     for _ in range(LIST_TOP_SWIPES):
-        dev.swipe(LIST_SWIPE[0], LIST_SWIPE[3], LIST_SWIPE[2], LIST_SWIPE[1], LIST_SWIPE_DURATION)
-    dev.sleep(0.8)
+        dev.swipe(LIST_SWIPE[0], LIST_SWIPE[3], LIST_SWIPE[2], LIST_SWIPE[1], LIST_SWIPE_DURATION, LIST_SWIPE_HOLD)
+        dev.sleep(0.8)
+        now = read_list(dev.shoot())
+        if now is None:
+            break
+        ids = [c.get("support_card_id") for c in now.get("cards") or []]
+        r = now
+        if ids == prev:
+            break
+        prev = ids
     return read_list(dev.shoot()) or r
+
+
+SUPPORT_DETAIL_BACK = (300, 1212)  # 支援卡详情页底部「⌂ ? ≪」那一条的「≪」（12-09 Windows DMM 实机帧）
+LIST_DETAIL_RECOVER_MAX = 2  # 列表里滑动被当成长按、误开详情页：最多退回几次
+
+
+def support_detail_open(dev: Device, img) -> bool:
+    """画面是支援卡详情页（列表里长按一张卡打开的：「Lv強化」「上限解放」按钮 + サポートイベント / アビリティ）。"""
+    if dev.ocr is None or img is None:
+        return False
+    texts = [t for t, *_ in dev.ocr(img)]
+
+    def has(word: str) -> bool:
+        return any(word in t for t in texts)
+
+    return has("上限解放") and (has("強化") or has("サポートアビリティ") or has("サポートイベント"))
 
 
 def find_support_tile(cards: list[dict], target: str) -> dict | None:
@@ -131,6 +159,7 @@ def pick_support(dev: Device, target: str, *, read_list) -> None:
     r = _list_to_top(dev, read_list)
     controls = r["controls"]
     pages = r.get("pages") or 1
+    recovers = 0
     for page in range(1, pages + 1):
         seen_screens, last = 0, None
         next_progress = monotonic()
@@ -140,7 +169,16 @@ def pick_support(dev: Device, target: str, *, read_list) -> None:
                 next_progress = now + SEARCH_PROGRESS_S
             img = dev.shoot()
             r = read_list(img)
+            if r is None and recovers < LIST_DETAIL_RECOVER_MAX and support_detail_open(dev, img):
+                # N291（12-09 Windows 第 61 张）：游戏卡顿时列表里的滑动被当成长按，打开了另一张卡的详情页。点「≪」回列表接着找
+                recovers += 1
+                dev.snap(img, f"support-detail-longpress-{recovers}")
+                logger.warning("支援卡列表：滑动被当成长按、打开了卡的详情页，点「≪」回列表（第 %d 次）", recovers)
+                dev.click(*SUPPORT_DETAIL_BACK)
+                img, r = _wait(dev, read_list, lambda r: True, tries=6, delay=0.5)
+                last = None  # 那一下没滑动：回来多半还是原来这一屏，别当成「到底」，重滑
             if r is None:
+                dev.snap(img, "support-list-gone")
                 raise FormationWriteError("支援卡选择列表中途消失")
             tile = find_support_tile(r["cards"], target)
             if tile is not None:
@@ -165,7 +203,7 @@ def pick_support(dev: Device, target: str, *, read_list) -> None:
             if ids == last:
                 break  # 到底
             last = ids
-            dev.swipe(*LIST_SWIPE, LIST_SWIPE_DURATION)
+            dev.swipe(*LIST_SWIPE, LIST_SWIPE_DURATION, LIST_SWIPE_HOLD)
             dev.sleep(LIST_SETTLE)
             seen_screens += 1
         if page < pages:

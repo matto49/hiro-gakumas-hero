@@ -451,7 +451,7 @@ class Menu:
         img = self.dev.shoot()
         self._last_img = img  # ensure_set 缓存确认时存下这一帧底部页签那条带（_same_menu_page）
         texts = _texts(img, self.dev.ocr)
-        if dw.is_download(t for t, _ in texts):
+        if dw.is_loading(t for t, _ in texts):
             # N288（12-08 MuMu 新装）：第一次进菜单游戏还要下资源，整屏「データダウンロード中」；原来几秒后就「游戏不在首页」
             holder: dict = {}
 
@@ -1161,6 +1161,6 @@ def tool_device(d) -> Device:
     from hiro.produce.formation_writer import Device as WriterDevice
     from hiro.vision.ocr import screen_texts
 
-    return WriterDevice(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
+    return WriterDevice(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None, hold=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3, hold=hold or 0.0),
                         ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=sleep,
                         calib=_calib_writer(), type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip

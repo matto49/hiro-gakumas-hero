@@ -95,7 +95,7 @@ class FakeGame:
             if hit and self.select_works:
                 self.selected = hit
 
-    def swipe(self, x1, y1, x2, y2, dur=None):
+    def swipe(self, x1, y1, x2, y2, dur=None, hold=None):
         if y1 > y2:
             self.screen = min(self.screen + 1, len(self.pages[self.page]) - 1)
         else:
@@ -1032,3 +1032,170 @@ def test_empty_formation_menu_real_frame_counts_as_on_menu():
     ocr = lambda im: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(im)]  # noqa: E731
     assert not any(r.get("known") for r in fm.read_memory_icons(img))
     assert fw._on_menu(fw.Device(shoot=None, click=None, swipe=None, ocr=ocr), img)
+
+
+# ---------------------------------------------------------------- N291：列表里滑动被当成长按、误开支援卡详情页
+
+
+def _longpress_list(monkeypatch, *, detail_frames=1, detail_texts=("Lv強化", "上限解放", "サポートアビリティ")):
+    """支援卡列表两屏：第 1 屏没有目标，往下滑一次；那一下被当成长按，打开了另一张卡的详情页（detail_frames 次），
+    点「≪」回到列表（这时已经滑到第 2 屏）。"""
+    clicks, swipes = [], []
+    state = {"view": "list1", "detail_left": detail_frames}
+    controls = {"cancel": (130, 1180), "decide": (590, 1180), "next": (680, 700)}
+    screens = {
+        "list1": [{"support_card_id": "s_card-x", "center": (140, 700), "partial": False, "selected": False}],
+        "list2": [{"support_card_id": "s_card-2-0007", "center": (360, 700), "partial": False, "selected": False}],
+    }
+
+    def read_list(img):
+        if img not in screens:
+            return None
+        sel = state.get("picked")
+        cards = [{**c, "selected": c["support_card_id"] == sel} for c in screens[img]]
+        return {"cards": cards, "controls": controls, "pages": 1}
+
+    def shoot():
+        return state["view"]
+
+    def swipe(*a):
+        swipes.append(a)
+        if state["view"] == "list1":
+            state["view"] = "detail" if state["detail_left"] > 0 else "list2"
+
+    def click(x, y):
+        clicks.append((x, y))
+        if state["view"] == "detail" and (x, y) == fw.SUPPORT_DETAIL_BACK:
+            state["detail_left"] -= 1
+            state["view"] = "list2" if state["detail_left"] <= 0 else "list1"
+        elif (x, y) == (360, 700):
+            state["picked"] = "s_card-2-0007"
+
+    def ocr(img):
+        return [(t, 1.0, (0, 0, 1, 1)) for t in detail_texts] if img == "detail" else []
+
+    monkeypatch.setattr(fw, "_list_to_top", lambda dev, rl: {"controls": controls, "pages": 1})
+    dev = fw.Device(shoot=shoot, click=click, swipe=swipe, ocr=ocr, sleep=lambda s: None)
+    return dev, read_list, clicks, state
+
+
+def test_pick_support_backs_out_of_a_detail_page_opened_by_long_press(monkeypatch):
+    """N291（12-09 Windows 第 61 张）：写支援卡第 2 格时在列表里往下滑找卡，这一下被游戏当成长按，打开了另一张卡的详情页
+    （Lv強化 / 上限解放），原来直接报「支援卡选择列表中途消失」停下。认出详情页就点「≪」回列表接着找。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch)
+    fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert fw.SUPPORT_DETAIL_BACK in clicks and (360, 700) in clicks and clicks[-1] == (590, 1180)
+
+
+def test_pick_support_stops_when_detail_keeps_coming_back(monkeypatch):
+    """误开详情页最多退回 2 次；再开就照旧停下（不在详情页上反复点）。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch, detail_frames=5)
+    with pytest.raises(fw.FormationWriteError, match="中途消失"):
+        fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert clicks.count(fw.SUPPORT_DETAIL_BACK) == fw.LIST_DETAIL_RECOVER_MAX
+
+
+def test_pick_support_does_not_tap_back_on_an_unknown_screen(monkeypatch):
+    """列表不见了、但画面不像支援卡详情页（别的弹窗 / 回到了编成页）：不点「≪」的位置，照旧停下。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch, detail_texts=("お知らせ",))
+    with pytest.raises(fw.FormationWriteError, match="中途消失"):
+        fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert fw.SUPPORT_DETAIL_BACK not in clicks
+
+
+def test_support_detail_page_recognized_on_real_frame():
+    import os
+    from pathlib import Path
+
+    from hiro.vision.ocr import screen_texts
+
+    import cv2
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "support"
+        / "support-detail-longpress-dmm-20261209.jpg"
+    )
+    if not p.exists():
+        pytest.skip("需要实机截图 support/support-detail-longpress-dmm-20261209.jpg")
+    img = cv2.resize(cv2.imread(str(p)), (720, 1280))
+    dev = fw.Device(shoot=lambda: img, click=lambda *a: None, swipe=lambda *a: None,
+                    ocr=lambda im: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(im)], sleep=lambda s: None)  # fmt: skip
+    assert fw.support_detail_open(dev, img)
+
+
+# ---------------------------------------------------------------- N291 重开：列表滑动太慢被当成长按
+
+
+def test_support_list_swipes_fast_with_hold(monkeypatch):
+    """N291 重开（12-09 第 62 张；066c17a 实机：DMM 上名义 1.0 s 的滑动实际 2–3 s，起步太慢被当成长按、打开详情页；
+    0.3 s + 终点停 0.3 s 正常滚、不开详情页）。写编成在支援卡列表里的滑动（回顶 + 往下找）一律 0.3 s + hold。"""
+    g = FakeGame(["a", "b", "x", "y", "e"], [[["c", "d"], ["f", "g"]]])
+    calls = []
+    real = g.swipe
+
+    def swipe(x1, y1, x2, y2, dur=None, hold=None):
+        calls.append((dur, hold))
+        real(x1, y1, x2, y2, dur)
+
+    g.swipe = swipe
+    g.view, g.open_slot = "list", 0  # 列表已经从第 1 格打开（pick_support 的前提）
+    dev = g.device()
+    fw.pick_support(dev, "g", read_list=g.read_list)
+    assert calls and all(c == (fw.LIST_SWIPE_DURATION, fw.LIST_SWIPE_HOLD) for c in calls)
+    assert fw.LIST_SWIPE_DURATION <= 0.3 and fw.LIST_SWIPE_HOLD > 0
+
+
+def test_tool_device_passes_hold_through():
+    """写编成的设备包装把 hold 传给真设备（原来只传 duration，hold 丢了）。"""
+    from types import SimpleNamespace
+
+    from hiro.produce import formation_menu as fm
+
+    got = []
+    d = SimpleNamespace(screenshot=lambda: None, tap=lambda x, y: None, swipe=lambda *a, **k: got.append(k))
+    dev = fm.tool_device(d)
+    dev.swipe(1, 2, 3, 4, 0.3, 0.3)
+    dev.swipe(1, 2, 3, 4)
+    assert got[0] == {"duration": 0.3, "hold": 0.3} and got[1] == {"duration": 0.3, "hold": 0.0}
+
+
+def test_list_to_top_keeps_swiping_until_the_list_stops():
+    """N291 重开：滑动改成 0.3 s + hold 后没有惯性，一下只滚约 1.8 行（066c17a 实机：滚动 ≈ 拖动 × 0.89），
+    原来固定往回滑 6 下（约 11 行）回不到一页 20 来行的列表顶。现在一直往回滑到列表不动为止（有上限）。"""
+    state = {"screen": 15}
+    controls = {"cancel": (130, 1180), "decide": (590, 1180), "next": (680, 700)}
+
+    def read_list(img):
+        return {"cards": [{"support_card_id": f"s{state['screen']}"}], "controls": controls, "pages": 1, "page": 1}
+
+    def swipe(x1, y1, x2, y2, dur=None, hold=None):
+        if y1 < y2:  # 往回滑
+            state["screen"] = max(0, state["screen"] - 1)
+
+    dev = fw.Device(shoot=lambda: state["screen"], click=lambda *a: None, swipe=swipe, sleep=lambda s: None)
+    r = fw._list_to_top(dev, read_list)
+    assert state["screen"] == 0 and r["cards"][0]["support_card_id"] == "s0"
+
+
+def test_opening_rental_device_passes_hold_to_runtime_device():
+    """开局第 2 步自动编成（HIRO_FORMATION_AUTOFIX=1）用 opening._RentalDevice 包一层：支援卡列表滑动带 hold（#527），
+    原来它的 swipe 只收 duration，fix_support → pick_support 一滑就 TypeError。"""
+    from types import SimpleNamespace
+
+    from hiro.produce import formation_writer as fw
+    from hiro.runtime.opening import _RentalDevice
+
+    calls = []
+    rt = SimpleNamespace(
+        device=SimpleNamespace(swipe=lambda *a, **k: calls.append((a, k))),
+        screen=SimpleNamespace(shot=lambda: SimpleNamespace(img=None)),
+    )
+    dev = _RentalDevice(rt)
+    wd = fw.Device(shoot=dev.screenshot, click=dev.click, swipe=dev.swipe, sleep=lambda _: None)
+    wd.swipe(*fw.LIST_SWIPE, fw.LIST_SWIPE_DURATION, fw.LIST_SWIPE_HOLD)
+    wd.swipe(1, 2, 3, 4)
+    assert calls == [
+        (fw.LIST_SWIPE, {"duration": fw.LIST_SWIPE_DURATION, "hold": fw.LIST_SWIPE_HOLD}),
+        ((1, 2, 3, 4), {"duration": 0.3, "hold": 0.0}),
+    ]
