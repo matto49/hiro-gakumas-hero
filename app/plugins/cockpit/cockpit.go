@@ -214,6 +214,40 @@ func activityText(e plugin.JobEvent) string {
 	return tidyProgress(e.Text)
 }
 
+var tracebackException = regexp.MustCompile(`^[\pL_][\pL\pN_.]*(:|$)`)
+
+// tracebackLogs 按日志顺序识别整段 Python 堆栈，只供界面略过，不改原始事件。
+func tracebackLogs(events []plugin.JobEvent) map[int]bool {
+	var hidden map[int]bool
+	inTraceback := false
+	for _, e := range events {
+		if e.Type != "log" {
+			continue
+		}
+		var hide bool
+		switch {
+		case e.Text == "Traceback (most recent call last):":
+			inTraceback, hide = true, true
+		case e.Text == "During handling of the above exception, another exception occurred:",
+			e.Text == "The above exception was the direct cause of the following exception:":
+			hide = true
+		case inTraceback:
+			if strings.HasPrefix(e.Text, " ") || strings.HasPrefix(e.Text, "\t") {
+				hide = true
+			} else {
+				inTraceback, hide = false, tracebackException.MatchString(e.Text)
+			}
+		}
+		if hide {
+			if hidden == nil {
+				hidden = make(map[int]bool)
+			}
+			hidden[e.Seq] = true
+		}
+	}
+	return hidden
+}
+
 // activeUpdate 按发生时间取当前状态。
 func activeUpdate(v *plugin.JobView) plugin.JobEvent {
 	if v == nil {
@@ -224,8 +258,9 @@ func activeUpdate(v *plugin.JobView) plugin.JobEvent {
 			return e
 		}
 	}
+	hidden := tracebackLogs(v.Events)
 	return v.LatestEvent(func(e plugin.JobEvent) bool {
-		return e.Type == "progress" || e.Type == "log" && activityText(e) != ""
+		return e.Type == "progress" || e.Type == "log" && !hidden[e.Seq] && activityText(e) != ""
 	})
 }
 

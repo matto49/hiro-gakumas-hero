@@ -697,11 +697,12 @@ func logRows(v *plugin.JobView, n int) []plugin.JobEvent {
 	if v == nil {
 		return nil
 	}
+	hidden := tracebackLogs(v.Events)
 	var out []plugin.JobEvent
 	last := ""
 	for i := len(v.Events) - 1; i >= 0 && len(out) < n; i-- {
 		e := v.Events[i]
-		if e.Type != "log" && e.Type != "progress" {
+		if hidden[e.Seq] || e.Type != "log" && e.Type != "progress" {
 			continue
 		}
 		t := activityText(e)

@@ -621,6 +621,73 @@ func TestStatusSliceProgress(t *testing.T) {
 	}
 }
 
+func TestStatusHidesPythonTracebackButKeepsFailureSummary(t *testing.T) {
+	// Python 3.12 实际输出：截图超时，先转成连接异常，处理时又出错。
+	const trace = `Traceback (most recent call last):
+  File "scan_supports.py", line 6, in scan
+    frame = screenshot()
+            ^^^^^^^^^^^^
+  File "scan_supports.py", line 2, in screenshot
+    raise TimeoutError("adb exec-out timed out")
+TimeoutError: adb exec-out timed out
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "scan_supports.py", line 11, in <module>
+    result = scan()
+             ^^^^^^
+  File "scan_supports.py", line 8, in scan
+    raise ConnectionError("device is offline") from exc
+ConnectionError: device is offline
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "scan_supports.py", line 13, in <module>
+    raise RuntimeError("could not read support cards")
+RuntimeError: could not read support cards`
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Job.Kind, v.Job.Summary = "scan-supports", "扫描支援卡"
+	const summary = "读取支援卡失败，设备已断开"
+	const reason = "和设备的 adb 连接断了，请重连后重试"
+	v.Events = []plugin.JobEvent{
+		{Seq: 0, T: 1, Type: "log", Text: "正在读取支援卡列表"},
+		{Seq: 1, T: 2, Type: "log", Text: "[2026-12-09 08:00:00,000] [ERROR] [hiro.scan] " + summary},
+	}
+	for _, line := range strings.Split(trace, "\n") {
+		if line == "" { // Job._pump 不发空行
+			continue
+		}
+		seq := len(v.Events)
+		v.Events = append(v.Events, plugin.JobEvent{Seq: seq, T: float64(seq + 1), Type: "log", Text: line})
+		if got := activeUpdate(v); got.Seq != 1 {
+			t.Fatalf("堆栈还在输出时不应盖掉当前进度：%q", got.Text)
+		}
+	}
+	if rows := logRows(v, 5); len(rows) != 2 || rows[0].Text != "正在读取支援卡列表" || rows[1].Text != summary {
+		t.Fatalf("进度记录应保留两条普通日志：%+v", rows)
+	}
+	v.State, v.Job.State, v.Job.Reason = "failed", "failed", reason
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "job:j7") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("进度记录") || !tt.HasText(summary) || !tt.HasText(reason) {
+		t.Fatalf("失败页缺少可读的进度或原因：%q", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		for _, fragment := range []string{"Traceback", "scan_supports.py", "^^^^", "exception was the direct cause", "During handling", "could not read support cards"} {
+			if strings.Contains(text, fragment) {
+				t.Errorf("失败页不该显示 traceback：%q", text)
+			}
+		}
+	}
+	v.Events = append(v.Events, plugin.JobEvent{Seq: len(v.Events), T: 100, Type: "log", Text: "正在检查设备连接"})
+	if got := activeUpdate(v); got.Text != "正在检查设备连接" {
+		t.Fatalf("堆栈后的普通日志应照常显示：%q", got.Text)
+	}
+}
+
 func TestSliceLine(t *testing.T) {
 	for _, c := range []struct {
 		in, title, rest string
