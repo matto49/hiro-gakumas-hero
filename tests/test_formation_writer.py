@@ -1154,3 +1154,26 @@ def test_list_to_top_keeps_swiping_until_the_list_stops():
     dev = fw.Device(shoot=lambda: state["screen"], click=lambda *a: None, swipe=swipe, sleep=lambda s: None)
     r = fw._list_to_top(dev, read_list)
     assert state["screen"] == 0 and r["cards"][0]["support_card_id"] == "s0"
+
+
+def test_opening_rental_device_passes_hold_to_runtime_device():
+    """开局第 2 步自动编成（HIRO_FORMATION_AUTOFIX=1）用 opening._RentalDevice 包一层：支援卡列表滑动带 hold（#527），
+    原来它的 swipe 只收 duration，fix_support → pick_support 一滑就 TypeError。"""
+    from types import SimpleNamespace
+
+    from hiro.produce import formation_writer as fw
+    from hiro.runtime.opening import _RentalDevice
+
+    calls = []
+    rt = SimpleNamespace(
+        device=SimpleNamespace(swipe=lambda *a, **k: calls.append((a, k))),
+        screen=SimpleNamespace(shot=lambda: SimpleNamespace(img=None)),
+    )
+    dev = _RentalDevice(rt)
+    wd = fw.Device(shoot=dev.screenshot, click=dev.click, swipe=dev.swipe, sleep=lambda _: None)
+    wd.swipe(*fw.LIST_SWIPE, fw.LIST_SWIPE_DURATION, fw.LIST_SWIPE_HOLD)
+    wd.swipe(1, 2, 3, 4)
+    assert calls == [
+        (fw.LIST_SWIPE, {"duration": fw.LIST_SWIPE_DURATION, "hold": fw.LIST_SWIPE_HOLD}),
+        ((1, 2, 3, 4), {"duration": 0.3, "hold": 0.0}),
+    ]
