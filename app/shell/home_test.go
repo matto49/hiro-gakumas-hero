@@ -395,6 +395,16 @@ func TestHomeDataDetails(t *testing.T) {
 		if l = a.homeModel().Live; l == nil || l.Phase != "考试中" || l.Detail != "读取审查日程" {
 			t.Errorf("晚到的相谈步骤不能覆盖现在的考试进度：%+v", l)
 		}
+		for i, tc := range []struct{ page, text, phase string }{
+			{"ALLOWANCE", "", "活动支给"},
+			{"UNMAPPED_PAGE", "正在领取奖励", "正在领取奖励"},
+			{"UNMAPPED_PAGE", "", "正在处理游戏画面"},
+		} {
+			v.Events = append(v.Events, plugin.JobEvent{Type: "progress", Page: tc.page, Text: tc.text, At: float64(1795999004 + i)})
+			if l = a.homeModel().Live; l == nil || l.Phase != tc.phase {
+				t.Errorf("%s 的进度要显示 %q：%+v", tc.page, tc.phase, l)
+			}
+		}
 	})
 	t.Run("jobTitle", func(t *testing.T) {
 		for _, c := range []struct {

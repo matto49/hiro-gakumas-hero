@@ -200,7 +200,7 @@ var logPrefix = regexp.MustCompile(`^\[[^\]]*\]\s*\[[A-Z]+\]\s*\[[^\]]*\]\s*`)
 
 func activityText(e plugin.JobEvent) string {
 	if e.Type == "progress" {
-		if page := labels.Page(e.Page); e.Page != "" && e.Page != "unknown" && page != "—" {
+		if page := labels.ProgressPage(e.Page); page != "" {
 			if e.Text == "" {
 				return page
 			}

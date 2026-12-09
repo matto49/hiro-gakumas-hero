@@ -183,7 +183,7 @@ func (a *App) homeLive(now time.Time) *HomeLive {
 		l.Phase, l.Progress = stepPhase(e)
 		l.Detail, l.Source = e.Text, e.Source
 	case "progress":
-		if page := labels.Page(e.Page); e.Page != "" && e.Page != "unknown" && page != "—" {
+		if page := labels.ProgressPage(e.Page); page != "" {
 			l.Phase, l.Detail = page, e.Text
 		} else {
 			l.Phase, l.Progress = logPhase(e.Text)

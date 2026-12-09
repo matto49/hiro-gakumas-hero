@@ -29,6 +29,19 @@ from hiro.devices.active import sleep as _sleep
 
 logger = logging.getLogger(__name__)
 SEARCH_PROGRESS_S = 10.0
+_CARD_CODE = re.compile(r"(?:[ps]_card-[A-Za-z0-9_-]+|(?:act|men|acc)-\d+_\d+)")
+
+
+def _card_label(card: dict, fallback: str) -> str:
+    name = card.get("name")
+    if (
+        isinstance(name, str)
+        and name
+        and name not in (card.get("support_card_id"), card.get("card_id"))
+        and not _CARD_CODE.fullmatch(name)
+    ):
+        return f"「{name}」"
+    return fallback
 
 
 class FormationWriteError(RuntimeError):
@@ -154,7 +167,7 @@ def find_support_tile(cards: list[dict], target: str) -> dict | None:
     )
 
 
-def pick_support(dev: Device, target: str, *, read_list) -> None:
+def pick_support(dev: Device, target: str, *, read_list, label: str = "目标支援卡") -> None:
     """在已打开的支援卡选择列表里找到 target、点中、按「決定」。找不到就キャンセル并报错。"""
     r = _list_to_top(dev, read_list)
     controls = r["controls"]
@@ -165,7 +178,7 @@ def pick_support(dev: Device, target: str, *, read_list) -> None:
         next_progress = monotonic()
         while seen_screens < LIST_MAX_SCREENS:
             if (now := monotonic()) >= next_progress:
-                logger.info("支援卡选择：在第 %d/%d 页第 %d 屏寻找 %s", page, pages, seen_screens + 1, target)
+                logger.info("支援卡选择：在第 %d/%d 页第 %d 屏寻找%s", page, pages, seen_screens + 1, label)
                 next_progress = now + SEARCH_PROGRESS_S
             img = dev.shoot()
             r = read_list(img)
@@ -277,7 +290,8 @@ def _open_support_list(dev: Device, center, read_formation, read_list, view: str
 def fix_support(dev: Device, plan: dict, *, read_formation, read_list, view: str = "step2") -> list[dict]:
     """第 2 步：读 5 格，和方案不一致的格子逐个点开、选方案的卡、決定，再核对。返回改动记录。
     view：read_formation 的页面类型，开局第 2 步是 step2，编成菜单（hiro.produce.formation_menu）是 formation。"""
-    want = [o["support_card_id"] for o in (plan.get("support") or {}).get("own") or []]
+    own = (plan.get("support") or {}).get("own") or []
+    want = [o["support_card_id"] for o in own]
     if not want:
         return []
     page = _settled_step2(dev, read_formation, view)
@@ -285,17 +299,13 @@ def fix_support(dev: Device, plan: dict, *, read_formation, read_list, view: str
         raise FormationWriteError("不在第 2 步支援卡页面" if view == "step2" else "不在支援卡编成页")
     current = [s.get("support_card_id") for s in page["slots"]]
     moves = fix_plan(current, want)
+    labels = {card["support_card_id"]: _card_label(card, "目标支援卡") for card in own}
     done = []
     for slot, target in moves:
-        tile = page["slots"][slot]
-        logger.info(
-            "编成修正：支援卡第 %d 格 %s → %s",
-            slot + 1,
-            tile.get("name") or tile.get("support_card_id") or "认不出",
-            target,
-        )
-        _open_support_list(dev, tile["center"], read_formation, read_list, view)
-        pick_support(dev, target, read_list=read_list)
+        label = labels[target]
+        logger.info("编成修正：支援卡第 %d 格正在换成%s", slot + 1, label)
+        _open_support_list(dev, page["slots"][slot]["center"], read_formation, read_list, view)
+        pick_support(dev, target, read_list=read_list, label=label)
         img, page2 = _wait(dev, read_formation, lambda p: p.get("view") == view)
         if page2 is None:
             raise FormationWriteError("決定后没回到第 2 步" if view == "step2" else "決定后没回到支援卡编成页")
@@ -314,7 +324,7 @@ def fix_support(dev: Device, plan: dict, *, read_formation, read_list, view: str
             raise FormationWriteError(f"支援卡第 {slot + 1} 格改完是 {got}，不是 {target}")
         page = page2
         done.append({"slot": slot, "from": current[slot], "to": target})
-        logger.info("支援卡第 %d 格：已写入 %s，回读核对通过", slot + 1, target)
+        logger.info("支援卡第 %d 格：已写入%s，回读核对通过", slot + 1, label)
     return done
 
 
@@ -719,14 +729,14 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
     from hiro.produce.memory_picker import COL_X, iter_rows
 
     sl = target.get("slice")
-    name = target.get("name") or target.get("card_id") or "?"
+    name = _card_label(target, "目标回忆")
     if not sl:
         _cancel(picker)
         raise FormationWriteError(
-            f"回忆「{name}」没有格子位置，也不知道它是哪个获得模式（初 / N.I.A / H.I.F）的，没法在选择页里找；"
+            f"{name}没有格子位置，也不知道它是哪个获得模式（初 / N.I.A / H.I.F）的，没法在选择页里找；"
             "请在导入数据里写上 produce（或 slice），或者扫一次回忆库存后重新生成方案"
         )
-    logger.info("回忆选择页：按内容找「%s」，正在设置筛选和排序", name)
+    logger.info("回忆选择页：按内容找%s，正在设置筛选和排序", name)
     memory_filter.apply_slice(picker, sl)
     ncol = len(COL_X)
     seen: set[int] = set()
@@ -742,7 +752,7 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
         def maybe_log(row_no: int) -> None:
             nonlocal next_progress
             if (now := monotonic()) >= next_progress:
-                logger.info("回忆选择页：按内容找「%s」，已翻到第 %d 行，已读 %d 格", name, row_no, len(seen))
+                logger.info("回忆选择页：按内容找%s，已翻到第 %d 行，已读 %d 格", name, row_no, len(seen))
                 next_progress = now + SEARCH_PROGRESS_S
 
         for g, row in iter_rows(picker):
@@ -771,9 +781,8 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
     est = raw_est if isinstance(raw_est, int) and raw_est >= 0 else None
     # #471 后续：实机日志里看推算起点准不准（第几格从 1 数，和游戏里数格子一样）
     logger.info(
-        "回忆选择页：按内容找「%s」（%s）：%s",
+        "回忆选择页：按内容找%s：%s",
         name,
-        sl,
         f"推算起点第 {est + 1} 格" if est is not None else "没有入手时间、从头读",
     )
 
@@ -784,7 +793,7 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
             rel = "就是推算起点"
         else:
             rel = f"比推算起点往{'后' if hit > est else '前'} {abs(hit - est)} 格"
-        logger.info("回忆选择页：「%s」在第 %d 格读中（读了 %d 格，%s）", name, hit + 1, len(seen), rel)
+        logger.info("回忆选择页：%s在第 %d 格读中（读了 %d 格，%s）", name, hit + 1, len(seen), rel)
 
     passes: list = []
     if est is not None:
@@ -797,23 +806,23 @@ def pick_memory_by_content(picker, target: dict, *, decide=PICKER_DECIDE) -> Non
         if (pick := resolve_tie(ties, target)) is not None:
             seen.discard(pick)
             if walk({pick}, accept_tie=True) is not None:
-                logger.info("回忆选择页：「%s」和同卡另一份能力数字分不开，按属性认出是位置 %d", name, pick)
+                logger.info("回忆选择页：%s和同卡另一份能力数字分不开，按属性认出是位置 %d", name, pick)
                 found(pick)
                 return
             break
-    logger.info("回忆选择页：按内容找「%s」（%s）没读中（读了 %d 格）", name, sl, len(seen))
+    logger.info("回忆选择页：按内容找%s没读中（读了 %d 格）", name, len(seen))
     _cancel(picker)
     if ties:
         raise FormationWriteError(
-            f"回忆选择页（{sl}）里有 {len(ties)} 格和「{name}」的同卡另一份分不清（能力数字一样，属性也没法分），没写成；"
+            f"回忆选择页（{sl}）里有 {len(ties)} 格和{name}的同卡另一份分不清（能力数字一样，属性也没法分），没写成；"
             "请在游戏里手动把这份回忆放进编成"
         )
     if getattr(picker, "iter_end", None) == "drift":
         raise FormationWriteError(
-            f"回忆选择页（{sl}）往下翻时行号对不上，按内容找「{name}」没找完（读了 {len(seen)} 格），没写成；可以再试一次"
+            f"回忆选择页（{sl}）往下翻时行号对不上，按内容找{name}没找完（读了 {len(seen)} 格），没写成；可以再试一次"
         )
     raise FormationWriteError(
-        f"回忆选择页（{sl}）里按内容逐格找了 {len(seen)} 格，没找到「{name}」，没写成：回忆可能卖掉 / 强化过，"
+        f"回忆选择页（{sl}）里按内容逐格找了 {len(seen)} 格，没找到{name}，没写成：回忆可能卖掉 / 强化过，"
         "或导入的数据和游戏里对不上；请重新导入或重扫回忆库存后重新生成方案"
     )
 
@@ -849,7 +858,7 @@ def fix_memory(dev: Device, plan: dict, *, read_icons, make_picker, slots=STEP3_
     closed = False  # 选择页意外关了（编成可能被改）：停下交给人，什么都不再点（#116 审查严重 2）
     try:
         for slot, key, target in moves:
-            logger.info("编成修正：回忆第 %d 格 %s → %s", slot + 1, current[slot] or "认不出", key)
+            logger.info("编成修正：回忆第 %d 格正在换成%s", slot + 1, _card_label(target, "目标回忆"))
             picker = _open_slot(dev, make_picker, slots[slot])
             if target.get("slice") and filter_state is None:
                 from hiro.produce import memory_filter
@@ -981,7 +990,7 @@ def _fix_slot(dev: Device, picker, target: dict, slot: int, key: str, current: l
         dev.snap(img, f"memory-verify-fail-{slot}")
         raise FormationWriteError(why)
     done.append({"slot": slot, "from": current[slot], "to": key})
-    logger.info("回忆第 %d 格：已写入 %s，回读核对通过", slot + 1, key)
+    logger.info("回忆第 %d 格：已写入%s，回读核对通过", slot + 1, _card_label(target, "目标回忆"))
 
 
 def verify_slot(img, reads: list, slot: int, key: str) -> str | None:
@@ -1000,6 +1009,6 @@ def verify_slot(img, reads: list, slot: int, key: str) -> str | None:
     if got.get("known"):
         return f"回忆第 {slot + 1} 格改完认成 {card}，不是 {key}"
     if not got.get("empty") and slot_title_matches(img, slot, key):
-        logger.info("回忆第 %d 格：图标认不准（最像 %s），上方卡名是 %s，算写对", slot + 1, card, key)
+        logger.info("回忆第 %d 格：图标认不准，已按卡名核对", slot + 1)
         return None
     return f"回忆第 {slot + 1} 格改完认不准（最像 {card}），不能确认是 {key}"

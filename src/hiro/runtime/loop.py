@@ -322,10 +322,19 @@ class Runtime:
                 return False, f
             self.sleep(every)
 
-    def drive(self, step: Callable[[Frame], object], timeout: float, what: str, *, every: float = TICK):
+    def drive(
+        self,
+        step: Callable[[Frame], object],
+        timeout: float,
+        what: str,
+        *,
+        every: float = TICK,
+        progress_text: str | None = None,
+    ):
         """多步流程的一段：每拍过检查点和中断层后调 step(帧)（可以点），返回非 None 就结束并返回它；
-        超时抛 ResumeBlocked（what 写进原因）。开局 / 续跑这类「看画面 → 点 → 等下一页」的步骤都用它。"""
-        report_progress(what)
+        超时抛 ResumeBlocked（what 写进原因）；progress_text 仅用于界面进度，省略时沿用 what。"""
+        text = what if progress_text is None else progress_text
+        report_progress(text)
         self._progress_page = ""  # 下一次主循环重新判页，即使回到同一页也更新状态
         t0, paused, live = self.clock(), 0.0, 0.0
         was_live = False
@@ -345,7 +354,7 @@ class Runtime:
                 self.sleep(every)
                 continue
             if done is None and was_live:
-                report_progress(what)
+                report_progress(text)
                 was_live = False
             if done is None:
                 try:
