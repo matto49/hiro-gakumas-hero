@@ -254,6 +254,10 @@ def roster_reason(mode: str, inner: list[str]) -> str | None:
     allowed = {r.get("characterId") for r in rows if r.get("produceId") in pids}
     if not allowed or char in allowed:
         return None
+    if char not in {r.get("characterId") for r in rows}:
+        # 主数据里哪个模式都没有这个角色：多半是主数据还没跟上游戏更新（新偶像），不拦（#531 review）
+        logger.info("可选偶像名单：角色 %s 不在主数据的任何模式里（主数据可能落后），不拦", char)
+        return None
     from hiro.cli import catalog as cat
 
     name = cat.idol_name(idol)
@@ -261,7 +265,10 @@ def roster_reason(mode: str, inner: list[str]) -> str | None:
     logger.warning(
         "可选偶像名单：%s（角色 %s）不在 %s 的可选偶像里（%s），写编成之前就停", idol, char, where, "、".join(pids)
     )
-    return f"「{name}」不在 {where} 的可选偶像里（游戏这个模式没有这位偶像），请换一张偶像卡"
+    return (
+        f"「{name}」不在 {where} 的可选偶像里（游戏这个模式没有这位偶像），请换一张偶像卡。"
+        "如果游戏刚更新、这个模式新加了这位偶像，请先更新游戏数据再试"
+    )
 
 
 def locked_reason(mode: str, inner: list[str], *, home: Path | None = None) -> str | None:

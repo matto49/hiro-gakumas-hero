@@ -52,3 +52,13 @@ def test_main_exits_early_without_reading_the_plan(monkeypatch, tmp_path):
     monkeypatch.setattr(prepare_start, "plan_path", lambda: (_ for _ in ()).throw(AssertionError("不该读方案")))
     rc = prepare_start.main(["--mode", "nia", "--", *_inner("i_card-hkne-2-000", "pro")])
     assert rc == 7
+
+
+def test_character_unknown_to_master_does_not_block():
+    """主数据里哪个模式都没有的角色（新偶像、主数据还没跟上游戏更新）：不拦（#531 review）。"""
+    assert prepare_start.roster_reason("nia", _inner("i_card-newi-3-000", "pro")) is None
+
+
+def test_stop_message_mentions_updating_game_data():
+    why = prepare_start.roster_reason("nia", _inner("i_card-hkne-2-000", "pro"))
+    assert why and "更新游戏数据" in why
