@@ -68,6 +68,30 @@ def test_store_ignores_missing_and_corrupt(tmp_path, monkeypatch):
     assert idol_thumbs.load(tmp_path, dim=DIM).has("ok-1-000")
 
 
+@pytest.mark.synthetic
+def test_learn_does_not_overwrite_file_when_read_fails(tmp_path, monkeypatch):
+    """写之前重读文件遇到暂时性读取错误（Windows 上被占用等 OSError）：只记在内存里，不拿空表覆盖文件（#534 CodeRabbit）。"""
+    monkeypatch.setattr(idol_thumbs, "_account", lambda home: "A")
+    good = np.ones(DIM, np.float32)
+    st = idol_thumbs.load(tmp_path, dim=DIM)
+    st.learn("old-1-000", good)
+    p = idol_thumbs.path(tmp_path)
+    before = p.read_text(encoding="utf-8")
+    real = Path.read_text
+
+    def flaky(self, *a, **k):
+        if self == p:
+            raise PermissionError("被占用")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    st.learn("new-1-000", good)
+    monkeypatch.setattr(Path, "read_text", real)
+    assert st.has("new-1-000")  # 内存里记下了
+    assert p.read_text(encoding="utf-8") == before  # 文件没被覆盖
+    assert idol_thumbs.load(tmp_path, dim=DIM).has("old-1-000")
+
+
 # ---------------------------------------------------------------- 合成一屏（CI 也跑）
 def _synthetic_overview():
     """背景 247 的一屏：第 2 行卡从 y=780 起、高 195（同 n304 实机帧），第 1 行上半截被顶部盖住（y<574 不是空白）。"""

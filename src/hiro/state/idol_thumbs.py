@@ -62,6 +62,19 @@ def _read(p: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _read_for_write(p: Path) -> dict:
+    """写之前重读：文件不存在 / 内容坏了当空表（首次学习照常建文件）；别的读取错误（OSError）抛出，调用方不覆盖。"""
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 class LearnedThumbs:
     """一个账号记下的缩略图。file 为 None 时只在内存里（测试、数据目录不可用）。"""
 
@@ -94,7 +107,12 @@ class LearnedThumbs:
             return
         from hiro.state.idol_locks import _write_atomic
 
-        data = _read(self.file)
+        try:
+            data = _read_for_write(self.file)
+        except OSError as e:
+            # 读不了（被占用等暂时性错误）：只记在内存里，不拿空表覆盖文件里别的账号 / 别的卡（#534 CodeRabbit）
+            logger.info("偶像卡缩略图文件这次读不了，%s 只记在内存里：%s", card, e)
+            return
         accounts = data.get("accounts")
         if not isinstance(accounts, dict):
             accounts = {}
