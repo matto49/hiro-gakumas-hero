@@ -271,7 +271,7 @@ def test_no_replans_by_current_level_and_confirm_card_survives(run_cli, hiro_hom
     )
     code, env = run_cli("confirm", pend["id"])
     assert code == 0 and env["ok"] is True, env
-    assert started[0][1]["params"]["support_upgrade"] == "no"
+    assert "support_upgrade" not in started[0][1]["params"]  # 回答不进任务参数：再打一把要重新问
     # 之后再开局不再问（方案记着 levels=now）
     code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN)
     assert code == 3, env
@@ -382,3 +382,105 @@ def test_cli_error_data_defaults_none():
 def test_existing_errors_have_no_data_key(run_cli, hiro_home, on):
     _code, env = run_cli("run", "start", "nia", "--difficulty", "legend", "--idol", KOTONE_SKIN)
     assert env["error"]["code"] == "bad_args" and "data" not in env["error"]
+
+
+# ---------------------------------------------------------------- 审查（N278 PR 3 review）
+def _restart_argv(kind, params):
+    """和桌面版 common.StartArgv 一样按任务参数拼回 run start（首页「再打一把」/「再试一次」）。"""
+    argv = ["run", "start", kind]
+    for k in sorted(params):
+        v, flag = params[k], "--" + k.replace("_", "-")
+        if v is True:
+            argv.append(flag)
+        elif v not in (None, False, ""):
+            argv += [flag, str(v)]
+    return argv
+
+
+def _confirm_params(run_cli, monkeypatch, pend_id):
+    started = []
+    monkeypatch.setattr(
+        "hiro.cli.client.data", lambda op, body=None: started.append((op, body)) or {"job": {"id": "j1"}}
+    )
+    code, env = run_cli("confirm", pend_id)
+    assert code == 0 and env["ok"] is True, env
+    return started[0][1]["params"]
+
+
+@pytest.mark.parametrize("why", ["指定", "攻略 前 100 名"])
+def test_no_keeps_player_main_attr_and_sp_counts(run_cli, hiro_home, on, fake_build, why):
+    """玩家在方案页指定的主属性、SP 卡张数：不升级重排时照样沿用（不然换成攻略主属性 / 缺省 2 / 1，选卡全变）。"""
+    from hiro.brain import formation_plan as fp
+
+    plan = fp.load(_plan(hiro_home))
+    plan["idol"] = dict(plan["idol"], main_why=why, default_main="Vi")
+    plan["support"] = dict(plan["support"], main_attr="Vi", sub_attr="Da", sp_need={"Vi": 3, "Da": 0})
+    fp.save_plan(hiro_home, plan, "hajime")
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--support-upgrade", "no")
+    assert code == 3, env
+    kw = fake_build[-1]
+    assert kw["support_levels"] == "now"
+    assert kw["main_attr"] == ("Vi" if why == "指定" else None)  # 攻略 / 缺省给的主属性：重排时照样由出方案算
+    assert kw["sp_main"] == 3 and kw["sp_sub"] == 0
+
+
+def test_replayed_yes_asks_again(run_cli, hiro_home, on, monkeypatch):
+    """上次选了升级：首页「再打一把」按任务参数重发，也要重新问（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）。"""
+    _plan(hiro_home)
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--support-upgrade", "yes")
+    assert code == 3, env
+    params = _confirm_params(run_cli, monkeypatch, env["data"]["pending"]["id"])
+    assert params["prepare_upgrade"] == "s_card-3-0001:60,s_card-2-0002:40"  # 任务要用
+    assert "support_upgrade" not in params
+    code, env = run_cli(*_restart_argv("hajime", params))
+    assert env["ok"] is False and env["error"]["code"] == "support_upgrade_ask", env
+
+
+def test_replayed_no_does_not_replan_regenerated_plan(run_cli, hiro_home, on, fake_build, monkeypatch):
+    """上次选了不升级、之后玩家在方案页按能升到的等级重出了方案：再打一把要重新问，不能悄悄按现在的等级重排覆盖。"""
+    _plan(hiro_home)
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--support-upgrade", "no")
+    assert code == 3, env
+    params = _confirm_params(run_cli, monkeypatch, env["data"]["pending"]["id"])
+    assert "support_upgrade" not in params
+    _plan(hiro_home)  # 方案页重出（levels=reach）
+    n = len(fake_build)
+    code, env = run_cli(*_restart_argv("hajime", params))
+    assert env["ok"] is False and env["error"]["code"] == "support_upgrade_ask", env
+    assert len(fake_build) == n and "levels" not in _saved(hiro_home)["support"]
+
+
+OLD = "把 甲 Lv1→60 升级（约 999 Pt）"
+
+
+@pytest.mark.parametrize("switch", ["off", "levels_now"])
+def test_stale_upgrade_dropped_when_not_asking(run_cli, hiro_home, monkeypatch, switch):
+    """重试 / 再打一把带回上次的 --prepare-upgrade 和升级那句：这次不问（开关关 / 方案已按现在的等级排）就都不带，
+    编成已写好时也不因为它强制开局前准备。"""
+    if switch == "levels_now":
+        monkeypatch.setenv("HIRO_SUPPORT_UPGRADE_ASK", "1")
+    _plan(hiro_home, levels="now" if switch == "levels_now" else None)
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--prepare", "--prepare-note", OLD,
+                        "--prepare-what", "support,memory", "--prepare-upgrade", "s_card-3-0001:60")  # fmt: skip
+    assert code == 3, env
+    a = env["data"]["pending"]["args"]
+    assert not a.get("prepare_upgrade") and not a.get("prepare") and not a.get("prepare_note"), a
+    assert OLD not in env["data"]["pending"]["summary"]
+
+
+def test_stale_upgrade_sentence_replaced_on_yes(run_cli, hiro_home, on):
+    """上次的升级那句和这次不同（卡 / Pt 变了）：确认卡只写这次的，不出两句。"""
+    _plan(hiro_home)
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--prepare", "--prepare-note", OLD,
+                        "--prepare-what", "support,memory", "--support-upgrade", "yes")  # fmt: skip
+    assert code == 3, env
+    assert env["data"]["pending"]["args"]["prepare_note"] == "把 甲 Lv1→60、乙 Lv20→40 升级（约 223,220 Pt）"
+
+
+def test_stale_no_upgrade_note_dropped(run_cli, hiro_home):
+    """开关关着、带回上次「没有升级支援卡」那句，其余准备照旧（这句不在了）。"""
+    _plan(hiro_home)
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN, "--prepare",
+                        "--prepare-note", f"{NO_NOTE}；写入支援卡编成 18 号，写后自动核对")  # fmt: skip
+    assert code == 3, env
+    assert env["data"]["pending"]["args"]["prepare_note"] == "写入支援卡编成 18 号，写后自动核对"

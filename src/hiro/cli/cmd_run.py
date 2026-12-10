@@ -54,8 +54,9 @@ PARAMS = (
     "prepare",
     "prepare_note",
     "prepare_what",
-    "prepare_upgrade",
-    "support_upgrade",
+    "prepare_upgrade",  # 任务要用（jobs._with_prepare → prepare_start --upgrade）；重发时开局检查先清掉、按这次的选择重算
+    # support_upgrade（玩家对「是否升级」的回答）不进任务参数：首页「再打一把」/「再试一次」按任务参数重发时要重新问，
+    # 不能拿上次的回答顶替（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）
     "overwrite",
     "full",
 )
@@ -390,8 +391,22 @@ def _normalize_upgrade_choice(a: dict) -> None:
         )
     if a.get("prepare_upgrade"):
         a["prepare_upgrade"] = None
+    if a.get("prepare_note"):
+        # 重发带回来的升级那句（「把 … 升级（…）」/ 不升级那句）也清掉：这次问不问、升不升由下面重算，
+        # 不然开关关了还写着要升级，或者卡 / Pt 变了出两句。只因为升级才强制的开局前准备（没有别的步骤）一起撤掉
+        rest = [p for p in str(a["prepare_note"]).split("；") if p and not _is_upgrade_note(p)]
+        a["prepare_note"] = "；".join(rest) or None
+        if not rest:
+            a["prepare"] = a["prepare_what"] = None
     if not _upgrade_ask_on() and a.get("support_upgrade"):
         a["support_upgrade"] = None
+
+
+_UPGRADE_NOTE_RE = re.compile(r"把 .+ 升级（(约 [\d,]+ Pt|要多少 Pt 查不到)）")
+
+
+def _is_upgrade_note(part: str) -> bool:
+    return part == NO_UPGRADE_NOTE or _UPGRADE_NOTE_RE.fullmatch(part) is not None
 
 
 def _reissue_args(a: dict) -> list[str]:
@@ -423,7 +438,7 @@ def _upgrade_text(items: list[dict], total: int | None) -> str:
 def _ask_support_upgrade(a: dict, home: Path, plan: dict, kind: str, idol: str, given: dict) -> tuple[dict, dict]:
     """N278（用户 12-10）：推荐率方案里有自有卡现在等级 < 不用重复卡能升到的等级（照例拉满）时，开局前由玩家决定升不升级。
     参数里没有选择（--support-upgrade）：报 support_upgrade_ask，error.data 带要升级的卡、合计 Pt 和重发用的参数，不出确认卡。
-    - no：按现在的等级重排方案（编成号、难度、来源沿用原方案），存盘后照常往下出确认卡（存盘在取方案快照之前，确认卡不会作废）。
+    - no：按现在的等级重排方案（编成号、难度、来源、玩家指定的主属性、SP 卡张数沿用原方案），存盘后照常往下出确认卡（存盘在取方案快照之前，确认卡不会作废）。
     - yes：方案不动，返回要升级的卡，由 _apply_upgrade_choice 强制开局前准备、把卡传给任务。
     不问：开关关着；支援卡给了编成号；不是推荐率选法；方案记着 levels=now（玩家上次选了不升级）；没有要升级的卡。
     返回 (之后用的方案, {"note": 确认卡「开局前」要加的话, "upgrade": "卡:目标等级,…"})；不用管时第二项为空。"""
@@ -452,8 +467,13 @@ def _ask_support_upgrade(a: dict, home: Path, plan: dict, kind: str, idol: str, 
         from hiro.state.modes import MODES
 
         m = MODES.get(plan.get("mode") or "")
+        info = plan.get("idol") or {}
+        need = sup.get("sp_need") or {}
+        # 玩家在方案页指定的主属性（idol.main_why=指定）、SP 卡张数沿用原方案的，只换「按现在的等级」（N278 PR 3 review）
         new, _path = make_plan(home, idol, kind, difficulty=(m.difficulty if m is not None else None) or a.get("difficulty"),
                                support_set=sup.get("set"), memory_set=(plan.get("memory") or {}).get("set"),
+                               main_attr=info.get("default_main") if info.get("main_why") == "指定" else None,
+                               sp_main=need.get(sup.get("main_attr")), sp_sub=need.get(sup.get("sub_attr")),
                                source=plan.get("source"), support_levels="now")  # fmt: skip
         return new, {"note": NO_UPGRADE_NOTE}
     return plan, {
@@ -477,7 +497,8 @@ def _apply_upgrade_choice(a: dict, upgrade: dict, todo: list[str]) -> None:
             a["prepare_what"] = ",".join(todo)
     elif not a.get("prepare"):
         return  # 不升级、又不用准备（重排后的方案总要重写编成，到不了这里）
-    rest = [p for p in str(a.get("prepare_note") or "").split("；") if p and p != note]  # 重试带回来的同一句不重复
+    # 重发带回来的升级那句已由 _normalize_upgrade_choice 清掉
+    rest = [p for p in str(a.get("prepare_note") or "").split("；") if p]
     a["prepare_note"] = "；".join([note, *rest])
 
 
