@@ -416,6 +416,22 @@ func TestUpgradeHintShowsTotalPt(t *testing.T) {
 	}
 }
 
+// 方案里 level_reach 和 support.upgrade 的 level_target 对不上（比如旧的 upgrade 段）时，Pt 不是升到这一级的消耗，不写。
+func TestUpgradeHintSkipsPtWhenTargetMismatch(t *testing.T) {
+	js := strings.Replace(upgradeJSON, `"level_now":1,"level_target":40,"pt":75900`, `"level_now":1,"level_target":60,"pt":207700`, 1)
+	h := plugintest.New(map[string]string{"plan show": js, "catalog lookup": `{"items":{}}`, "catalog sprite": `{"path":""}`})
+	p := New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 900, 1600)
+	tt.Frame()
+	tt.Frame()
+	if !hasSub(tt, "光に向かって 现在 Lv1，开局前先升到 Lv40。") {
+		t.Errorf("目标等级对不上时应只写等级：%q", tt.Texts())
+	}
+	if hasSub(tt, "207,700") || hasSub(tt, "75,900") {
+		t.Errorf("目标等级对不上时不该写 Pt：%q", tt.Texts())
+	}
+}
+
 // 12-01 用户：回忆也按排行榜使用率排、告诉玩家还差哪些回忆（同支援卡的「缺的卡」）。
 const memRateJSON = `{"created":"2026-12-01 20:00","idol":{"id":"i_card-kcna-3-019","name":"倉本千奈"},"main_attr":"Vi",
  "support":{"set":2,"own":[]},

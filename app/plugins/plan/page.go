@@ -803,7 +803,6 @@ func (s *state) supportList(c *ui.Context, h plugin.Host, p *Summary, pn planNam
 	}
 }
 
-// levels 是支援卡现在的等级和不用重复卡能升到的等级（没写的取 Level：新方案 Level 同现在的等级，旧方案 Level 是能升到的）。
 // upgradePt 是这张卡升到 target 级要多少支援卡强化 Pt（plan show 的 support.upgrade）；没有这张卡、目标等级对不上或查不到消耗给 nil。
 func upgradePt(p *Summary, id string, target int) *int {
 	for _, u := range p.Support.Upgrade {
@@ -832,6 +831,7 @@ func thousands(n int) string {
 	return b.String()
 }
 
+// levels 是支援卡现在的等级和不用重复卡能升到的等级（没写的取 Level：新方案 Level 同现在的等级，旧方案 Level 是能升到的）。
 func levels(level, now, reach *int) (*int, *int) {
 	if now == nil {
 		now = level

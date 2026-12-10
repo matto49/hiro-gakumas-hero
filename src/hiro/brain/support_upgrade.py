@@ -58,10 +58,13 @@ def _rarity(card_id: str) -> str | None:
 
 def upgrade_items(support_plan: dict | None) -> list[dict]:
     """方案的 support 段 → 要先升级的自有卡 [{support_card_id, name, rarity, level_now, level_target, pt}]。
-    只看 own（租借不是自己的卡、missing 是没有 / 要重复卡的卡）；条件 level_now < level_reach，目标 = level_reach。
+    只看 own 里的自有卡（租借不是自己的卡，own 里带 rental 标记的也跳过；missing 是没有 / 要重复卡的卡）；
+    条件 level_now < level_reach，目标 = level_reach。
     旧方案没有 level_reach（level 本身就是能升到的等级）不算。pt 查不到给 None（卡照样列出）。"""
     out = []
     for o in (support_plan or {}).get("own") or []:
+        if o.get("rental"):
+            continue
         reach = o.get("level_reach")
         now = o.get("level_now") if o.get("level_now") is not None else o.get("level")
         if reach is None or now is None or int(now) >= int(reach):

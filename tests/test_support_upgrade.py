@@ -89,6 +89,7 @@ def test_upgrade_items_only_own_cards_below_reach(fake_master):
             _own("s_card-2-0001", "SR 卡", 1, 2),
             _own("s_card-3-0002", "满级卡", 60, 60),  # 已到上限：不升
             {"support_card_id": "s_card-1-0001", "name": "旧方案", "level": 20},  # 旧方案没有 level_reach：不算
+            _own("s_card-1-0001", "混进 own 的租借", 1, 20, rental=True),  # 租借不是自己的卡：不算
         ],
         # 租借、缺的卡都不算
         "rental": {"support_card_id": "s_card-1-0001", "name": "租借", "level": 1, "rental": True},
