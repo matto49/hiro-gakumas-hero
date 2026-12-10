@@ -57,12 +57,17 @@ def _texts(name):
 class Card:
     def __init__(self, detail="detail-lv1of40-dmm.jpg", panel="panel-plus1-dmm.jpg", after_max="panel-max-dmm.jpg",
                  after_plus="panel-gt-dmm.jpg", after_confirm=("after-confirm-anim-dmm.jpg", "detail-lv2of40-dmm.jpg"),
-                 longpress_fails=0, vanish_after_fail=False, drift=None):  # fmt: skip
+                 longpress_fails=0, vanish_after_fail=False, drift=None, drift_after=2, late_detail=None,
+                 detail_to_list_after=None):  # fmt: skip
         self.detail, self.panel, self.after_max, self.after_plus = detail, panel, after_max, after_plus
         self.first_detail = detail
         self.after_confirm, self.longpress_fails = list(after_confirm), longpress_fails
         self.vanish_after_fail = vanish_after_fail  # 长按没打开详情页之后，列表里再也找不到这张卡（滚走了 / 认错）
         self.drift = drift  # 调好面板后再截一张时面板变成这一帧（点击晚到、读数后来又变了）
+        self.drift_after = drift_after  # 调好的面板截到第几张时变成 drift
+        self.late_detail = late_detail  # 长按后详情页晚到：再截这么多张还是列表，下一次截图 / 长按时已经是详情页
+        self.detail_to_list_after = detail_to_list_after  # 详情页截了这么多张后自己回到列表（不是程序点的）
+        self.detail_shots = 0
         self.vanished = False
 
 
@@ -74,6 +79,8 @@ class Game:
         self.view, self.card, self.frame = "list", None, LIST
         self.t = 0.0
         self.taps, self.longpress, self.confirms, self.bad = [], [], [], []
+        self.presses = []  # 所有原地长按（画面, x, y），不管落在哪个画面
+        self.late = None  # [卡, 还要截几张列表]：长按后详情页晚到
         self.list_cancelled = False
         self.confirm_i = 0
         self.panel_shots = 0
@@ -81,7 +88,15 @@ class Game:
     def near(self, x, y, xy, r=30):
         return abs(x - xy[0]) <= r and abs(y - xy[1]) <= r
 
+    def arrive(self):
+        if self.late is not None and self.late[1] <= 0:
+            cid = self.late[0]
+            self.view, self.card, self.frame, self.late = "detail", cid, self.cards[cid].detail, None
+
     def shoot(self):
+        self.arrive()
+        if self.late is not None:
+            self.late[1] -= 1
         if self.view == "confirming":
             seq = self.cards[self.card].after_confirm
             name = seq[min(self.confirm_i, len(seq) - 1)]
@@ -92,8 +107,12 @@ class Game:
         c = self.cards.get(self.card)
         if self.view == "panel" and c is not None and c.drift and self.frame == c.after_max:
             self.panel_shots += 1
-            if self.panel_shots >= 2:
+            if self.panel_shots >= c.drift_after:
                 self.frame = c.drift
+        if self.view == "detail" and c is not None and c.detail_to_list_after is not None:
+            c.detail_shots += 1
+            if c.detail_shots > c.detail_to_list_after:
+                self.view, self.card, self.frame = "list", None, LIST
         return _img(self.frame)
 
     def name_of(self, img):
@@ -131,16 +150,24 @@ class Game:
                 self.confirms.append(self.card)
                 self.view, self.confirm_i = "confirming", 0
                 c.detail = c.after_confirm[-1]
+            if self.view == "panel" and self.frame.startswith("detail"):  # 点了以后面板收起来了
+                self.view = "detail"
         elif self.view == "jewel" and self.near(x, y, (240, 775)):
             self.view, self.frame = "detail", c.first_detail
 
     def swipe(self, x1, y1, x2, y2, dur=None, hold=None):
+        self.arrive()
+        if (x1, y1) == (x2, y2):
+            self.presses.append((self.view, x1, y1))
         if self.view != "list" or (x1, y1) != (x2, y2):
             return  # 列表滚动（这里一屏装得下）
         self.longpress.append((x1, y1, hold))
         cid = next((k for k, xy in CENTERS.items() if xy == (x1, y1)), None)
         card = self.cards.get(cid)
         if card is None:
+            return
+        if card.late_detail is not None:
+            self.late, card.late_detail = [cid, card.late_detail], None
             return
         if card.longpress_fails > 0:
             card.longpress_fails -= 1
@@ -388,6 +415,51 @@ def test_pt_short_with_unreadable_remaining_still_exit_8():
 def test_panel_changed_before_confirm_cancels():
     """调好「>>」（Lv1→40）、核对过消耗后，确认前再截一张面板变成 Lv1→3：不确认，面板キャンセル。"""
     g = Game({B: Card(drift="panel-gt-dmm.jpg")})
+    with pytest.raises(up.UpgradeStop, match="确认前") as e:
+        g.run([item(B, 1, 40, 75_900)])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT
+    assert g.confirms == [] and ("panel", su.PANEL_CANCEL) in g.taps
+    g.check_left_list()
+
+
+def test_panel_gone_after_max_button_stops_without_more_taps():
+    """按了「>>」后面板收起来了（读不到面板）：不拿旧读数再按「>>」/「>」，不点面板キャンセル（画面不是面板），不确认。"""
+    g = Game({B: Card(after_max="detail-lv1of40-dmm.jpg")})
+    with pytest.raises(up.UpgradeStop, match="点击后强化面板读不出来，没有升级") as e:
+        g.run([item(B, 1, 40, 75_900)])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT
+    assert [xy for _v, xy in g.taps].count(su.PANEL_MAX) == 1
+    assert su.PANEL_PLUS not in [xy for _v, xy in g.taps]
+    assert ("detail", su.PANEL_CANCEL) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
+def test_late_detail_after_long_press_is_not_pressed_again():
+    """长按后详情页过了 OPEN_WAIT_S 才出来：再按前重截一张，已经是详情页就不按（按下去会落在详情页的按钮上），停下。"""
+    shots = int(up.OPEN_WAIT_S / up.POLL_S) + 1  # 等详情页那一轮截的张数：之后的下一张就是详情页
+    g = Game({A: Card(late_detail=shots)})
+    with pytest.raises(up.UpgradeStop, match=r"详情页过了 6 秒才出来.*没有再按") as e:
+        g.run([item(A, 1, 2, 80)])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT
+    assert [v for v, _x, _y in g.presses] == ["list"]
+    assert ("detail", su.DETAIL_UPGRADE) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
+def test_other_card_detail_gone_before_back_does_not_tap_back():
+    """卡名对不上，要点「≪」时画面已经不是详情页（自己回到了列表）：不点「≪」（列表上那个位置可能是别的东西），停下。"""
+    g = Game({A: Card(detail_to_list_after=2)})
+    with pytest.raises(up.UpgradeStop, match="不是「みいつけた。」") as e:
+        g.run([item(A, 1, 2, 80, "みいつけた。")])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT
+    assert not any(g.near(x, y, su.DETAIL_BACK) for _v, (x, y) in g.taps)
+    assert ("detail", su.DETAIL_UPGRADE) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
+def test_panel_must_match_twice_before_confirm():
+    """确认前要连着两张新截图都是核对过的 Lv1→40、75,900 Pt：第 1 张对、第 2 张变成 Lv1→3，不确认，面板キャンセル。"""
+    g = Game({B: Card(drift="panel-gt-dmm.jpg", drift_after=3)})
     with pytest.raises(up.UpgradeStop, match="确认前") as e:
         g.run([item(B, 1, 40, 75_900)])
     assert e.value.code == up.UPGRADE_FAIL_EXIT

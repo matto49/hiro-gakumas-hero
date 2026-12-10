@@ -4,14 +4,16 @@
 
 画面（12-10 Windows DMM 账号 1 实机帧，见 hiro.vision.support_upgrade_screens）：
 1. 编成菜单的支援卡页点第 1 格进「選択」列表（formation_menu.open_picker，只点格子）。
-2. 列表里找到目标卡（formation_writer.locate_support）→ 长按打开详情页（读不到详情页就再按，有上限；再按前重读列表，
-   找不到这张卡就停，不按旧坐标）。长按会把这张卡设成列表的选中项：全部做完一律点列表「キャンセル」离开，绝不点「決定」，编成不变。
-3. 详情页右上角卡名对主数据卡名（长按可能按到旁边同稀有度、同等级、同上限的卡，等级和消耗都比不出来），对不上「≪」回列表、停下。
+2. 列表里找到目标卡（formation_writer.locate_support）→ 长按打开详情页（读不到详情页就再按，有上限；再按前重截一张：
+   已经是详情页（晚到了）或列表里找不到这张卡就停，不按旧坐标）。长按会把这张卡设成列表的选中项：全部做完一律点列表「キャンセル」离开，绝不点「決定」，编成不变。
+3. 详情页右上角卡名对主数据卡名（长按可能按到旁边同稀有度、同等级、同上限的卡，等级和消耗都比不出来），对不上「≪」回列表、停下
+   （点「≪」前都重截一张核对还是详情页）。
    读详情页「Lv a/上限」：a 已经是目标就跳过；a 和方案的现在等级对不上、上限比目标低就停（库存过期）。
 4. 点「Lv強化」升起面板（默认 +1）：先拿持有 Pt 比（第一张真要升的卡比全部卡的合计，之后的卡比自己的消耗），不够就停（退出码 8）；
-   再按「>>」（目标是当前上限）或「>」补够；读「Lv a → Lv b」、持有 / 剩余 Pt。
+   再按「>>」（目标是当前上限）或「>」补够（每次点之前都要有新截图上的面板读数，点了以后读不到面板就停）；
+   读「Lv a → Lv b」、持有 / 剩余 Pt。
    b 到不了目标、消耗（持有 − 剩余）和主数据 totalExp 差值不一样：点面板キャンセル、停下，不花 Pt。
-5. 确认前再读一次面板，等级、消耗还是核对过的那样才点面板「Lv強化」：没有结果页、没有二次确认，原地「1 → 2」动画约 4 秒后
+5. 确认前再读面板，连着两张新截图的等级、消耗都还是核对过的那样才点面板「Lv強化」：没有结果页、没有二次确认，原地「1 → 2」动画约 4 秒后
    详情页显示新等级；回读等于目标才算升好，「≪」回列表。
 6. 已到上限的卡（面板只有「MAX Lv N」）跳过。出现「ジュエル」字样的框一律点キャンセル、停下（升级只花 Pt）。
 
@@ -49,6 +51,7 @@ LIST_WAIT_S = 6.0  # 「≪」后等列表回来
 POLL_S = 0.5
 PLUS_GAP_S = 0.35  # 连按「>」的间隔
 ADJUST_ROUNDS = 3  # 按「>>」/「>」调目标等级最多几轮
+CONFIRM_STABLE = 2  # 确认前要连着这么多张新截图的面板读数和核对过的一样
 LEAVE_STEPS = 6  # 收尾一层层退回（面板 → 详情页 → 列表 → 编成页）最多点几下
 
 
@@ -141,7 +144,13 @@ class _Flow:
             self.dev.swipe(x, y, x, y, LONG_PRESS_MOVE_S, LONG_PRESS_HOLD_S)
             if self.poll(lambda img, t: True if su.is_detail(t) else None, OPEN_WAIT_S):
                 break
-            img, _texts = self.last
+            # 再按前重截一张：详情页可能刚好在等待截止后才出来，按旧画面再按会落在详情页的按钮上（Lv強化 / 上限解放）
+            img, texts = self.last = self.look()
+            if su.is_detail(texts):
+                self.dev.snap(img, f"upgrade-longpress-late-{item.card_id}")
+                raise UpgradeStop(
+                    f"长按{item.label}后详情页过了 {OPEN_WAIT_S:g} 秒才出来，为免按到详情页上的按钮没有再按，没有升级"
+                )
             r = self.read_list(img) if img is not None else None
             if r is None:
                 self.dev.snap(img, f"upgrade-longpress-lost-{item.card_id}")
@@ -173,18 +182,26 @@ class _Flow:
         if self.poll(same_card, READ_WAIT_S) is None:
             self.dev.snap(self.last[0], f"upgrade-detail-other-card-{item.card_id}")
             what = f"「{seen['name']}」" if seen.get("name") else "读不出卡名"
-            self.back_to_list()
-            raise UpgradeStop(f"长按打开的详情页是{what}，不是{item.label}（可能按到了旁边的卡），没有升级")
+            why = f"长按打开的详情页是{what}，不是{item.label}（可能按到了旁边的卡），没有升级"
+            self.back_to_list(why)
+            raise UpgradeStop(why)
         return d
 
-    def back_to_list(self) -> None:
+    def back_to_list(self, why: str = "") -> None:
+        """详情页点「≪」回列表。点之前重截一张核对还是详情页，不是就不点、停下（why 写在说明前面）。"""
+        img, texts = self.last = self.look()
+        if not su.is_detail(texts):
+            self.dev.snap(img, "upgrade-back-not-detail")
+            lead = f"{why}；" if why else ""
+            raise UpgradeStop(f"{lead}要点「≪」回列表时画面已经不是详情页，没有点；请到游戏里看一下")
         self.dev.click(*su.DETAIL_BACK)
         if self.poll(lambda img, t: self.read_list(img), LIST_WAIT_S) is None:
             raise UpgradeStop("从详情页点「≪」没回到选择列表；请到游戏里看一下")
 
     # ---------------------------------------------------------------- 面板
     def panel_read(self, ok=lambda p: True) -> dict | None:
-        """读面板直到读数全（等级、持有、消耗）且 ok(读数)；读不全时返回最后一次读到的（可能 None）。"""
+        """读面板直到读数全（等级、持有、消耗）且 ok(读数)；读不全时返回这一次调用里最后读到的（可能不全）；
+        这一次一帧面板都没读到返回 None（不拿之前的读数顶替）。"""
         got: dict = {}
 
         def pred(img, t):
@@ -231,7 +248,8 @@ class _Flow:
         raise UpgradeStop(message, code)
 
     def adjust(self, p: dict, item: Item, a: int, cap: int) -> dict:
-        """按「>>」（目标是当前上限）或「>」把面板调到 Lv a → Lv 目标。"""
+        """按「>>」（目标是当前上限）或「>」把面板调到 Lv a → Lv 目标。每次点之前都要有这一轮新截图上的面板读数
+        （p 来自 open_panel / 上一轮点击后的 panel_read），点击后读不到面板就停，不拿旧读数再点。"""
         for _ in range(ADJUST_ROUNDS):
             if p.get("from") is not None and p["from"] != a:
                 self.stop_in_panel(f"{item.label}强化面板上是 Lv{p['from']}，详情页是 Lv{a}，对不上，没有升级")
@@ -247,7 +265,14 @@ class _Flow:
                     if i:
                         self.dev.sleep(PLUS_GAP_S)
                     self.dev.click(*su.PANEL_PLUS)
-            p = self.panel_read(ok=lambda q, b=b: q.get("to") != b) or p
+            q = self.panel_read(ok=lambda q, b=b: q.get("to") != b)
+            if q is None:
+                lost = f"{item.label}点击后强化面板读不出来，没有升级"
+                if su.is_panel(self.last[1]):
+                    self.stop_in_panel(lost)
+                self.dev.snap(self.last[0], f"upgrade-panel-lost-{item.card_id}")
+                raise UpgradeStop(lost)  # 画面已经不是面板：不点面板キャンセル（那个位置在别的画面上可能是别的按钮）
+            p = q
         self.stop_in_panel(
             f"{item.label}强化面板到不了 Lv{item.target}（停在 Lv{p.get('to')}），没有升级"
             "（Pt 可能不够，或者库存里的突破次数不对，请重扫支援卡）"
@@ -298,13 +323,30 @@ class _Flow:
         def as_checked(q: dict) -> bool:
             return not q.get("capped") and (q.get("from"), q.get("to"), q.get("cost")) == (a, item.target, item.pt)
 
-        # 确认前再读一次：连按「>」时晚到的点击会让面板在核对之后又变（确认的等级比核对过的高、花得多）
-        q = self.panel_read(ok=as_checked)
-        if q is None or not su.is_panel(self.last[1]):
-            raise UpgradeStop(f"{item.label}确认前强化面板不见了，没有升级；请到游戏里看一下")
-        if not as_checked(q):
+        # 确认前再读：连按「>」时晚到的点击会让面板在核对之后又变（确认的等级比核对过的高、花得多）。
+        # 要连着两张新截图都是面板、读数都是核对过的那样才确认
+        seen_q: dict = {}
+        streak = {"n": 0}
+
+        def stable(img, t):
+            self.guard_jewel(t)
+            r = self.read_panel(img, t)
+            seen_q["q"] = r
+            streak["n"] = streak["n"] + 1 if r is not None and su.is_panel(t) and as_checked(r) else 0
+            return r if streak["n"] >= CONFIRM_STABLE else None
+
+        q = self.poll(stable, READ_WAIT_S)
+        if q is None:
+            if not su.is_panel(self.last[1]):
+                raise UpgradeStop(f"{item.label}确认前强化面板不见了，没有升级；请到游戏里看一下")
+            r = seen_q.get("q") or {}
+            if as_checked(r):
+                self.stop_in_panel(
+                    f"{item.label}确认前强化面板没有连着 {CONFIRM_STABLE} 次读到核对过的 Lv{a}→{item.target}、"
+                    f"{item.pt:,} Pt，没有升级"
+                )
             self.stop_in_panel(
-                f"{item.label}确认前再读强化面板是 Lv{q.get('from')}→{q.get('to')}、消耗 {q.get('cost')}，"
+                f"{item.label}确认前再读强化面板是 Lv{r.get('from')}→{r.get('to')}、消耗 {r.get('cost')}，"
                 f"和核对过的 Lv{a}→{item.target}、{item.pt:,} Pt 不一样，没有升级"
             )
         logger.info(
