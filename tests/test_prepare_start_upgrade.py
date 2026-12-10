@@ -17,6 +17,7 @@ COST = {(A, 1, 40): 75_900, (B, 20, 50): 30_000}
 @pytest.fixture(autouse=True)
 def _old_rule(monkeypatch):
     monkeypatch.setenv("HIRO_FORMATION_RESERVED", "0")
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")  # 升级只在 DMM 上放开（support_upgrade.UPGRADE_DEVICES）
 
 
 @pytest.fixture
@@ -28,6 +29,8 @@ def home(tmp_path, monkeypatch):
     from hiro.brain import support_upgrade
 
     monkeypatch.setattr(support_upgrade, "cost", lambda cid, now, target: COST.get((cid, now, target)))
+    # 卡名：A 用主数据的名字，B 主数据查不到、用方案里记的
+    monkeypatch.setattr(support_upgrade, "card_name", lambda cid: {A: "やっと見つけたぞ！"}.get(cid))
     return h
 
 
@@ -171,6 +174,19 @@ def test_card_not_in_plan_stops_before_touching_the_game(home, calls, monkeypatc
     assert rc == up.UPGRADE_FAIL_EXIT
     assert not [c for c in calls if c[0] in ("upgrade", "exec", "ensure_home")]
     assert "s_card-3-0999" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("device", ["mumu", "maatools", "adb"])
+def test_upgrade_only_on_verified_devices(home, calls, monkeypatch, capsys, device):
+    """长按开详情页只在 DMM 上实机验过（Mac 上点卡会直接放进编成格；长按要是被当成点击，编成就被改了）：
+    别的设备停下说明，不回首页、不碰游戏。"""
+    _plan(home)
+    monkeypatch.setenv("HIRO_DEVICE", device)
+    monkeypatch.setattr(ps, "_run_upgrade", _fake_run(calls))
+    rc = ps.main(["--mode", "hajime", "--upgrade", f"{A}:40", "--", "x"])
+    assert rc == up.UPGRADE_FAIL_EXIT
+    assert calls == []
+    assert "只在 Windows DMM 上实机验过" in capsys.readouterr().out
 
 
 def test_bad_upgrade_arg_is_usage_error(home, calls, monkeypatch):

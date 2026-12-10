@@ -1,8 +1,8 @@
 """支援卡详情页和「Lv強化」面板（N278 PR 5，开局前把方案里的支援卡升到当前突破上限）。
 
 12-10 Windows DMM 账号 1 实机帧（720x1280 逻辑坐标，tests/fixtures/support_upgrade/）：
-- 详情页：「選択」列表里长按一张卡打开。头部左下「SSR Lv 1/40」（现在等级 / 当前突破上限），底部「Lv強化」「上限解放」两个橙色按钮，
-  再下面「⌂ ? ≪」。
+- 详情页：「選択」列表里长按一张卡打开。右上角卡名（白字压在卡图上），头部左下「SSR Lv 1/40」（现在等级 / 当前突破上限），
+  底部「Lv強化」「上限解放」两个橙色按钮，再下面「⌂ ? ≪」。
 - Lv強化 面板：详情页上点「Lv強化」从底部升起（不是弹窗，头部整体上移）。「Lv a → Lv b」一行（右边「>」+1 级、「>>」直接到当前上限，
   到上限时 b 上方标 MAX、「>」「>>」消失，左边出现「<<」「<」）；Pt 一行「持有 → 剩余」，右上红字「-消耗」；按钮「キャンセル」「Lv強化」。
 - 已到上限的卡：照样弹面板，只有「MAX Lv N」和「最大までLv強化されています」，没有 Pt 行，面板「Lv強化」变暗。
@@ -14,14 +14,19 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
+from difflib import SequenceMatcher
 
 import cv2
 from cv2.typing import MatLike
 
 # 详情页（720x1280）
 DETAIL_LV_BOX = (105, 330, 320, 405)  # 「Lv 1/40」（x1, y1, x2, y2）
+DETAIL_TITLE_BOX = (380, 5, 715, 50)  # 右上角卡名（白字压在卡图上，实机读数框约 x 485–695、y 13–39）
+# 卡名相似度门槛：主数据 218 张支援卡两两最像 0.67（あったかいね / やさしさ、あったかい），实机读错一字 0.88
+TITLE_MATCH = 0.75
 DETAIL_UPGRADE = (215, 1083)  # 「Lv強化」按钮
 DETAIL_BACK = (300, 1212)  # 底部「≪」（同 formation_writer.SUPPORT_DETAIL_BACK）
 # Lv強化 面板
@@ -167,6 +172,34 @@ def read_detail(img: MatLike, texts: Iterable | None = None) -> dict | None:
     got = _vote(full, [lambda sc=sc: _lv_cap(_crop_texts(img, DETAIL_LV_BOX, sc)) for sc in (3, 2, 1)])
     level, cap = got if isinstance(got, tuple) else (None, None)
     return {"level": level, "cap": cap}
+
+
+def _name_key(s: str) -> str:
+    """比卡名用：NFKC、只留文字和数字（去掉「！」「…」「。」这类标点，整帧常丢 / 读歪）。"""
+    return "".join(c for c in unicodedata.normalize("NFKC", str(s)) if unicodedata.category(c)[0] in "LN")
+
+
+def title_match(name: str, read: str) -> bool:
+    """读到的卡名 read 是不是 name（允许 OCR 读错个别字）。"""
+    a, b = _name_key(name), _name_key(read)
+    return bool(a and b) and SequenceMatcher(None, a, b).ratio() >= TITLE_MATCH
+
+
+def detail_title(img: MatLike, texts: Iterable | None, name: str) -> tuple[bool, str | None]:
+    """详情页右上角的卡名是不是 name（N278 PR 5：长按可能按到旁边那张同稀有度、同等级、同上限的卡，等级和消耗都比不出来）。
+    整帧读数先比，不像再裁图按 1、2、3 倍各读一次，有一次像就算。返回 (是不是, 读到的卡名：给人看，读不出 None)。"""
+    img = _norm_img(img)
+    t = _texts(screen_boxes(img) if texts is None else texts)
+    x1, y1, x2, y2 = DETAIL_TITLE_BOX
+    inside = sorted((b[0], s) for s, b in t if y1 <= _center(b)[1] <= y2 and x1 <= _center(b)[0] <= x2)
+    reads = ["".join(s for _x, s in inside)]
+    if not title_match(name, reads[0]):
+        for sc in (1, 2, 3):
+            reads.append(_crop_texts(img, DETAIL_TITLE_BOX, sc))
+            if title_match(name, reads[-1]):
+                break
+    seen = next((r for r in reversed(reads) if _name_key(r)), None)
+    return title_match(name, reads[-1]), seen
 
 
 def _panel_lv(s: str) -> tuple[int, int, bool] | None:

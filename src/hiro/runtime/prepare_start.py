@@ -338,8 +338,10 @@ def _upgrade_items(spec: str, plan: dict) -> list:
         now = None if o is None else (o.get("level_now") if o.get("level_now") is not None else o.get("level"))
         if o is None or now is None:
             raise UpgradeStop(f"开局编成方案里没有支援卡 {cid}（开局检查之后方案可能重新出过），没有升级；请重新开局")
+        # 卡名用来核对长按打开的详情页是不是这张卡：游戏里显示的是主数据的名字，主数据查不到才用方案里记的
+        name = cost_of.card_name(cid) or o.get("name")
         items.append(Item(card_id=cid, target=target, level_now=int(now), pt=cost_of.cost(cid, int(now), target),
-                          name=o.get("name")))  # fmt: skip
+                          name=name))  # fmt: skip
     return items
 
 
@@ -512,6 +514,15 @@ def _main_with_opts(opts, inner: list[str]) -> int:
             return _stop(f"开局前升级支援卡：{e}", 2)
         except UpgradeStop as e:
             return _stop(e.message, e.code)
+        from hiro.devices import device_name
+        from hiro.produce.support_upgrade import UPGRADE_DEVICES, UPGRADE_FAIL_EXIT
+
+        if (dn := device_name()) not in UPGRADE_DEVICES:
+            return _stop(
+                f"开局前自动升级支援卡目前只在 Windows DMM 上实机验过（这台设备是 {dn}），没有升级；"
+                "请先在游戏里手动升级，或在开局检查里选「不升级」",
+                UPGRADE_FAIL_EXIT,
+            )
         if stop := _ensure_home():
             return _stop(stop, 6)
         homed = True

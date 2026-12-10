@@ -342,6 +342,7 @@ def test_prepare_start_upgrades_before_start(hiro_home, monkeypatch, caplog):
 
     path = _plan(hiro_home)
     monkeypatch.setenv("HIRO_FORMATION_PLAN", str(path))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")  # 升级只在 DMM 上放开
     for name in ("roster_reason", "locked_reason", "difficulty_locked"):
         monkeypatch.setattr(ps, name, lambda mode, inner: None)
     ran, ups = [], []

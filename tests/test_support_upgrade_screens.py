@@ -2,7 +2,8 @@
 真跑 rapidocr（先 source test-env.sh，HIRO_OCR=rapidocr），不抄 OCR 文字。
 
 帧（tests/fixtures/support_upgrade/）：
-- detail-lv1of40 / detail-after-cancel：やっと見つけたぞ！ SSR Lv 1/40 详情页；detail-lv2of40：升完 +1 后 Lv 2/40；
+- detail-lv1of40：やっと見つけたぞ！ SSR Lv 1/40 详情页（面板キャンセル后回到的详情页和它是同一张截图，没有单独的帧）；
+  detail-lv2of40：升完 +1 后 Lv 2/40；
   detail-capped：ぐぬぬぬぬ…………！ Lv 40/40；after-confirm-anim：点了面板「Lv強化」后原地「1 → 2」动画（头部已是 Lv 2/40）
 - panel-plus1 / panel-reopen-plus1：Lv強化 面板默认 +1（Lv1→2，1,403,028 → 1,402,948，-80）；panel-gt：按一次「>」（Lv1→3，-240）；
   panel-max：再按「>>」（Lv1→40 MAX，-75,900）；panel-capped：已到上限的卡（MAX Lv 40、最大までLv強化されています）
@@ -21,7 +22,6 @@ FIX = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) 
 
 DETAILS = {
     "detail-lv1of40-dmm.jpg": (1, 40),
-    "detail-after-cancel-dmm.jpg": (1, 40),
     "detail-lv2of40-dmm.jpg": (2, 40),
     "detail-capped-dmm.jpg": (40, 40),
     "after-confirm-anim-dmm.jpg": (2, 40),
@@ -61,6 +61,32 @@ def test_detail_page_detected_and_level_read(name):
     assert su.is_detail(t) and not su.is_panel(t)
     d = su.read_detail(img, t)
     assert d is not None and (d["level"], d["cap"]) == DETAILS[name]
+
+
+TITLES = {  # 详情页右上角的卡名（主数据 SupportCard.name）
+    "detail-lv1of40-dmm.jpg": "やっと見つけたぞ！",
+    "detail-lv2of40-dmm.jpg": "やっと見つけたぞ！",
+    "after-confirm-anim-dmm.jpg": "やっと見つけたぞ！",
+    "detail-capped-dmm.jpg": "ぐぬぬぬぬ…………！",  # 整帧读成「<cacawaぬ...oooo.」，裁图读得出「ぐぬぬぬぬ」
+    "../support/support-detail-longpress-dmm-20261209.jpg": "こいつらめんどくさー",  # 读成「…くさ一」
+}
+OTHER_NAMES = ("みいつけた。", "いつまでも続けばいいのに")
+
+
+@pytest.mark.parametrize("name", sorted(TITLES))
+def test_detail_title_matches_own_card_only(name):
+    """长按打开的详情页核对卡名：自己的名字认得出；别的卡（含名字很像、短很多的）认不出。"""
+    img, t = frame(name), texts(name)
+    ok, seen = su.detail_title(img, t, TITLES[name])
+    assert ok, seen
+    for other in [n for n in {*TITLES.values(), *OTHER_NAMES} if n != TITLES[name]]:
+        assert not su.detail_title(img, t, other)[0], (other, seen)
+
+
+def test_title_match_rules():
+    assert su.title_match("やっと見つけたぞ！", "やっと見っけたぞ!")  # 小「っ」读错一个字
+    assert not su.title_match("やっと見つけたぞ！", "")
+    assert not su.title_match("やっと見つけたぞ！", "みいつけた。")
 
 
 @pytest.mark.parametrize("name", sorted(PANELS))
