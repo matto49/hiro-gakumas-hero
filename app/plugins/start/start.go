@@ -114,10 +114,14 @@ type planBrief struct {
 	} `json:"idol"`
 	Support struct {
 		Set *int `json:"set"`
-		Own []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Level *int   `json:"level"`
+		// Levels 是推荐率选法按哪个等级排的：reach（能升到的等级，缺省）/ now（玩家选了不升级，按现在的等级重排，N278）
+		Levels string `json:"levels"`
+		Own    []struct {
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			Level      *int   `json:"level"`
+			LevelNow   *int   `json:"level_now"`   // 现在的等级（推荐率选法；同 level）
+			LevelReach *int   `json:"level_reach"` // 不用重复卡能升到的等级（开局前要升级时 > level_now）
 		} `json:"own"`
 		Rental *struct {
 			ID        string `json:"id"`
@@ -154,8 +158,16 @@ func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.Explain
 		nm := name(o.ID, o.Name)
 		it := plugin.ExplainItem{Thumb: cat.Sprite(h, "support-"+o.ID), Name: nm}
 		lv := ""
-		if o.Level != nil {
-			lv = fmt.Sprintf("Lv%d", *o.Level)
+		now := o.LevelNow
+		if now == nil {
+			now = o.Level
+		}
+		if now != nil {
+			lv = fmt.Sprintf("Lv%d", *now)
+			// N278：方案按能升到的等级排、这张卡还没升满：写「Lv1→60」（开局前要升级）；玩家选了不升级（levels=now）只写现在的等级
+			if o.LevelReach != nil && *o.LevelReach > *now && pl.Support.Levels != "now" {
+				lv = fmt.Sprintf("Lv%d→%d", *now, *o.LevelReach)
+			}
 			it.Note = lv
 		}
 		it.Tip = common.Tip(cat.Get(h, o.ID), common.Both(nm, o.Name), lv)
@@ -244,6 +256,10 @@ func New() *plugin.Plugin {
 		},
 		Explain: func(h plugin.Host, p hiroapi.Pending) (plugin.Explained, bool) {
 			return s.explain(h, cat, p)
+		},
+		// N278：开局检查问「要不要升级支援卡」的问卡（shell.AskCard 做的，upgrade.go 画）
+		Cards: map[string]plugin.CardView{
+			"support_upgrade": func(c *ui.Context, h plugin.Host, card plugin.Card) { supportUpgradeCard(c, h, cat, card) },
 		},
 		Starters:     func(h plugin.Host) []plugin.Starter { return s.starters(h, cat) },
 		Overlay:      func(c *ui.Context, h plugin.Host) { s.overlay(c, h) },
@@ -432,8 +448,14 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 				e.Rows = append(e.Rows, [2]string{"编成", "沿用游戏当前编成"})
 			}
 		}
+		shownNote := ""
 		if note := r.Flags["prepare-note"]; note != "" && r.Flags["prepare"] == "true" {
 			e.Rows = append(e.Rows, [2]string{"开局前", note})
+			shownNote = note
+		}
+		// N278：玩家在问卡上点了「不升级」：写明方案按现在的等级重排了（CLI 已经写进「开局前」时不重复）
+		if r.Flags["support-upgrade"] == "no" && !strings.Contains(shownNote, upgradeNoText) {
+			e.Rows = append(e.Rows, [2]string{"支援卡", upgradeNoText})
 		}
 		if row, ok := overwriteRow(r.Flags); ok {
 			e.Rows = append(e.Rows, row)

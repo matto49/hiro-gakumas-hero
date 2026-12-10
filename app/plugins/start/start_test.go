@@ -769,3 +769,58 @@ func TestExplainHifMainNoFormationRow(t *testing.T) {
 		t.Errorf("本战的编成行 %+v", e.Rows)
 	}
 }
+
+// N278：开局确认卡的支援卡格子写「Lv1→60」（现在等级 → 开局前升到的等级）；方案按现在等级排的（玩家选了不升级）只写现在等级。
+func TestExplainSupportLevelReach(t *testing.T) {
+	h, p := host(), New()
+	snap := `{"idol":{"name":"月村手毬"},"support":{"set":2,"levels":%q,"own":[` +
+		`{"id":"s_card-2-0001","name":"A","level":1,"level_now":1,"level_reach":60},` +
+		`{"id":"s_card-3-0012","name":"B","level":50,"level_now":50,"level_reach":50},` +
+		`{"id":"s_card-3-0013","name":"C","level":40}],"rental":null},"memory":{"set":1,"chosen":[]}}`
+	notes := func(levels string) []string {
+		pd := hiroapi.Pending{Command: "run start", Plan: planSnap(t, fmt.Sprintf(snap, levels)),
+			Args: map[string]any{"kind": "hajime", "idol": "i_card-skin-ttmr-3-0012"}}
+		e, _ := p.Explain(h, pd)
+		if len(e.Groups) == 0 {
+			t.Fatalf("没有支援卡组：%+v", e)
+		}
+		var out []string
+		for _, it := range e.Groups[0].Items {
+			out = append(out, it.Note)
+		}
+		return out
+	}
+	if got := notes("reach"); strings.Join(got, ",") != "Lv1→60,Lv50,Lv40" {
+		t.Errorf("按能升到的等级排的方案：%v", got)
+	}
+	if got := notes("now"); strings.Join(got, ",") != "Lv1,Lv50,Lv40" {
+		t.Errorf("按现在等级排的方案（不升级）：%v", got)
+	}
+}
+
+// N278：玩家在问卡上点了「不升级」，重新发起的开局确认卡写明这件事；CLI 已经写进「开局前」时不重复。
+func TestExplainSupportUpgradeNoRow(t *testing.T) {
+	h, p := host(), New()
+	rows := func(args map[string]any) []string {
+		e, _ := p.Explain(h, hiroapi.Pending{Command: "run start", Plan: planSnap(t, planJSON), Args: args})
+		var out []string
+		for _, r := range e.Rows {
+			out = append(out, r[0]+"="+r[1])
+		}
+		return out
+	}
+	const no = "没有升级支援卡：按现在的等级重排了方案"
+	args := map[string]any{"kind": "hajime", "idol": "i_card-skin-ttmr-3-0012", "support_upgrade": "no"}
+	if got := strings.Join(rows(args), "\n"); strings.Count(got, no) != 1 {
+		t.Errorf("不升级没写明：%q", got)
+	}
+	args["prepare"], args["prepare_note"] = true, "把编成方案写进支援卡编成 18 号；"+no
+	if got := strings.Join(rows(args), "\n"); strings.Count(got, no) != 1 {
+		t.Errorf("CLI 已写进开局前时不该再写一遍：%q", got)
+	}
+	yes := map[string]any{"kind": "hajime", "idol": "i_card-skin-ttmr-3-0012", "support_upgrade": "yes", "prepare": true,
+		"prepare_note": "开局前：把 A Lv1→60 升级（约 207,700 Pt）"}
+	if got := strings.Join(rows(yes), "\n"); strings.Contains(got, no) || !strings.Contains(got, "开局前=开局前：把 A Lv1→60 升级（约 207,700 Pt）") {
+		t.Errorf("升级：%q", got)
+	}
+}

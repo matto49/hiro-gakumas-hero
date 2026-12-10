@@ -13,6 +13,7 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/start"
 )
 
 func newPagesApp(call *fakeCall, reg *plugin.Registry) (*App, *SyncRunner) {
@@ -612,5 +613,117 @@ func TestActionBarPinnedBelowScroll(t *testing.T) {
 	tt.Frame()
 	if r, ok := tt.Find("钉住的开始"); !ok || r.Y+r.H > 640 {
 		t.Errorf("对话右侧面板：主按钮也要钉在底部：%v %v", ok, r)
+	}
+}
+
+// askReg 是带开局插件问卡画法的注册表（页面弹框里画的就是对话里那张卡）。
+func askReg() *plugin.Registry {
+	reg := viewReg()
+	reg.Add(&plugin.Plugin{ID: "start-cards", Name: "开局卡", Cards: start.New().Cards})
+	return reg
+}
+
+const askArgv = "run start hajime --idol i_card-skin-ttmr-3-0012 --difficulty pro"
+
+func askPagesApp(t *testing.T) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
+	t.Helper()
+	call := &fakeCall{resp: map[string]hiroapiResult{
+		"run start hajime":                 askResult(),
+		askArgv + " --support-upgrade yes": pendingResult("pu", "开局 初"),
+		askArgv + " --support-upgrade no":  pendingResult("pn", "开局 初"),
+	}}
+	a, run := newPagesApp(call, askReg())
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.RunArgs("开局", strings.Fields(askArgv))
+	run.Drain()
+	tt.Frame()
+	return a, run, call, tt
+}
+
+// N278：页面上开局、CLI 问要不要升级支援卡：以弹框问（同确认框），不出提示条；点「升级」带 --support-upgrade yes 重新发起开局，
+// 接着弹开局确认框。
+func TestPageSupportUpgradeAskModal(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	for _, s := range []string{"发现了更好的支援卡，是否将支援卡升级？", "升级", "不升级", "取消"} {
+		if !tt.HasText(s) {
+			t.Errorf("弹框里没有 %q：%q", s, tt.Texts())
+		}
+	}
+	if len(a.toasts) != 0 {
+		t.Errorf("问卡不该出提示条：%+v", a.toasts)
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if !call.called(askArgv + " --support-upgrade yes") {
+		t.Fatalf("点「升级」没带 yes 重发：%v", call.calls)
+	}
+	if _, c := a.pageAskWaiting(); c != nil {
+		t.Errorf("点过还在问：%+v", c)
+	}
+	if !tt.HasText("确认开始") {
+		t.Errorf("重发后没弹开局确认框：%q", tt.Texts())
+	}
+}
+
+func TestPageSupportUpgradeAskNo(t *testing.T) {
+	_, run, call, tt := askPagesApp(t)
+	if err := tt.Click("不升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	if !call.called(askArgv+" --support-upgrade no") || call.called(askArgv+" --support-upgrade yes") {
+		t.Fatalf("点「不升级」应带 no 重发：%v", call.calls)
+	}
+}
+
+// Esc / 点外面 = 取消，不当成「不升级」：不重发，卡变成已取消。
+func TestPageSupportUpgradeAskEscCancels(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	_, card := a.pageAskWaiting()
+	if card == nil {
+		t.Fatal("没在问")
+	}
+	tt.Key(0, ui.KeyEscape)
+	run.Drain()
+	tt.Frame()
+	if len(call.calls) != 1 {
+		t.Errorf("Esc 不该重发：%v", call.calls)
+	}
+	if card["status"] != "cancelled" {
+		t.Errorf("Esc 后卡 %+v", card)
+	}
+	if tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Errorf("取消后弹框还在：%q", tt.Texts())
+	}
+}
+
+// 页面上的「取消」按钮同样只关掉，不重发。
+func TestPageSupportUpgradeAskCancelButton(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	_, card := a.pageAskWaiting()
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if len(call.calls) != 1 || card["status"] != "cancelled" {
+		t.Errorf("取消：calls=%v card=%+v", call.calls, card)
+	}
+}
+
+// 连点两次开局出了两张问卡：只弹最新那张，旧的一并取消，不会一张张重新弹出来。
+func TestPageSupportUpgradeAskOnlyLatest(t *testing.T) {
+	a, run, _, tt := askPagesApp(t)
+	_, old := a.pageAskWaiting()
+	old["mark"] = "old"
+	a.RunArgs("开局", strings.Fields(askArgv))
+	run.Drain()
+	tt.Frame()
+	_, latest := a.pageAskWaiting()
+	if latest == nil || latest["mark"] == "old" || old["status"] != "cancelled" {
+		t.Errorf("旧问卡应取消：old=%+v latest=%+v", old, latest)
 	}
 }
