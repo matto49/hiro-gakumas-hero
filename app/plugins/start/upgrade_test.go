@@ -120,3 +120,64 @@ func TestSupportUpgradeCardWaitsWhileBusy(t *testing.T) {
 		t.Errorf("没写为什么点不了：%q", tt.Texts())
 	}
 }
+
+// N278 PR 6：这台设备还不能自动升级（upgrade_supported=false）时，问卡写明原因、「升级」点不了；「不升级」「取消」照旧。
+func TestSupportUpgradeCardUnsupportedDevice(t *testing.T) {
+	const reason = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+	h, card := host(), upgradeCard(t, "null")
+	card["upgrade_supported"], card["upgrade_reason"] = false, reason
+	tt := upgradeTester(t, h, card)
+	if !tt.HasText(reason) {
+		t.Errorf("没写为什么不能升级：%q", tt.Texts())
+	}
+	_ = plugintest.ClickButton(tt, "升级")
+	tt.Frame()
+	if len(h.RunArgs_) != 0 || card["status"] != "waiting" {
+		t.Fatalf("不能自动升级的设备上点了「升级」：%v %+v", h.RunArgs_, card)
+	}
+	if err := plugintest.ClickButton(tt, "不升级"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(h.RunArgs_) != 1 || h.RunArgs_[0][len(h.RunArgs_[0])-1] != "no" || card["picked"] != "no" {
+		t.Errorf("「不升级」照旧重发：%v %+v", h.RunArgs_, card)
+	}
+
+	// 没给原因（只有 upgrade_supported=false）：写缺省那句
+	h2, card2 := host(), upgradeCard(t, "null")
+	card2["upgrade_supported"] = false
+	tt2 := upgradeTester(t, h2, card2)
+	if !tt2.HasText(reason) {
+		t.Errorf("没给原因时也要写：%q", tt2.Texts())
+	}
+	if err := plugintest.ClickButton(tt2, "取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Frame()
+	if card2["status"] != "cancelled" {
+		t.Errorf("「取消」照旧：%+v", card2)
+	}
+}
+
+// 缺 upgrade_supported（旧 CLI）、或为 true：「升级」照常能点，不写那句。
+func TestSupportUpgradeCardSupportedByDefault(t *testing.T) {
+	for name, v := range map[string]any{"缺": nil, "true": true} {
+		h, card := host(), upgradeCard(t, "null")
+		if v != nil {
+			card["upgrade_supported"] = v
+		}
+		tt := upgradeTester(t, h, card)
+		for _, s := range tt.Texts() {
+			if strings.Contains(s, "还不能自动升级") {
+				t.Errorf("%s：不该写不能升级 %q", name, s)
+			}
+		}
+		if err := plugintest.ClickButton(tt, "升级"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if len(h.RunArgs_) != 1 || card["picked"] != "yes" {
+			t.Errorf("%s：「升级」应能点 %v %+v", name, h.RunArgs_, card)
+		}
+	}
+}

@@ -23,6 +23,20 @@ const upgradeAskTitle = "发现了更好的支援卡，是否将支援卡升级�
 // upgradeNoText 是玩家选了「不升级」后开局确认卡上的那一行（CLI 已经写进「开局前」时不再重复）。
 const upgradeNoText = "没有升级支援卡：按现在的等级重排了方案"
 
+// upgradeUnsupportedText 是这台设备还不能自动升级时问卡上的那句（CLI 没给 upgrade_reason 时用；N278 PR 6）。
+const upgradeUnsupportedText = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+
+// upgradeSupported 是这台设备能不能在开局前自动升级：CLI 给了 upgrade_supported=false 才算不能（旧 CLI 没这个键 = 能）。
+func upgradeSupported(card plugin.Card) (bool, string) {
+	if v, ok := card["upgrade_supported"].(bool); !ok || v {
+		return true, ""
+	}
+	if why, _ := card["upgrade_reason"].(string); strings.TrimSpace(why) != "" {
+		return false, why
+	}
+	return false, upgradeUnsupportedText
+}
+
 type upgradeItem struct {
 	id, name      string
 	now, target   int
@@ -135,6 +149,7 @@ func supportUpgradeCard(c *ui.Context, h plugin.Host, cat *common.Catalog, card 
 	inModal, _ := card["inModal"].(bool)
 	items := upgradeItemsOf(card["items"])
 	args := strArgs(card["args"])
+	canUpgrade, whyNot := upgradeSupported(card)
 
 	frame := ui.Column(c).MaxWidth(560).Radius(kit.R20).Background(kit.CardBg).Clip()
 	switch {
@@ -198,6 +213,9 @@ func supportUpgradeCard(c *ui.Context, h plugin.Host, cat *common.Catalog, card 
 			}
 			kit.KV(c, "持有 Pt", have)
 			kit.Note(c, "升级只花支援卡强化 Pt，不用重复卡；不升级会按现在的等级重排编成方案。")
+			if !canUpgrade && waiting {
+				ui.Text(c, whyNot).FontSize(kit.FSmall).TextColor(kit.WarnInk).Wrap()
+			}
 			switch {
 			case busy:
 				kit.Note(c, "请等待当前回复完成。")
@@ -223,12 +241,13 @@ func supportUpgradeCard(c *ui.Context, h plugin.Host, cat *common.Catalog, card 
 					pick("no", "不升级支援卡，按现在的等级开局")
 				}
 				var yes ui.Element
+				yesOff := off || !canUpgrade // 这台设备还不能自动升级：「升级」点不了，原因写在上面
 				if waiting {
-					yes = kit.PrimaryOff(c, "升级", off)
+					yes = kit.PrimaryOff(c, "升级", yesOff)
 				} else { // 选过 / 取消了：三个按钮一样淡，灰底的「升级」不能看着像是选了它
 					yes = kit.Secondary(c, "升级").Disabled(true)
 				}
-				if yes.Key("upgrade-yes").Label("升级").Clicked() && !off {
+				if yes.Key("upgrade-yes").Label("升级").Clicked() && !yesOff {
 					pick("yes", "升级支援卡后开局")
 				}
 			})
