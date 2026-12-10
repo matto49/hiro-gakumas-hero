@@ -39,7 +39,7 @@ def sp_attrs(slot: ss.Slot) -> set[str]:
 
 
 def _level_ratio(slot: ss.Slot) -> float:
-    """推荐率按「能升到的等级 / 满级」折算（slot.level 已经是能升到的等级，见 reachable_level）。"""
+    """推荐率按「排名用的等级 / 满级」折算（slot.level 缺省是能升到的等级，见 reachable_level；levels="now" 时是现在的等级）。"""
     full = ss.guide_full_level(slot.card_id)
     return min(1.0, max(slot.level, 1) / full) if full else 1.0
 
@@ -65,10 +65,23 @@ def reachable_level(entry: dict) -> int:
     return max(level, int(cap)) if cap else level
 
 
+LEVELS = ("reach", "now")
+
+
+def _low_level(slot: ss.Slot) -> bool:
+    """现在等级 < 满级 × LOW_LEVEL（认不出满级的不算低）。"""
+    full = ss.guide_full_level(slot.card_id)
+    return bool(full) and slot.level < full * LOW_LEVEL
+
+
 def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub: str, need_main: int = NEED_MAIN,
-                   need_sub: int = NEED_SUB, size: int = 6) -> dict:  # fmt: skip
+                   need_sub: int = NEED_SUB, size: int = 6, levels: str = "reach") -> dict:  # fmt: skip
     """库存 + 推荐率 → 编成方案（和 support_select.choose 同样的字段，另带 method / sp_cards / need / swaps / shortages）。
-    调用方先用 support_select.using(main, plan) 设好主属性和方案（プラン不一致的卡由 make_slot 过滤）。"""
+    调用方先用 support_select.using(main, plan) 设好主属性和方案（プラン不一致的卡由 make_slot 过滤）。
+    levels：排推荐率、补 SP 按哪个等级。"reach"（缺省）= 不用重复卡能升到的等级（照例拉满）；
+    "now" = 现在的等级（玩家选了不升级，N278 用户 12-10），补 SP 时不换上等级低（< 满级 × LOW_LEVEL）的 SP 卡，凑不够写进 shortages。"""
+    if levels not in LEVELS:
+        raise ValueError(f"levels 只能是 {' / '.join(LEVELS)}：{levels!r}")
     inventory = ss.normalize_inventory(inventory)
     reach: dict[str, int] = {}  # 不用重复卡能升到的等级（方案里写「Lv1，能升到 40」）
     real: dict[
@@ -78,7 +91,8 @@ def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub:
     for e in inventory.get("cards") or []:
         cid = str(e.get("support_card_id"))
         reach[cid] = reachable_level(e)
-        entries.append(dict(e, level=reach[cid]))  # 按不用重复卡能升到的等级排推荐率、算 SP
+        # 按不用重复卡能升到的等级排推荐率、算 SP；"now" 按现在的等级
+        entries.append(dict(e, level=reach[cid] if levels == "reach" else int(e.get("level") or 1)))
         if (r := ss.make_slot(e)) is not None:
             real[cid] = r
     own = [s for s in (ss.make_slot(e) for e in entries) if s]
@@ -102,8 +116,12 @@ def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub:
     for attr, need in needs:
         while count(picked, attr) < need:
             cands = [s for s in ranked if s not in picked and attr in sp_attrs(s)]
+            low = [s for s in cands if levels == "now" and _low_level(s)]  # 没升级、等级低的 SP 卡不换上
+            cands = [s for s in cands if s not in low]
             if not cands:
-                shortages.append(f"{attr} SP 卡只有 {count(picked, attr)} 张（要 {need} 张）：你没有更多 {attr} SP 卡")
+                why = (f"其余 {attr} SP 卡等级低（没升级，低于满级的 {LOW_LEVEL:.0%}）：{'、'.join(s.name for s in low)}"
+                       if low else f"你没有更多 {attr} SP 卡")  # fmt: skip
+                shortages.append(f"{attr} SP 卡只有 {count(picked, attr)} 张（要 {need} 张）：{why}")
                 break
 
             def keeps_needs(s: ss.Slot, cand: ss.Slot, picked=picked, attr=attr) -> bool:
