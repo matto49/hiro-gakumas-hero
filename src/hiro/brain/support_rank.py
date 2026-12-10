@@ -79,7 +79,7 @@ def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub:
     """库存 + 推荐率 → 编成方案（和 support_select.choose 同样的字段，另带 method / sp_cards / need / swaps / shortages）。
     调用方先用 support_select.using(main, plan) 设好主属性和方案（プラン不一致的卡由 make_slot 过滤）。
     levels：排推荐率、补 SP 按哪个等级。"reach"（缺省）= 不用重复卡能升到的等级（照例拉满）；
-    "now" = 现在的等级（玩家选了不升级，N278 用户 12-10），补 SP 时不换上等级低（< 满级 × LOW_LEVEL）的 SP 卡，凑不够写进 shortages。"""
+    "now" = 现在的等级（玩家选了不升级，N278 用户 12-10），补 SP 时不换上等级低（< 满级 × LOW_LEVEL）且还能升的 SP 卡，凑不够写进 shortages。"""
     if levels not in LEVELS:
         raise ValueError(f"levels 只能是 {' / '.join(LEVELS)}：{levels!r}")
     inventory = ss.normalize_inventory(inventory)
@@ -114,17 +114,17 @@ def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub:
 
     def _low_desc(s: ss.Slot) -> str:
         r = reach.get(s.card_id, s.level)
-        return f"{s.name}（Lv{s.level}，" + (f"能升到 {r}）" if r > s.level else "已到当前上限）")
+        return f"{s.name}（Lv{s.level}，能升到 {r}）"
 
     swaps, shortages = [], []
     for attr, need in needs:
         while count(picked, attr) < need:
             cands = [s for s in ranked if s not in picked and attr in sp_attrs(s)]
-            # now：现在等级低的 SP 卡不换上（用户 12-10：低于满级 × LOW_LEVEL 就排除，字面上不管还能不能升）
-            low = [s for s in cands if levels == "now" and _low_level(s)]
+            # now：现在等级低（用户 12-10：< 满级 × LOW_LEVEL）、而且还能靠 Pt 升的 SP 卡不换上——低是因为玩家选了不升级；
+            # 已到当前上限的低等级卡升级也没用，和 reach 一样照样能换上（90c9da8 12-10 ruling，不让 now 比缺省更严）
+            low = [s for s in cands if levels == "now" and _low_level(s) and reach.get(s.card_id, s.level) > s.level]
             cands = [s for s in cands if s not in low]
             if not cands:
-                # 已到当前上限的（没突破、升级也没用）不写成「没升级」（review）
                 why = (f"其余 {attr} SP 卡现在等级低于满级的 {LOW_LEVEL:.0%}：{'、'.join(map(_low_desc, low))}"
                        if low else f"你没有更多 {attr} SP 卡")  # fmt: skip
                 shortages.append(f"{attr} SP 卡只有 {count(picked, attr)} 张（要 {need} 张）：{why}")

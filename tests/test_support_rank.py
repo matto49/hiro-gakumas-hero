@@ -274,18 +274,29 @@ def test_reach_sp_fill_keeps_capped_low_level_card(cards, monkeypatch):
     assert "s_card-3-0090" in _ids(r) and not r["shortages"]
 
 
-def test_now_shortage_text_tells_capped_from_upgradable(cards, monkeypatch):
-    """now 补 SP 排除的低等级卡里，已到当前上限的（升级也没用）不能写成「没升级」；能升的写能升到几级。"""
+def test_now_sp_fill_keeps_capped_low_level_card(cards, monkeypatch):
+    """now 补 SP 只排除「低、而且还能靠 Pt 升」的卡（玩家选了不升级才低的）；已到当前上限的低等级卡（升级也没用）
+    和 reach 一样照样换上（90c9da8 12-10 ruling：「不升级」只影响能升的卡，不让 now 比缺省更严）。"""
     _reach60(monkeypatch, "s_card-3-0090")
     inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
                cards("s_card-3-0090", "Da", level=1, sp=("Da",)),
                cards("s_card-3-0091", "Da", level=40, sp=("Da",)))  # fmt: skip
     shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
     r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0, levels="now")
-    assert "s_card-3-0090" not in _ids(r) and "s_card-3-0091" not in _ids(r)
+    assert "s_card-3-0090" not in _ids(r) and "s_card-3-0091" in _ids(r)
+    assert not r["shortages"]
+
+
+def test_now_shortage_text_says_upgradable_level(cards, monkeypatch):
+    """now 补 SP 凑不够时，缺卡说明写被排除的卡能升到几级，不写「没升级」。"""
+    _reach60(monkeypatch, "s_card-3-0090")
+    inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)))  # fmt: skip
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0, levels="now")
+    assert "s_card-3-0090" not in _ids(r)
     (msg,) = r["shortages"]
-    assert "没升级" not in msg
-    assert "s_card-3-0090（Lv1，能升到 60）" in msg and "s_card-3-0091（Lv40，已到当前上限）" in msg
+    assert "没升级" not in msg and "s_card-3-0090（Lv1，能升到 60）" in msg
 
 
 def test_summarize_levels_only_for_rate():
