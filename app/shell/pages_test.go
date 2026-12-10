@@ -771,3 +771,52 @@ func TestPageSupportUpgradeAskWaitsForConfirm(t *testing.T) {
 		t.Errorf("有确认框在等时问卡不该同时弹：%q", tt.Texts())
 	}
 }
+
+// review #3：对话里点了问卡的「取消」要存盘，重开程序后不再是「待选择」。
+func TestChatSupportUpgradeAskCancelSaved(t *testing.T) {
+	ask, _ := AskCard(askResult().Error)
+	call := &fakeCall{resp: map[string]hiroapiResult{}}
+	store := newMem()
+	a, run := newTestApp(store, call, func(context.Context, []Turn, string, string, func(string, string)) (Reply, error) {
+		return Reply{Text: "好", Cards: []plugin.Card{ask}}, nil
+	}, askReg())
+	a.SetMode(ModeChat)
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.Send("开局")
+	run.Drain()
+	tt.Frame()
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	got := savedAsks(loadThreads(store))
+	if len(got) != 1 || got[0]["status"] != "cancelled" {
+		t.Errorf("取消没存盘：%+v", got)
+	}
+}
+
+// review #3：上次运行留下、还在等的问卡（重发参数可能已经过时）重开程序后当作已取消，不能再点。
+func TestLoadThreadsCancelsWaitingAsk(t *testing.T) {
+	store := newMem(`{"ID":"t1","Title":"开局","Messages":[{"ID":"m1","Role":"agent","Cards":[` +
+		`{"type":"support_upgrade","status":"waiting","args":["hajime"]},` +
+		`{"type":"support_upgrade","status":"picked","picked":"yes","args":["hajime"]}]}]}`)
+	got := savedAsks(loadThreads(store))
+	if len(got) != 2 || got[0]["status"] != "cancelled" || got[1]["status"] != "picked" {
+		t.Errorf("重开后的问卡：%+v", got)
+	}
+}
+
+func savedAsks(ts []*Thread) []plugin.Card {
+	var out []plugin.Card
+	for _, th := range ts {
+		for _, m := range th.Messages {
+			for _, c := range m.Cards {
+				if c["type"] == "support_upgrade" {
+					out = append(out, c)
+				}
+			}
+		}
+	}
+	return out
+}
