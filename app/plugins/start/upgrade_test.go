@@ -123,7 +123,7 @@ func TestSupportUpgradeCardWaitsWhileBusy(t *testing.T) {
 
 // N278 PR 6：这台设备还不能自动升级（upgrade_supported=false）时，问卡写明原因、「升级」点不了；「不升级」「取消」照旧。
 func TestSupportUpgradeCardUnsupportedDevice(t *testing.T) {
-	const reason = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+	const reason = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」"
 	h, card := host(), upgradeCard(t, "null")
 	card["upgrade_supported"], card["upgrade_reason"] = false, reason
 	tt := upgradeTester(t, h, card)
@@ -179,5 +179,35 @@ func TestSupportUpgradeCardSupportedByDefault(t *testing.T) {
 		if len(h.RunArgs_) != 1 || card["picked"] != "yes" {
 			t.Errorf("%s：「升级」应能点 %v %+v", name, h.RunArgs_, card)
 		}
+	}
+}
+
+// buttonFill 是按钮左边内边距里的一个像素（不压字）：看它是不是主按钮的橙底。
+func buttonFill(t *testing.T, tt *ui.Tester, name string) ui.Color {
+	t.Helper()
+	a, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok {
+		t.Fatalf("没有叫 %q 的按钮", name)
+	}
+	img := tt.Image()
+	k := float32(img.Bounds().Dx()) / 760
+	b := a.Bounds
+	px := img.RGBAAt(int((b.X+4)*k), int((b.Y+b.H/2)*k))
+	return ui.RGB(px.R, px.G, px.B)
+}
+
+// PR 6 review 问题 3：不能自动升级时，能点的「不升级」是主按钮（橙底），点不了的「升级」不再顶着主按钮的位置；能升级时照旧「升级」是主按钮。
+func TestSupportUpgradeCardPrimaryButton(t *testing.T) {
+	// 主按钮的底色以能升级时的「升级」为准（测试里主按钮跟系统强调色走，不写死颜色）
+	tt := upgradeTester(t, host(), upgradeCard(t, "null"))
+	primary := buttonFill(t, tt, "升级")
+	if buttonFill(t, tt, "不升级") == primary {
+		t.Errorf("能升级时「不升级」应是次要按钮：%v", primary)
+	}
+	card := upgradeCard(t, "null")
+	card["upgrade_supported"] = false
+	tt2 := upgradeTester(t, host(), card)
+	if no, yes := buttonFill(t, tt2, "不升级"), buttonFill(t, tt2, "升级"); no != primary || yes == primary {
+		t.Errorf("不能升级时「不升级」是主按钮、「升级」是灰的次要按钮：主按钮 %v 不升级 %v 升级 %v", primary, no, yes)
 	}
 }

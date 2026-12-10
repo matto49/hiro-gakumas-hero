@@ -24,7 +24,7 @@ const upgradeAskTitle = "发现了更好的支援卡，是否将支援卡升级�
 const upgradeNoText = "没有升级支援卡：按现在的等级重排了方案"
 
 // upgradeUnsupportedText 是这台设备还不能自动升级时问卡上的那句（CLI 没给 upgrade_reason 时用；N278 PR 6）。
-const upgradeUnsupportedText = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+const upgradeUnsupportedText = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」"
 
 // upgradeSupported 是这台设备能不能在开局前自动升级：CLI 给了 upgrade_supported=false 才算不能（旧 CLI 没这个键 = 能）。
 func upgradeSupported(card plugin.Card) (bool, string) {
@@ -237,14 +237,21 @@ func supportUpgradeCard(c *ui.Context, h plugin.Host, cat *common.Catalog, card 
 				if kit.Secondary(c, "取消").Key("upgrade-cancel").Label("取消").Disabled(!waiting || busy).Clicked() && waiting && !busy {
 					card["status"] = "cancelled"
 				}
-				if kit.Secondary(c, "不升级").Key("upgrade-no").Label("不升级").Disabled(off).Clicked() && !off {
+				// 这台设备还不能自动升级：能点的只有「不升级」，它当主按钮；「升级」降成灰的次要按钮（PR 6 review）
+				var no ui.Element
+				if waiting && !canUpgrade {
+					no = kit.PrimaryOff(c, "不升级", off)
+				} else {
+					no = kit.Secondary(c, "不升级").Disabled(off)
+				}
+				if no.Key("upgrade-no").Label("不升级").Clicked() && !off {
 					pick("no", "不升级支援卡，按现在的等级开局")
 				}
 				var yes ui.Element
 				yesOff := off || !canUpgrade // 这台设备还不能自动升级：「升级」点不了，原因写在上面
-				if waiting {
+				if waiting && canUpgrade {
 					yes = kit.PrimaryOff(c, "升级", yesOff)
-				} else { // 选过 / 取消了：三个按钮一样淡，灰底的「升级」不能看着像是选了它
+				} else { // 选过 / 取消了，或这台设备升不了：灰的次要按钮，不能看着像是选了它 / 该点它
 					yes = kit.Secondary(c, "升级").Disabled(true)
 				}
 				if yes.Key("upgrade-yes").Label("升级").Clicked() && !yesOff {
