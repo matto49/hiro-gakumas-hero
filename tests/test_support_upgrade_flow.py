@@ -434,6 +434,41 @@ def test_panel_gone_after_max_button_stops_without_more_taps():
     g.check_left_list()
 
 
+class _SlowPanelGame(Game):
+    """点「>>」后第 1 张截图还是点之前的面板（点击还没生效），之后面板收起成详情页（独立复核 a8d30f46 找到的时序）。"""
+
+    def __init__(self, cards):
+        super().__init__(cards)
+        self.pending = 0
+
+    def click(self, x, y):
+        before = self.frame
+        super().click(x, y)
+        if self.near(x, y, su.PANEL_MAX) and self.view == "detail":
+            self.pending, self.after = 1, self.frame
+            self.view, self.frame = "panel", before
+
+    def shoot(self):
+        if self.pending:
+            self.pending -= 1
+            img = _img(self.frame)
+            self.view, self.frame = "detail", self.after
+            return img
+        return super().shoot()
+
+
+def test_stale_panel_frame_then_gone_never_taps_panel_buttons_off_panel():
+    """点「>>」后先截到一张点之前的旧面板、随后面板收起：这一轮最后一帧不是面板，不能拿那张旧帧再按「>>」/「>」，
+    也不在非面板画面上点面板キャンセル；不确认。"""
+    g = _SlowPanelGame({B: Card(after_max="detail-lv1of40-dmm.jpg")})
+    with pytest.raises(up.UpgradeStop) as e:
+        g.run([item(B, 1, 40, 75_900)])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT
+    off_panel = [(v, xy) for v, xy in g.taps if v != "panel" and xy in (su.PANEL_MAX, su.PANEL_PLUS, su.PANEL_CANCEL)]
+    assert off_panel == []
+    assert g.confirms == []
+
+
 def test_late_detail_after_long_press_is_not_pressed_again():
     """长按后详情页过了 OPEN_WAIT_S 才出来：再按前重截一张，已经是详情页就不按（按下去会落在详情页的按钮上），停下。"""
     shots = int(up.OPEN_WAIT_S / up.POLL_S) + 1  # 等详情页那一轮截的张数：之后的下一张就是详情页

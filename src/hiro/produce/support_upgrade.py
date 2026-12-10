@@ -200,8 +200,9 @@ class _Flow:
 
     # ---------------------------------------------------------------- 面板
     def panel_read(self, ok=lambda p: True) -> dict | None:
-        """读面板直到读数全（等级、持有、消耗）且 ok(读数)；读不全时返回这一次调用里最后读到的（可能不全）；
-        这一次一帧面板都没读到返回 None（不拿之前的读数顶替）。"""
+        """读面板直到读数全（等级、持有、消耗）且 ok(读数)；读不全时返回这一次调用里读到的（可能不全），
+        但只在这一轮最后一帧仍是面板时才返回——最后一帧已经不是面板（点击晚生效、面板随后收起）就返回 None，
+        不拿这一轮早先的旧帧顶替（调用方拿到 None 就停，不在非面板画面上点面板按钮）。"""
         got: dict = {}
 
         def pred(img, t):
@@ -213,7 +214,9 @@ class _Flow:
             full = p.get("capped") or None not in (p.get("from"), p.get("to"), p.get("held"), p.get("cost"))
             return p if full and ok(p) else None
 
-        return self.poll(pred, READ_WAIT_S) or got.get("p")
+        if (q := self.poll(pred, READ_WAIT_S)) is not None:
+            return q
+        return got.get("p") if su.is_panel(self.last[1]) else None
 
     def open_panel(self, item: Item) -> dict:
         self.dev.click(*su.DETAIL_UPGRADE)
@@ -239,6 +242,10 @@ class _Flow:
         return p
 
     def cancel_panel(self) -> None:
+        """点面板キャンセル前重截一张：不是面板就不点（那个位置在详情页 / 列表上可能是别的按钮），直接停下。"""
+        _img, texts = self.last = self.look()
+        if not su.is_panel(texts):
+            raise UpgradeStop("强化面板已经不在了，没有点キャンセル，也没有升级", UPGRADE_FAIL_EXIT)
         self.dev.click(*su.PANEL_CANCEL)
         self.poll(lambda img, t: True if su.is_detail(t) else None, OPEN_WAIT_S)
 
