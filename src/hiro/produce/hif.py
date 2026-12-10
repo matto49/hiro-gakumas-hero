@@ -43,6 +43,26 @@ ACTION_REQUIRED = ("stamina", "produce_point", "params", "options")
 ACTION_KEY_FIELDS = ("stamina", "produce_point", "params")
 
 
+def retry_button_greyed(img, rect) -> bool:
+    """结算页「再挑戦」按钮是不是灰的（这一局的再挑戦次数用完，N308）。量文字框左 62 / 右 36 / 上 15 / 下 12 像素的按钮底板
+    （720x1280 逻辑坐标；截图不是这个尺寸先缩放）：正常按钮是白底，近白像素约八成（实机 21 帧 0.77–0.83：初 / H.I.F / 本战 /
+    偶像之路 / DMM）；灰按钮近白 0、亮度约 178（12-10 第 75 张）。只在近白 < 5% 且亮度 150–210 时判灰，判不准（读不到图、
+    全暗的转场等）都当不灰，交给点了之后「没弹确认框 → 不算再挑戦」那条兜底。"""
+    import cv2
+
+    if img is None or rect is None:
+        return False
+    if img.shape[:2] != (1280, 720):
+        img = cv2.resize(img, (720, 1280))
+    x1, y1, x2, y2 = (int(v) for v in (rect.x1, rect.y1, rect.x2, rect.y2))
+    roi = img[max(0, y1 - 15) : y2 + 12, max(0, x1 - 62) : x2 + 36]
+    if roi.size == 0:
+        return False
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    white = float(((hsv[..., 2] > 235) & (hsv[..., 1] < 25)).mean())
+    return white < 0.05 and 150 <= float(hsv[..., 2].mean()) <= 210
+
+
 def _missing_key_fields(obs) -> list[str]:
     """选行动页这帧缺了哪些关键读数（N201）。"""
     fields = (getattr(obs, "fields", None) or {}) if obs is not None else {}
@@ -3185,6 +3205,16 @@ class HifCore:
             logger.warning("%s 已再挑戦 %d 次（上限 %d），不再挑戦", label, used, cap)
             return None
         free_hint = any("無料" in t.text for t in texts)
+        try:
+            greyed = retry_button_greyed(device.screenshot(), btn.rect)
+        except Exception:  # noqa: BLE001  判不了就当不灰：照常点，交给「没弹确认框 → 不算再挑戦」兜底
+            greyed = False
+        if greyed:
+            # 按钮灰了（这一局的再挑戦次数用完，游戏按整局算）：点了也不会弹确认框，不点、不等 RETRY_CONFIRM_WAIT（N308）
+            if self.s is not None:
+                self.s.note(f"{label} 「再挑戦」按钮是灰的（这一局的次数用完）：不再挑戦")
+            logger.warning("%s 「再挑戦」按钮是灰的（这一局的次数用完），不点、不再挑戦", label)
+            return None
         device.click(*btn.rect.center)
         # 确认框可能晚弹（第二十局 04:06 日期切换后：6 秒窗口过了才弹，没点「決定」就当成已再挑戦，主循环 UNKNOWN 60 秒）
         end = time.monotonic() + self.RETRY_CONFIRM_WAIT
@@ -3253,6 +3283,21 @@ class HifCore:
             if self.s is not None:
                 self.s.note(f"{label} 再挑戦确认框{why}：已取消、没再挑戦（不确定时不点，防花ジュエル）")
             logger.warning("%s 再挑戦确认框%s，已取消", label, why)
+            return None
+        if not clicks and any(
+            button_text(t.text, "再挑戦") and t.rect.center.y > 900 for t in screen_texts(device.screenshot())
+        ):
+            # 等满 RETRY_CONFIRM_WAIT 确认框都没弹、还停在结算页（「再挑戦」按钮还在）：这次没再挑戦。按钮变灰（这一局的次数
+            # 用完，游戏按整局算）时点了没反应。原来照样当成免费再挑戦，初不核对重开，停在不合格页 180s 停机（第 75 张 12-10）
+            if self.s is not None:
+                self.s.note(
+                    f"{label} 点了「再挑戦」{self.RETRY_CONFIRM_WAIT:.0f}s 没弹确认框（按钮灰 / 次数用完）：没再挑戦"
+                )
+            logger.warning(
+                "%s 点了「再挑戦」%.0fs 没弹确认框，还在结算页（按钮灰 / 次数用完）：没再挑戦",
+                label,
+                self.RETRY_CONFIRM_WAIT,
+            )
             return None
         kind = kind or "free"
         # 记账（协调 2026-11-04）：这一次用的是免费还是券、券还剩几张，写进日志和 trace（复盘报告读 note）。
