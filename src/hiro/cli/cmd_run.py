@@ -371,7 +371,10 @@ def _check_formation_plan(a: dict) -> None:
 
 UPGRADE_ASK = "发现了更好的支援卡，是否将支援卡升级？"  # 用户原话（N278）
 NO_UPGRADE_NOTE = "没有升级支援卡：按现在的等级重排了方案"
-UPGRADE_UNSUPPORTED = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+# 重扫支援卡不改已有方案里的 level_now（upgrade_items 只看方案）：手动升级后要重新生成方案，不然下次开局照样问（PR 6 review）
+UPGRADE_UNSUPPORTED = (
+    "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」"
+)
 
 
 def _upgrade_ask_on() -> bool:
@@ -478,7 +481,7 @@ def _ask_support_upgrade(a: dict, home: Path, plan: dict, kind: str, idol: str, 
             data["upgrade_reason"] = UPGRADE_UNSUPPORTED
             hint = (
                 f"{UPGRADE_UNSUPPORTED}。由玩家决定，不要替玩家选：不升级就带 --support-upgrade no"
-                "（按现在的等级重排编成方案）；要升级请玩家先在游戏里手动升级、重扫支援卡，再重新开局"
+                "（按现在的等级重排编成方案）；要升级请玩家先在游戏里手动升级、重扫支援卡，并在「编成方案」页重新生成方案，再重新开局"
             )
         raise CliError("support_upgrade_ask", UPGRADE_ASK, hint, data=data)
     if choice == "yes" and not supported:
@@ -486,7 +489,8 @@ def _ask_support_upgrade(a: dict, home: Path, plan: dict, kind: str, idol: str, 
         raise CliError(
             "support_upgrade_unsupported",
             UPGRADE_UNSUPPORTED,
-            "去掉 --support-upgrade yes：玩家在游戏里手动升级后重扫支援卡再开局，或带 --support-upgrade no 按现在的等级开局",
+            "去掉 --support-upgrade yes：玩家在游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案再开局，"
+            "或带 --support-upgrade no 按现在的等级开局",
             exit_code=2,
         )
     if choice == "no":

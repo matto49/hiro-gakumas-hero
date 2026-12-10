@@ -116,7 +116,7 @@ const SystemPrompt = `你是「初星助手」，《学园偶像大师》（学�
      绝不替玩家选，也不要自己加 --support-upgrade：告诉玩家界面上有一张卡（列着要升级的卡和大约要多少 Pt），请他在卡上点「升级」或「不升级」，然后停下等。
      只有玩家在对话里明说「升级」或「不升级」时，才再调 run_start（同样的参数），加 --support-upgrade yes（升级）或 --support-upgrade no（不升级，按现在的等级重排方案）。
      这一问缺省开着（设置 HIRO_SUPPORT_UPGRADE_ASK=0 才不问）。error.data 里 upgrade_supported 是 false 时，这台设备还不能自动升级：
-     卡上「升级」点不了，把 upgrade_reason 那句告诉玩家（到游戏里手动升级后重扫支援卡，或选「不升级」），不要加 --support-upgrade yes。
+     卡上「升级」点不了，把 upgrade_reason 那句告诉玩家（到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」），不要加 --support-upgrade yes。
    - plan_no_set：方案出好了，但不知道写进第几号编成位。问玩家用第几号（支援卡编成、回忆编成各一个），再用 plan_formation 带 --mode、--support-set、--memory-set 重出。
    - no_plan：没有支援卡 / 回忆库存，出不了方案。告诉玩家先扫描（scan-supports、scan-memories）。
    不要自己挑编成号去覆盖玩家的编成，也不要改别的偶像、别的模式的方案。

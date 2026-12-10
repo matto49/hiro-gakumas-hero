@@ -154,10 +154,20 @@ def test_switch_off_ignores_choice_byte_identical(run_cli, hiro_home, monkeypatc
 
 
 # ---------------------------------------------------------------- 还不能自动升级的设备（不在 UPGRADE_DEVICES）
-UNSUPPORTED = "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」"
+# 手动升级、重扫支援卡不会改已有方案里的 level_now：不在「编成方案」页重新生成，下次开局照样问（PR 6 review 问题 1）
+UNSUPPORTED = (
+    "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」"
+)
 
 
-def test_ask_marks_device_supported(run_cli, hiro_home):
+@pytest.mark.parametrize("device", ["dmm", "auto_win32"])
+def test_ask_marks_device_supported(run_cli, hiro_home, monkeypatch, device):
+    """桌面版在 Windows 上不设 HIRO_DEVICE（auto 解析成 dmm）是用得最多的路径，也要算能升级（PR 6 review 问题 2）。"""
+    import sys
+
+    if device == "auto_win32":
+        monkeypatch.delenv("HIRO_DEVICE", raising=False)
+        monkeypatch.setattr(sys, "platform", "win32")
     _plan(hiro_home)
     _c, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN)
     data = env["error"]["data"]
@@ -178,6 +188,7 @@ def test_unsupported_device_still_asks_with_reason(run_cli, hiro_home, monkeypat
     assert code != 3 and env["error"]["code"] == "support_upgrade_ask", env
     data = env["error"]["data"]
     assert data["upgrade_supported"] is False and data["upgrade_reason"] == UNSUPPORTED
+    assert "「编成方案」页重新生成方案" in env["error"]["hint"], env["error"]["hint"]
     assert [i["support_card_id"] for i in data["items"]] == ["s_card-3-0001", "s_card-2-0002"]
 
 
@@ -191,6 +202,7 @@ def test_unsupported_device_rejects_yes_up_front(run_cli, hiro_home, monkeypatch
     assert code == 2 and env["ok"] is False, env
     err = env["error"]
     assert err["code"] == "support_upgrade_unsupported" and err["message"] == UNSUPPORTED, err
+    assert "「编成方案」页重新生成方案" in err["hint"], err
     assert pending.listing() == [] and path.read_bytes() == before
 
 

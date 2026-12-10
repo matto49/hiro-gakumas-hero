@@ -27,7 +27,7 @@ N278（2026-12-10 用户定，Windows DMM 实机验收通过后缺省打开）�
 - 「升级」：开局前准备里先把这些卡升到能升到的等级（`hiro.produce.support_upgrade`，回读等级核对；回读通过后存一帧详情页留底，tag `upgrade-ok-<卡号>`），再写编成、开局。
 - 「不升级」：按现在的等级重排方案（编成号、难度、指定的主属性、SP 卡张数沿用），之后这张卡在这个模式不再问。
 - 自动升级目前只在 Windows DMM 上实机验过（`UPGRADE_DEVICES`，设备按 `hiro.devices.device_name` 判）。别的设备照样问，但 `error.data.upgrade_supported` 为 `false`，
-  问卡上「升级」点不了，写明「这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，或选「不升级」」；命令行带 `--support-upgrade yes` 会在开局检查就报 `support_upgrade_unsupported`。
+  问卡上「升级」点不了，写明「这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」」（重扫支援卡不会改已有方案里的等级，不重新生成下次开局还会问），「不升级」是主按钮；命令行带 `--support-upgrade yes` 会在开局检查就报 `support_upgrade_unsupported`。
 - 关掉：设环境变量 `HIRO_SUPPORT_UPGRADE_ASK=0`（`false` / `off` / `no` 也行），开局和以前一模一样，不问也不升级。
 
 ## 用法
