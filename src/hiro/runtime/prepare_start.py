@@ -384,7 +384,12 @@ def _upgrade(items: list, path: Path, mode: str) -> tuple[int, list[dict]]:
         _record_upgrades(path, mode, e.done)
         return _stop(e.message, e.code), e.done
     except FormationWriteError as e:  # 进编成菜单 / 选择列表时出错
-        return _stop(f"开局前升级支援卡：{e}，没有升级", UPGRADE_FAIL_EXIT), []
+        _record_upgrades(path, mode, getattr(e, "done", None) or [])
+        return _stop(f"开局前升级支援卡：{e}，没有升级", UPGRADE_FAIL_EXIT), getattr(e, "done", None) or []
+    except Exception as e:  # 设备断了 / 被接管等：先把已经升好的卡记进方案和库存，再照原样往上抛（CodeRabbit #549）
+        if done := getattr(e, "done", None):
+            _record_upgrades(path, mode, done)
+        raise
     _record_upgrades(path, mode, done)
     ups = [d for d in done if not d.get("skipped")]
     logger.info(

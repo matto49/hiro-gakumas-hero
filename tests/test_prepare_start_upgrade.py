@@ -167,6 +167,26 @@ def test_stop_after_first_card_records_what_was_upgraded(home, calls, monkeypatc
     assert meta["source"] == "support_upgrade" and {r["id"]: r["level"] for r in rows} == {A: 40, B: 20}
 
 
+def test_device_error_after_first_card_still_records_it(home, calls, monkeypatch):
+    """升好第 1 张后设备断了（不是 UpgradeStop）：异常照原样往上抛，但先把 .done 里升好的卡记进方案和库存。"""
+    from hiro.devices.base import DeviceUnavailable
+
+    _plan(home)
+    _inventory()
+    err = DeviceUnavailable("测试：设备断了")
+
+    def run(items):
+        calls.append(("upgrade",))
+        err.done = [{"support_card_id": A, "from": 1, "to": 40, "pt": 75_900}]  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(ps, "_run_upgrade", run)
+    with pytest.raises(DeviceUnavailable):
+        ps.main(["--mode", "hajime", "--upgrade", f"{A}:40,{B}:50", "--", "x"])
+    own = {o["support_card_id"]: o for o in _saved(home)["support"]["own"]}
+    assert own[A]["level_now"] == 40 and own[B]["level_now"] == 20
+
+
 def test_card_not_in_plan_stops_before_touching_the_game(home, calls, monkeypatch, capsys):
     _plan(home)
     monkeypatch.setattr(ps, "_run_upgrade", _fake_run(calls))

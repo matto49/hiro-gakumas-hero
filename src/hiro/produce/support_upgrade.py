@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -104,6 +105,7 @@ class _Flow:
         self.read_title = read_title
         self.clock = clock
         self.list_open = False
+        self.verified: dict | None = None  # 回读核对通过、还没回到列表的这张卡（回列表时停下也要算升好了）
         self.last: tuple = (None, [])  # poll 最后看到的一帧（截图, 文字）
 
     # ---------------------------------------------------------------- 看画面
@@ -380,8 +382,10 @@ class _Flow:
                 "Pt 可能已经花了，请到游戏里看一下，再重扫支援卡"
             )
         logger.info("升级支援卡：%s已升到 Lv%d，回读核对通过", item.label, item.target)
+        res = {"support_card_id": item.card_id, "from": a, "to": item.target, "pt": cost}
+        self.verified = res  # 先记下：点「≪」回列表时停下，这张也已经升好（CodeRabbit #549）
         self.back_to_list()
-        return {"support_card_id": item.card_id, "from": a, "to": item.target, "pt": cost}
+        return res
 
     # ---------------------------------------------------------------- 收尾
     def leave(self) -> bool:
@@ -447,14 +451,18 @@ def upgrade(
         checked = False
         for k, item in enumerate(items):
             need = None if checked else sum(int(i.pt or 0) for i in items[k:])
+            flow.verified = None
             try:
                 res = flow.one(item, need)
             except FormationWriteError as e:  # 列表里没找到卡（locate_support 已经点了キャンセル）、列表中途消失
                 flow.list_open = False
                 raise UpgradeStop(f"升级支援卡：{e}，没有升级{item.label}") from e
+            flow.verified = None
             done.append(res)
             checked = checked or not res.get("skipped")
     except UpgradeStop as e:
+        if flow.verified is not None:
+            done.append(flow.verified)
         e.done = done
         labels = {i.card_id: i.label for i in items}
         if ups := [d for d in done if not d.get("skipped")]:
@@ -463,7 +471,20 @@ def upgrade(
         if not flow.leave():
             e.message += "（没能退出支援卡选择列表，没点決定；请到游戏里点キャンセル）"
         raise
-    if not flow.leave():
+    except Exception as e:
+        # 设备断了、被接管等：照原样往上抛，但带上已经升好的卡（调用方先记进方案和库存，CodeRabbit #549）
+        if flow.verified is not None:
+            done.append(flow.verified)
+        with contextlib.suppress(AttributeError):
+            e.done = done  # pyright: ignore[reportAttributeAccessIssue]
+        raise
+    try:
+        left = flow.leave()
+    except Exception as e:  # 全部升好后退出列表时设备出错：带上 done 往上抛
+        with contextlib.suppress(AttributeError):
+            e.done = done  # pyright: ignore[reportAttributeAccessIssue]
+        raise
+    if not left:
         e = UpgradeStop("支援卡升好了，但没能退出支援卡选择列表（没点決定）；请到游戏里点キャンセル后重新开局")
         e.done = done
         raise e

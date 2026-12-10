@@ -469,6 +469,41 @@ def test_stale_panel_frame_then_gone_never_taps_panel_buttons_off_panel():
     assert g.confirms == []
 
 
+def test_verified_card_counted_even_if_back_to_list_stops(monkeypatch):
+    """回读核对通过后点「≪」时停下（back_to_list 抛 UpgradeStop）：这张卡已经升好，要进 e.done（方案 / 库存要记新等级）。"""
+    g = Game({A: Card()})
+    real = up._Flow.back_to_list
+
+    def back(self, why=""):
+        if g.confirms:
+            raise up.UpgradeStop("测试：点「≪」前画面不对")
+        return real(self, why)
+
+    monkeypatch.setattr(up._Flow, "back_to_list", back)
+    with pytest.raises(up.UpgradeStop) as e:
+        g.run([item(A, 1, 2, 80)])
+    assert g.confirms == [A]
+    assert [(d["support_card_id"], d["to"]) for d in e.value.done] == [(A, 2)]
+
+
+def test_device_error_mid_run_keeps_done():
+    """第 2 张卡截图时设备断了（不是 UpgradeStop）：异常照原样往上抛，但带上已经升好的第 1 张（.done）。"""
+    from hiro.devices.base import DeviceUnavailable
+
+    g = Game({A: Card(), B: Card(after_confirm=("after-confirm-anim-dmm.jpg", "detail-capped-dmm.jpg"))})
+    shoot = g.shoot
+
+    def flaky():
+        if g.confirms == [A] and g.view == "list":
+            raise DeviceUnavailable("测试：设备断了")
+        return shoot()
+
+    g.shoot = flaky
+    with pytest.raises(DeviceUnavailable) as e:
+        g.run([item(A, 1, 2, 80), item(B, 1, 40, 75_900)])
+    assert [(d["support_card_id"], d["to"]) for d in getattr(e.value, "done", [])] == [(A, 2)]
+
+
 def test_late_detail_after_long_press_is_not_pressed_again():
     """长按后详情页过了 OPEN_WAIT_S 才出来：再按前重截一张，已经是详情页就不按（按下去会落在详情页的按钮上），停下。"""
     shots = int(up.OPEN_WAIT_S / up.POLL_S) + 1  # 等详情页那一轮截的张数：之后的下一张就是详情页
