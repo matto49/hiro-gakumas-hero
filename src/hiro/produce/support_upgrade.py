@@ -1,0 +1,376 @@
+"""开局前把方案里的支援卡升到目标等级（N278 PR 5）：玩家在开局检查里选了「升级」后，开局任务的准备阶段
+（hiro.runtime.prepare_start --upgrade）调这里。用户 12-10 定：目标 = 当前突破上限，只花 Pt；Pt 不够一张都不升、停下说明；
+不自动降级、不换卡。
+
+画面（12-10 Windows DMM 账号 1 实机帧，见 hiro.vision.support_upgrade_screens）：
+1. 编成菜单的支援卡页点第 1 格进「選択」列表（formation_menu.open_picker，只点格子）。
+2. 列表里找到目标卡（formation_writer.locate_support）→ 长按打开详情页（读不到详情页就再按，有上限）。
+   长按会把这张卡设成列表的选中项：全部做完一律点列表「キャンセル」离开，绝不点「決定」，编成不变。
+3. 读详情页「Lv a/上限」：a 已经是目标就跳过；a 和方案的现在等级对不上、上限比目标低就停（库存过期）。
+4. 点「Lv強化」升起面板（默认 +1）：目标是当前上限就按「>>」，否则按「>」补够；读「Lv a → Lv b」、持有 / 剩余 Pt。
+   b 到不了目标、消耗（持有 − 剩余）和主数据 totalExp 差值不一样、第一张卡时持有 Pt 不够全部卡的合计：点面板キャンセル、停下，不花 Pt。
+5. 点面板「Lv強化」：没有结果页、没有二次确认，原地「1 → 2」动画约 4 秒后详情页显示新等级；回读等于目标才算升好，「≪」回列表。
+6. 已到上限的卡（面板只有「MAX Lv N」）跳过。出现「ジュエル」字样的框一律点キャンセル、停下（升级只花 Pt）。
+
+等待都按真实时间（clock）算截止，不按截图次数。所有设备操作走 formation_writer.Device，离线测试用假设备回放实机帧。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from time import monotonic
+from typing import NoReturn
+
+from hiro.produce.formation_writer import Device, FormationWriteError, find_support_tile, locate_support
+from hiro.vision import support_upgrade_screens as su
+
+logger = logging.getLogger(__name__)
+
+PT_SHORT_EXIT = 8  # Pt 不够（一张都没升）
+UPGRADE_FAIL_EXIT = 9  # 其他没升成的情况（库存过期、读不出、到不了目标…）
+STALE = "库存过期，请重扫支援卡"
+
+LONG_PRESS_MOVE_S, LONG_PRESS_HOLD_S = 0.2, 1.3  # 原地「滑动」0.2 s 再按住 1.3 s（实机 n215 hold 1.5 s 打开详情页）
+LONG_PRESS_TRIES = 3  # 长按没打开详情页时最多按几次
+OPEN_WAIT_S = 6.0  # 长按后 / 点「Lv強化」后最多等这么久页面出来
+READ_WAIT_S = 6.0  # 详情页 / 面板读数读不全时最多再读这么久
+PANEL_RETAP_S = 3.0  # 点「Lv強化」后这么久还是详情页（点击丢了）再点一次
+ANIM_WAIT_S = 4.0  # 确认后原地动画（实机约 4 s）
+AFTER_CONFIRM_S = 20.0  # 确认后最多等这么久详情页显示新等级
+LIST_WAIT_S = 6.0  # 「≪」后等列表回来
+POLL_S = 0.5
+PLUS_GAP_S = 0.35  # 连按「>」的间隔
+ADJUST_ROUNDS = 3  # 按「>>」/「>」调目标等级最多几轮
+LEAVE_STEPS = 6  # 收尾一层层退回（面板 → 详情页 → 列表 → 编成页）最多点几下
+
+
+class UpgradeStop(RuntimeError):
+    """没升成、要停下：message 给人看，code 是 prepare_start 的退出码；done 是停下前已经升好的卡（要记进方案和库存）。"""
+
+    def __init__(self, message: str, code: int = UPGRADE_FAIL_EXIT):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.done: list[dict] = []
+
+
+@dataclass
+class Item:
+    card_id: str
+    target: int
+    level_now: int
+    pt: int | None  # 主数据 totalExp 差值（hiro.brain.support_upgrade.cost）；查不到 None
+    name: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"「{self.name}」" if self.name and self.name != self.card_id else self.card_id
+
+
+def parse_spec(spec: str) -> list[tuple[str, int]]:
+    """「s_card-3-0079:40,s_card-2-0002:50」→ [(卡, 目标等级)]；写错抛 ValueError。"""
+    out = []
+    for part in (p.strip() for p in str(spec).split(",")):
+        if not part:
+            continue
+        cid, sep, lv = part.rpartition(":")
+        if not sep or not cid or not lv.strip().isdigit() or not 1 <= int(lv) <= 60:
+            raise ValueError(f"升级参数写错了：{part!r}（要写成 卡:目标等级）")
+        out.append((cid.strip(), int(lv)))
+    return out
+
+
+def pt_short_message(need: int, have: int) -> str:
+    return f"支援卡强化 Pt 不够：要 {need:,}，持有 {have:,}"
+
+
+class _Flow:
+    def __init__(self, dev: Device, *, read_list, read_detail, read_panel, clock: Callable[[], float]):
+        self.dev = dev
+        self.read_list = read_list
+        self.read_detail = read_detail
+        self.read_panel = read_panel
+        self.clock = clock
+        self.list_open = False
+        self.last: tuple = (None, [])  # poll 最后看到的一帧（截图, 文字）
+
+    # ---------------------------------------------------------------- 看画面
+    def look(self):
+        img = self.dev.shoot()
+        texts = self.dev.ocr(img) if self.dev.ocr is not None and img is not None else []
+        return img, texts
+
+    def poll(self, pred, timeout: float):
+        """按真实时间等 pred(img, texts) 给出非 None；超时返回 None（最后一帧存进 self.last）。"""
+        deadline = self.clock() + timeout
+        while True:
+            img, texts = self.look()
+            self.last = (img, texts)
+            if (v := pred(img, texts)) is not None:
+                return v
+            if self.clock() >= deadline:
+                return None
+            self.dev.sleep(POLL_S)
+
+    def guard_jewel(self, texts) -> None:
+        """画面上有「ジュエル」：点キャンセル（认得出的话）、停下。"""
+        hit = su.jewel_prompt(texts)
+        if hit is None:
+            return
+        if hit:
+            self.dev.click(*hit)
+            self.dev.sleep(1.0)
+        raise UpgradeStop(
+            "升级支援卡时出现了要花ジュエル的框（升级只该花 Pt），已点キャンセル，没有升级；请到游戏里看一下"
+        )
+
+    # ---------------------------------------------------------------- 详情页
+    def open_detail(self, tile: dict, item: Item) -> dict:
+        """长按列表里的卡打开详情页，读到 Lv a/上限 为止。打不开（重按 LONG_PRESS_TRIES 次）或读不出等级就停。"""
+        for attempt in range(LONG_PRESS_TRIES):
+            x, y = tile["center"]
+            self.dev.swipe(x, y, x, y, LONG_PRESS_MOVE_S, LONG_PRESS_HOLD_S)
+            if self.poll(lambda img, t: True if su.is_detail(t) else None, OPEN_WAIT_S):
+                break
+            img, _texts = self.last
+            r = self.read_list(img) if img is not None else None
+            if r is None:
+                self.dev.snap(img, f"upgrade-longpress-lost-{item.card_id}")
+                self.list_open = False  # 不知道停在哪：收尾时不盲点
+                raise UpgradeStop(
+                    f"长按{item.label}后画面既不是详情页也不是选择列表，没有升级；请到游戏里看一下编成有没有被改"
+                )
+            tile = find_support_tile(r.get("cards") or [], item.card_id) or tile
+            logger.info("升级支援卡：长按%s没打开详情页，再按一次（第 %d 次）", item.label, attempt + 2)
+        else:
+            raise UpgradeStop(f"长按{item.label} {LONG_PRESS_TRIES} 次都没打开详情页，没有升级")
+        d = self.poll(
+            lambda img, t: r if (r := self.read_detail(img, t)) is not None and r.get("level") is not None else None,
+            READ_WAIT_S,
+        )
+        if d is None:
+            self.dev.snap(self.last[0], f"upgrade-detail-unread-{item.card_id}")
+            raise UpgradeStop(f"{item.label}的详情页读不出等级，没有升级")
+        return d
+
+    def back_to_list(self) -> None:
+        self.dev.click(*su.DETAIL_BACK)
+        if self.poll(lambda img, t: self.read_list(img), LIST_WAIT_S) is None:
+            raise UpgradeStop("从详情页点「≪」没回到选择列表；请到游戏里看一下")
+
+    # ---------------------------------------------------------------- 面板
+    def panel_read(self, ok=lambda p: True) -> dict | None:
+        """读面板直到读数全（等级、持有、消耗）且 ok(读数)；读不全时返回最后一次读到的（可能 None）。"""
+        got: dict = {}
+
+        def pred(img, t):
+            self.guard_jewel(t)
+            p = self.read_panel(img, t)
+            if p is None:
+                return None
+            got["p"] = p
+            full = p.get("capped") or None not in (p.get("from"), p.get("to"), p.get("held"), p.get("cost"))
+            return p if full and ok(p) else None
+
+        return self.poll(pred, READ_WAIT_S) or got.get("p")
+
+    def open_panel(self, item: Item) -> dict:
+        self.dev.click(*su.DETAIL_UPGRADE)
+        start, retapped = self.clock(), False
+
+        def pred(img, t):
+            nonlocal retapped
+            self.guard_jewel(t)
+            if su.is_panel(t):
+                return True
+            if not retapped and su.is_detail(t) and self.clock() - start >= PANEL_RETAP_S:
+                retapped = True
+                logger.info("升级支援卡：点「Lv強化」后还在详情页，再点一次")
+                self.dev.click(*su.DETAIL_UPGRADE)
+            return None
+
+        if not self.poll(pred, OPEN_WAIT_S):
+            self.dev.snap(self.last[0], f"upgrade-panel-not-open-{item.card_id}")
+            raise UpgradeStop(f"{item.label}详情页点「Lv強化」没升起强化面板，没有升级")
+        p = self.panel_read()
+        if p is None:
+            raise UpgradeStop(f"{item.label}的强化面板读不出来，没有升级")
+        return p
+
+    def cancel_panel(self) -> None:
+        self.dev.click(*su.PANEL_CANCEL)
+        self.poll(lambda img, t: True if su.is_detail(t) else None, OPEN_WAIT_S)
+
+    def stop_in_panel(self, message: str, code: int = UPGRADE_FAIL_EXIT) -> NoReturn:
+        """面板开着时停下：先点面板キャンセル（不花 Pt），再抛 UpgradeStop。"""
+        self.cancel_panel()
+        raise UpgradeStop(message, code)
+
+    def adjust(self, p: dict, item: Item, a: int, cap: int) -> dict:
+        """按「>>」（目标是当前上限）或「>」把面板调到 Lv a → Lv 目标。"""
+        for _ in range(ADJUST_ROUNDS):
+            if p.get("from") is not None and p["from"] != a:
+                self.stop_in_panel(f"{item.label}强化面板上是 Lv{p['from']}，详情页是 Lv{a}，对不上，没有升级")
+            b = p.get("to")
+            if b == item.target:
+                return p
+            if b is None or b > item.target or p.get("max"):
+                break
+            if item.target == cap:
+                self.dev.click(*su.PANEL_MAX)
+            else:
+                for i in range(item.target - b):
+                    if i:
+                        self.dev.sleep(PLUS_GAP_S)
+                    self.dev.click(*su.PANEL_PLUS)
+            p = self.panel_read(ok=lambda q, b=b: q.get("to") != b) or p
+        self.stop_in_panel(
+            f"{item.label}强化面板到不了 Lv{item.target}（停在 Lv{p.get('to')}），没有升级"
+            "（Pt 可能不够，或者库存里的突破次数不对，请重扫支援卡）"
+        )
+
+    # ---------------------------------------------------------------- 一张卡
+    def one(self, item: Item, need_total: int | None) -> dict:
+        """升一张卡。need_total 不是 None 时（第一张要真正升级的卡）先核对持有 Pt 够不够 need_total。"""
+        tile, _controls = locate_support(self.dev, item.card_id, read_list=self.read_list, label=item.label)
+        d = self.open_detail(tile, item)
+        a, cap = int(d["level"]), int(d["cap"])
+        if a == item.target:
+            logger.info("升级支援卡：%s已经是 Lv%d，跳过", item.label, a)
+            self.back_to_list()
+            return {"support_card_id": item.card_id, "from": a, "to": a, "pt": 0, "skipped": "already"}
+        if a != item.level_now:
+            self.back_to_list()
+            raise UpgradeStop(f"{STALE}：{item.label}方案里是 Lv{item.level_now}，游戏里是 Lv{a}，没有升级")
+        if cap < item.target:
+            self.back_to_list()
+            raise UpgradeStop(
+                f"{STALE}：{item.label}游戏里的等级上限是 Lv{cap}，升不到方案的 Lv{item.target}（要先上限解放），没有升级"
+            )
+        p = self.open_panel(item)
+        if p.get("capped"):
+            logger.info("升级支援卡：%s已到当前上限（面板只有 MAX Lv%s），跳过", item.label, p.get("to"))
+            self.cancel_panel()
+            self.back_to_list()
+            # 详情页说还没到上限、面板却说到了：读数自相矛盾，等级不记（to = None，方案和库存都不改）
+            return {"support_card_id": item.card_id, "from": a, "to": None, "pt": 0, "skipped": "capped"}
+        p = self.adjust(p, item, a, cap)
+        held, cost = p.get("held"), p.get("cost")
+        if held is None or cost is None:
+            self.stop_in_panel(f"{item.label}强化面板上的 Pt 读不出来，没有升级")
+        if cost != item.pt:
+            self.stop_in_panel(
+                f"{item.label} Lv{a}→{item.target} 面板上要 {cost:,} Pt，主数据算的是 {item.pt:,} Pt，对不上，没有升级"
+            )
+        need = need_total if need_total is not None else cost
+        if held < need:
+            self.stop_in_panel(pt_short_message(need, held), PT_SHORT_EXIT)
+        logger.info(
+            "升级支援卡：%s Lv%d → Lv%d，花 %s Pt（持有 %s）", item.label, a, item.target, f"{cost:,}", f"{held:,}"
+        )
+        _img, texts = self.look()
+        self.guard_jewel(texts)
+        if not su.is_panel(texts):
+            raise UpgradeStop(f"{item.label}确认前强化面板不见了，没有升级；请到游戏里看一下")
+        self.dev.click(*su.PANEL_CONFIRM)
+        self.dev.sleep(ANIM_WAIT_S)
+
+        hits = {"n": 0}
+
+        def upgraded(img, t):
+            """详情页连着两次读到目标等级才算（动画那几帧头部已经是新等级，等动画放完、读数稳了再走）。"""
+            self.guard_jewel(t)
+            r = self.read_detail(img, t)
+            hits["n"] = hits["n"] + 1 if r is not None and r.get("level") == item.target else 0
+            return r if hits["n"] >= 2 else None
+
+        if self.poll(upgraded, AFTER_CONFIRM_S) is None:
+            self.dev.snap(self.last[0], f"upgrade-verify-fail-{item.card_id}")
+            r = self.read_detail(*self.last) if self.last[0] is not None else None
+            seen = f"Lv{r['level']}" if r and r.get("level") is not None else "读不出"
+            raise UpgradeStop(
+                f"点了「Lv強化」后{item.label}的详情页是 {seen}，不是 Lv{item.target}："
+                "Pt 可能已经花了，请到游戏里看一下，再重扫支援卡"
+            )
+        logger.info("升级支援卡：%s已升到 Lv%d，回读核对通过", item.label, item.target)
+        self.back_to_list()
+        return {"support_card_id": item.card_id, "from": a, "to": item.target, "pt": cost}
+
+    # ---------------------------------------------------------------- 收尾
+    def leave(self) -> bool:
+        """一层层退出：面板キャンセル → 详情页「≪」→ 列表キャンセル（绝不点決定）。退出了列表返回 True；
+        认不出画面时不盲点，返回 False。"""
+        if not self.list_open:
+            return True
+        for _ in range(LEAVE_STEPS):
+            img, texts = self.look()
+            hit = su.jewel_prompt(texts)
+            if hit is not None:
+                if not hit:
+                    return False
+                self.dev.click(*hit)
+            elif su.is_panel(texts):
+                self.dev.click(*su.PANEL_CANCEL)
+            elif su.is_detail(texts):
+                self.dev.click(*su.DETAIL_BACK)
+            elif (r := self.read_list(img)) is not None:
+                self.dev.click(*r["controls"]["cancel"])
+                self.dev.sleep(1.0)
+                if self.read_list(self.dev.shoot()) is None:
+                    self.list_open = False
+                    logger.info("升级支援卡：已点キャンセル离开选择列表（没点決定，编成不变）")
+                    return True
+                continue
+            else:
+                self.dev.snap(img, "upgrade-leave-unknown")
+                return False
+            self.dev.sleep(1.0)
+        return False
+
+
+def upgrade(
+    dev: Device,
+    items: list[Item],
+    *,
+    open_list: Callable[[], object],
+    read_list,
+    read_detail=su.read_detail,
+    read_panel=su.read_panel,
+    clock: Callable[[], float] = monotonic,
+) -> list[dict]:
+    """按顺序把 items 升到目标等级。返回每张卡的结果 [{support_card_id, from, to, pt, skipped?}]。
+    open_list()：进支援卡「選択」列表（不改编成）。停下抛 UpgradeStop（.done 是已经升好的卡）。"""
+    if not items:
+        return []
+    if missing := [i.label for i in items if i.pt is None]:
+        raise UpgradeStop(f"主数据查不到{'、'.join(missing)}的升级消耗，没有升级（先更新游戏数据）")
+    flow = _Flow(dev, read_list=read_list, read_detail=read_detail, read_panel=read_panel, clock=clock)
+    done: list[dict] = []
+    try:
+        try:
+            open_list()
+        except FormationWriteError as e:
+            raise UpgradeStop(f"升级支援卡：{e}，没有升级") from e
+        flow.list_open = True
+        checked = False
+        for k, item in enumerate(items):
+            need = None if checked else sum(int(i.pt or 0) for i in items[k:])
+            try:
+                res = flow.one(item, need)
+            except FormationWriteError as e:  # 列表里没找到卡（locate_support 已经点了キャンセル）、列表中途消失
+                flow.list_open = False
+                raise UpgradeStop(f"升级支援卡：{e}，没有升级{item.label}") from e
+            done.append(res)
+            checked = checked or not res.get("skipped")
+    except UpgradeStop as e:
+        e.done = done
+        if not flow.leave():
+            e.message += "（没能退出支援卡选择列表，没点決定；请到游戏里点キャンセル）"
+        raise
+    if not flow.leave():
+        e = UpgradeStop("支援卡升好了，但没能退出支援卡选择列表（没点決定）；请到游戏里点キャンセル后重新开局")
+        e.done = done
+        raise e
+    return done

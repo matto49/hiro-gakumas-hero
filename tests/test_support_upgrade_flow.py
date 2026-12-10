@@ -1,0 +1,317 @@
+"""开局前升级支援卡的游戏流程（N278 PR 5，hiro.produce.support_upgrade）：假设备按点击回放 12-10 Windows DMM 实机帧
+（tests/fixtures/support_upgrade/），详情页 / 面板的识别真跑 rapidocr（先 source test-env.sh，HIRO_OCR=rapidocr）。
+「選択」列表的读数是假的（只给卡的位置）：列表认卡另有测试。
+
+每个用例都核对：选择列表上从没点过「決定」，最后是点列表「キャンセル」离开（长按会把那张卡设成选中项，点決定会改编成）。"""
+
+import os
+from pathlib import Path
+
+from hiro.produce import support_upgrade as up
+from hiro.produce.formation_writer import Device
+from hiro.vision import support_upgrade_screens as su
+
+import cv2
+import numpy as np
+import pytest
+
+FIX = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "support_upgrade"
+LIST = "list-selected-after-longpress-dmm.jpg"
+FORMATION = "step2-after-list-cancel-dmm.jpg"
+JEWEL = "<jewel>"  # 合成的「ジュエル」确认框（实机没见过，升级只花 Pt）
+CONTROLS = {"cancel": [220, 1157], "decide": [497, 1157], "next": [485, 530], "prev": [235, 530]}
+A, B, C = "s_card-3-0079", "s_card-3-0090", "s_card-3-0069"
+CENTERS = {A: (360, 780), B: (580, 780), C: (140, 920)}
+
+_IMG: dict = {}
+_OCR: dict = {}
+_DETAIL: dict = {}
+_PANEL: dict = {}
+
+
+def _img(name):
+    if name not in _IMG:
+        if name == JEWEL:
+            _IMG[name] = np.zeros((1280, 720, 3), np.uint8)
+        else:
+            p = FIX / name
+            if not p.exists():
+                pytest.skip(f"需要实机截图 support_upgrade/{name}")
+            _IMG[name] = cv2.imread(str(p))
+    return _IMG[name]
+
+
+def _texts(name):
+    if name == JEWEL:
+        return [("ジュエルを使用してLv強化しますか？", (90, 560, 630, 600)), ("キャンセル", (170, 760, 310, 790)),
+                ("強化する", (450, 760, 560, 790))]  # fmt: skip
+    if name not in _OCR:
+        _OCR[name] = su.screen_boxes(_img(name))
+    return _OCR[name]
+
+
+class Card:
+    def __init__(self, detail="detail-lv1of40-dmm.jpg", panel="panel-plus1-dmm.jpg", after_max="panel-max-dmm.jpg",
+                 after_plus="panel-gt-dmm.jpg", after_confirm=("after-confirm-anim-dmm.jpg", "detail-lv2of40-dmm.jpg"),
+                 longpress_fails=0):  # fmt: skip
+        self.detail, self.panel, self.after_max, self.after_plus = detail, panel, after_max, after_plus
+        self.first_detail = detail
+        self.after_confirm, self.longpress_fails = list(after_confirm), longpress_fails
+
+
+class Game:
+    """按点击切画面：列表 →（长按）详情页 →（Lv強化）面板 →（>> / >）面板 →（Lv強化）动画 → 详情页 →（≪）列表 →（キャンセル）第 2 步。"""
+
+    def __init__(self, cards: dict[str, Card]):
+        self.cards = cards
+        self.view, self.card, self.frame = "list", None, LIST
+        self.t = 0.0
+        self.taps, self.longpress, self.confirms, self.bad = [], [], [], []
+        self.list_cancelled = False
+        self.confirm_i = 0
+
+    def near(self, x, y, xy, r=30):
+        return abs(x - xy[0]) <= r and abs(y - xy[1]) <= r
+
+    def shoot(self):
+        if self.view == "confirming":
+            seq = self.cards[self.card].after_confirm
+            name = seq[min(self.confirm_i, len(seq) - 1)]
+            self.confirm_i += 1
+            if self.confirm_i >= len(seq):
+                self.view, self.frame = ("jewel" if name == JEWEL else "detail"), name
+            return _img(name)
+        return _img(self.frame)
+
+    def name_of(self, img):
+        return next(n for n, i in _IMG.items() if i is img)
+
+    def ocr(self, img):
+        return [(t, 1.0, b) for t, b in _texts(self.name_of(img))]
+
+    def click(self, x, y):
+        c = self.cards.get(self.card)
+        if self.view == "confirming":  # 动画还没放完就点了（详情页头部已经是新等级）：按动画放完处理
+            last = c.after_confirm[-1]
+            self.view, self.frame = ("jewel" if last == JEWEL else "detail"), last
+        self.taps.append((self.view, (x, y)))
+        if self.view == "list":
+            if self.near(x, y, CONTROLS["decide"]):
+                self.bad.append(("決定", x, y))
+                self.view, self.frame = "formation", FORMATION
+            elif self.near(x, y, CONTROLS["cancel"]):
+                self.list_cancelled = True
+                self.view, self.frame = "formation", FORMATION
+        elif self.view == "detail":
+            if self.near(x, y, su.DETAIL_UPGRADE):
+                self.view, self.frame = "panel", c.panel
+            elif self.near(x, y, su.DETAIL_BACK):
+                self.view, self.frame, self.card = "list", LIST, None
+        elif self.view == "panel":
+            if self.near(x, y, su.PANEL_MAX):
+                self.frame = c.after_max
+            elif self.near(x, y, su.PANEL_PLUS):
+                self.frame = c.after_plus
+            elif self.near(x, y, su.PANEL_CANCEL):
+                self.view, self.frame = "detail", c.detail
+            elif self.near(x, y, su.PANEL_CONFIRM):
+                self.confirms.append(self.card)
+                self.view, self.confirm_i = "confirming", 0
+                c.detail = c.after_confirm[-1]
+        elif self.view == "jewel" and self.near(x, y, (240, 775)):
+            self.view, self.frame = "detail", c.first_detail
+
+    def swipe(self, x1, y1, x2, y2, dur=None, hold=None):
+        if self.view != "list" or (x1, y1) != (x2, y2):
+            return  # 列表滚动（这里一屏装得下）
+        self.longpress.append((x1, y1, hold))
+        cid = next((k for k, xy in CENTERS.items() if xy == (x1, y1)), None)
+        card = self.cards.get(cid)
+        if card is None:
+            return
+        if card.longpress_fails > 0:
+            card.longpress_fails -= 1
+            return
+        self.view, self.card, self.frame = "detail", cid, card.detail
+
+    def sleep(self, s):
+        self.t += s
+
+    def device(self):
+        return Device(shoot=self.shoot, click=self.click, swipe=self.swipe, ocr=self.ocr, sleep=self.sleep)
+
+    def read_list(self, img):
+        if self.name_of(img) != LIST:
+            return None
+        cards = [
+            {"support_card_id": cid, "center": CENTERS[cid], "partial": False, "selected": False} for cid in self.cards
+        ]
+        return {"cards": cards, "controls": dict(CONTROLS), "page": 1, "pages": 1}
+
+    def read_detail(self, img, texts):
+        name = self.name_of(img)
+        if name not in _DETAIL:
+            _DETAIL[name] = su.read_detail(img, texts)
+        return _DETAIL[name]
+
+    def read_panel(self, img, texts):
+        name = self.name_of(img)
+        if name not in _PANEL:
+            _PANEL[name] = su.read_panel(img, texts)
+        return _PANEL[name]
+
+    def run(self, items, **kw):
+        kw.setdefault("read_panel", self.read_panel)
+        return up.upgrade(self.device(), items, open_list=lambda: None, read_list=self.read_list,
+                          read_detail=self.read_detail, clock=lambda: self.t, **kw)  # fmt: skip
+
+    def check_left_list(self):
+        assert not self.bad, f"选择列表上点了決定：{self.bad}"
+        assert self.list_cancelled and self.view == "formation"
+        assert not any(v == "list" and self.near(x, y, CONTROLS["decide"]) for v, (x, y) in self.taps)
+
+
+def item(cid, now, target, pt, name=None):
+    return up.Item(card_id=cid, target=target, level_now=now, pt=pt, name=name)
+
+
+def test_two_cards_upgraded_then_list_left_by_cancel():
+    """A：Lv1 → 2（默认 +1，不用按）；B：Lv1 → 40（当前上限，按「>>」）。消耗 = 主数据 totalExp 差（80、75,900，实机对过）。"""
+    g = Game({A: Card(), B: Card(after_confirm=("after-confirm-anim-dmm.jpg", "detail-capped-dmm.jpg"))})
+    done = g.run([item(A, 1, 2, 80, "やっと見つけたぞ！"), item(B, 1, 40, 75_900)])
+    assert [(d["support_card_id"], d["from"], d["to"], d["pt"]) for d in done] == [(A, 1, 2, 80), (B, 1, 40, 75_900)]
+    assert g.confirms == [A, B]
+    assert ("panel", su.PANEL_MAX) in g.taps and ("panel", su.PANEL_PLUS) not in g.taps
+    assert all(h == up.LONG_PRESS_HOLD_S for _x, _y, h in g.longpress) and len(g.longpress) == 2
+    g.check_left_list()
+
+
+def test_target_below_cap_uses_single_steps():
+    """目标不是当前上限（Lv1 → 3）：按「>」补够，不按「>>」。"""
+    g = Game({A: Card(after_confirm=("after-confirm-anim-dmm.jpg", "detail-lv2of40-dmm.jpg"))})
+    with pytest.raises(up.UpgradeStop, match="不是 Lv3"):  # 假设备没有 Lv3 的详情帧：只核对按键，确认后回读必然对不上
+        g.run([item(A, 1, 3, 240)])
+    assert [xy for v, xy in g.taps if v == "panel"].count(su.PANEL_PLUS) == 1 and ("panel", su.PANEL_MAX) not in g.taps
+    assert g.confirms == [A]
+    g.check_left_list()
+
+
+def test_pt_short_upgrades_nothing():
+    """第一张卡的面板上读到持有 Pt 比全部卡合计少：面板キャンセル，一张都不升，退出码 8。"""
+    g = Game({A: Card(), B: Card()})
+
+    def poor(img, texts):
+        p = g.read_panel(img, texts)
+        return (
+            None if p is None else {**p, "held": 1_000}
+        )  # 合成：持有 1,000 Pt（账号 1 有 140 万，实机没拍到不够的样子）
+
+    with pytest.raises(up.UpgradeStop) as e:
+        g.run([item(A, 1, 2, 80), item(B, 1, 40, 75_900)], read_panel=poor)
+    assert e.value.code == up.PT_SHORT_EXIT == 8
+    assert e.value.message.startswith("支援卡强化 Pt 不够：要 75,980，持有 1,000")
+    assert g.confirms == [] and e.value.done == []
+    assert ("panel", su.PANEL_CANCEL) in g.taps
+    g.check_left_list()
+
+
+def test_detail_level_mismatch_stops_as_stale_inventory():
+    g = Game({A: Card()})
+    with pytest.raises(up.UpgradeStop, match="库存过期，请重扫支援卡") as e:
+        g.run([item(A, 5, 40, 75_000)])
+    assert e.value.code == up.UPGRADE_FAIL_EXIT and "方案里是 Lv5，游戏里是 Lv1" in e.value.message
+    assert ("detail", su.DETAIL_UPGRADE) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
+def test_cap_below_target_stops_before_opening_panel():
+    """游戏里上限 40，方案要 50（库存里突破次数读错 / 过期）：不开面板，停下。"""
+    g = Game({A: Card()})
+    with pytest.raises(up.UpgradeStop, match="上限是 Lv40，升不到方案的 Lv50"):
+        g.run([item(A, 1, 50, 100_000)])
+    assert ("detail", su.DETAIL_UPGRADE) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
+def test_max_button_cannot_reach_target():
+    """按了「>>」面板停在 Lv3（Pt 不够时可能这样）：面板キャンセル、不确认。"""
+    g = Game({B: Card(after_max="panel-gt-dmm.jpg")})
+    with pytest.raises(up.UpgradeStop, match="到不了 Lv40（停在 Lv3）"):
+        g.run([item(B, 1, 40, 75_900)])
+    assert g.confirms == [] and ("panel", su.PANEL_CANCEL) in g.taps
+    g.check_left_list()
+
+
+def test_cost_differs_from_master_cancels():
+    g = Game({A: Card()})
+    with pytest.raises(up.UpgradeStop, match="面板上要 80 Pt，主数据算的是 48 Pt"):
+        g.run([item(A, 1, 2, 48)])
+    assert g.confirms == [] and ("panel", su.PANEL_CANCEL) in g.taps
+    g.check_left_list()
+
+
+def test_reread_after_confirm_mismatch_stops():
+    """点了确认，约 20 秒后详情页还是 Lv1：停下，说明 Pt 可能已经花了；这张卡不算升好。"""
+    g = Game({A: Card(after_confirm=("after-confirm-anim-dmm.jpg", "detail-after-cancel-dmm.jpg"))})
+    with pytest.raises(up.UpgradeStop, match="详情页是 Lv1，不是 Lv2") as e:
+        g.run([item(A, 1, 2, 80)])
+    assert g.confirms == [A] and e.value.done == []
+    assert "Pt 可能已经花了" in e.value.message
+    g.check_left_list()
+
+
+def test_long_press_not_opening_detail_retries_then_stops():
+    g = Game({A: Card(longpress_fails=99)})
+    with pytest.raises(up.UpgradeStop, match=f"{up.LONG_PRESS_TRIES} 次都没打开详情页"):
+        g.run([item(A, 1, 2, 80)])
+    assert len(g.longpress) == up.LONG_PRESS_TRIES and g.confirms == []
+    g.check_left_list()
+
+
+def test_long_press_retry_succeeds():
+    g = Game({A: Card(longpress_fails=1)})
+    done = g.run([item(A, 1, 2, 80)])
+    assert len(g.longpress) == 2 and [d["to"] for d in done] == [2]
+    g.check_left_list()
+
+
+def test_already_at_target_and_capped_panel_are_skipped():
+    """C 在游戏里已经是 Lv40（= 目标）：不开面板、跳过；B 面板只有「MAX Lv40」（已到上限）：跳过；A 照常升。
+    Pt 合计在第一张真要升的卡（A）上按剩下的卡算。"""
+    g = Game({C: Card(detail="detail-capped-dmm.jpg"), B: Card(panel="panel-capped-dmm.jpg"), A: Card()})
+    done = g.run([item(C, 1, 40, 75_900), item(B, 1, 40, 75_900), item(A, 1, 2, 80)])
+    assert [(d["support_card_id"], d.get("skipped"), d["to"]) for d in done] == [(C, "already", 40), (B, "capped", None),
+                                                                                  (A, None, 2)]  # fmt: skip
+    assert g.confirms == [A]
+    g.check_left_list()
+
+
+def test_jewel_prompt_after_confirm_is_cancelled():
+    g = Game({A: Card(after_confirm=(JEWEL,))})
+    with pytest.raises(up.UpgradeStop, match="ジュエル"):
+        g.run([item(A, 1, 2, 80)])
+    assert ("jewel", (240, 775)) in g.taps  # 点的是框里的キャンセル
+    g.check_left_list()
+
+
+def test_card_not_in_list_stops_after_cancel():
+    g = Game({A: Card()})
+    with pytest.raises(up.UpgradeStop, match="没找到"):
+        g.run([item(B, 1, 40, 75_900)])
+    assert g.longpress == [] and g.confirms == []
+    g.check_left_list()
+
+
+def test_unknown_master_cost_stops_before_touching_the_game():
+    g = Game({A: Card()})
+    opened = []
+    with pytest.raises(up.UpgradeStop, match="主数据查不到"):
+        up.upgrade(g.device(), [item(A, 1, 2, None)], open_list=lambda: opened.append(1), read_list=g.read_list)
+    assert opened == [] and g.taps == []
+
+
+def test_parse_spec():
+    assert up.parse_spec("s_card-3-0079:40, s_card-2-0002:50") == [("s_card-3-0079", 40), ("s_card-2-0002", 50)]
+    for bad in ("s_card-3-0079", "s_card-3-0079:x", ":40", "s_card-3-0079:61"):
+        with pytest.raises(ValueError):
+            up.parse_spec(bad)
