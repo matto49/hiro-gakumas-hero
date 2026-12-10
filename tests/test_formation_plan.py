@@ -371,3 +371,15 @@ def test_build_support_levels_now(monkeypatch):
     assert sup["levels"] == "now" and low not in {o["support_card_id"] for o in sup["own"]}
     assert any("现在的等级" in n for n in plan["notes"])
     assert "先升级" not in fp.format_report(plan)
+
+
+def test_build_support_levels_now_with_value_method_says_so(monkeypatch):
+    """--support-levels now 但走了估值选法（没排行榜统计 / HIRO_PLAN_METHOD=value）：方案不记 levels（估值本来就按现在等级），
+    说明里写一句，玩家知道 now 没走推荐率那套（review）。"""
+    monkeypatch.setenv("HIRO_PLAN_METHOD", "value")
+    plan, _low = _rate_plan(monkeypatch, support_levels="now")
+    sup = plan["support"]
+    assert sup.get("method") != "rate" and "levels" not in sup
+    assert any("估值" in n and "现在的等级" in n for n in plan["notes"])
+    default, _ = _rate_plan(monkeypatch)
+    assert not any("估值" in n and "现在的等级" in n for n in default["notes"])

@@ -112,14 +112,20 @@ def choose_by_rate(inventory: dict, shares: dict[str, float], *, main: str, sub:
     def count(cards: list[ss.Slot], a: str) -> int:
         return sum(a in sp_attrs(s) for s in cards)
 
+    def _low_desc(s: ss.Slot) -> str:
+        r = reach.get(s.card_id, s.level)
+        return f"{s.name}（Lv{s.level}，" + (f"能升到 {r}）" if r > s.level else "已到当前上限）")
+
     swaps, shortages = [], []
     for attr, need in needs:
         while count(picked, attr) < need:
             cands = [s for s in ranked if s not in picked and attr in sp_attrs(s)]
-            low = [s for s in cands if levels == "now" and _low_level(s)]  # 没升级、等级低的 SP 卡不换上
+            # now：现在等级低的 SP 卡不换上（用户 12-10：低于满级 × LOW_LEVEL 就排除，字面上不管还能不能升）
+            low = [s for s in cands if levels == "now" and _low_level(s)]
             cands = [s for s in cands if s not in low]
             if not cands:
-                why = (f"其余 {attr} SP 卡等级低（没升级，低于满级的 {LOW_LEVEL:.0%}）：{'、'.join(s.name for s in low)}"
+                # 已到当前上限的（没突破、升级也没用）不写成「没升级」（review）
+                why = (f"其余 {attr} SP 卡现在等级低于满级的 {LOW_LEVEL:.0%}：{'、'.join(map(_low_desc, low))}"
                        if low else f"你没有更多 {attr} SP 卡")  # fmt: skip
                 shortages.append(f"{attr} SP 卡只有 {count(picked, attr)} 张（要 {need} 张）：{why}")
                 break

@@ -182,6 +182,10 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
         use_rate = bool(shares) and os.environ.get("HIRO_PLAN_METHOD", "rate") != "value"
         if sup_guide and not use_rate:
             out["notes"].append(f"支援卡按攻略推荐加分（{len(sup_guide)} 张有排行榜占比，占比 × {ss.GUIDE_WEIGHT:g}）")
+        if support_levels == "now" and not use_rate:
+            out["notes"].append(
+                "支援卡没升级：这次按估值选（没有排行榜统计或指定了估值选法），估值本来就按现在的等级算"
+            )
         if use_rate:
             main = info["default_main"]
             sub = next(a for a in info["attr_order"] if a != main)

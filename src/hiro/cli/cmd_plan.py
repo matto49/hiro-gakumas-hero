@@ -67,8 +67,9 @@ def summarize(plan: dict) -> dict:
                 for o in sup.get("own") or []
             ],
             "method": sup.get("method") or "value",
-            # 推荐率选法按哪个等级排：reach = 能升到的等级（缺省 / 旧方案），now = 玩家选了不升级、按现在的等级
-            "levels": sup.get("levels") or "reach",
+            # 推荐率选法按哪个等级排：reach = 能升到的等级（缺省 / 旧方案），now = 玩家选了不升级、按现在的等级；
+            # 估值选法本来就按现在的等级算，没有这一说，给 None
+            "levels": (sup.get("levels") or "reach") if sup.get("method") == "rate" else None,
             "share_source": sup.get("share_source"),
             "sub_attr": sup.get("sub_attr"),
             "sp_cards": sup.get("sp_cards"),

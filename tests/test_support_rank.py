@@ -260,3 +260,37 @@ def test_summarize_carries_levels():
 
     assert summarize({"support": {"method": "rate", "levels": "now"}})["support"]["levels"] == "now"
     assert summarize({"support": {"method": "rate"}})["support"]["levels"] == "reach"  # 旧方案 / 缺省：按能升到的等级
+
+
+def test_reach_sp_fill_keeps_capped_low_level_card(cards, monkeypatch):
+    """reach（缺省）补 SP 不看等级：Lv40 / 当前上限 40 的 SSR SP 卡（能升到的等级也 < 满级 × 0.75）照样换上，不缺。
+    钉住「低等级过滤只在 now 时生效」（review：只比缺省 == 显式 reach 抓不到 reach 也被过滤）。"""
+    _reach60(monkeypatch)  # 都按现在等级：0090 能升到的也是 40
+    inv = _inv(
+        *(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)), cards("s_card-3-0090", "Da", level=40, sp=("Da",))
+    )
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0)
+    assert "s_card-3-0090" in _ids(r) and not r["shortages"]
+
+
+def test_now_shortage_text_tells_capped_from_upgradable(cards, monkeypatch):
+    """now 补 SP 排除的低等级卡里，已到当前上限的（升级也没用）不能写成「没升级」；能升的写能升到几级。"""
+    _reach60(monkeypatch, "s_card-3-0090")
+    inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)),
+               cards("s_card-3-0091", "Da", level=40, sp=("Da",)))  # fmt: skip
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0, levels="now")
+    assert "s_card-3-0090" not in _ids(r) and "s_card-3-0091" not in _ids(r)
+    (msg,) = r["shortages"]
+    assert "没升级" not in msg
+    assert "s_card-3-0090（Lv1，能升到 60）" in msg and "s_card-3-0091（Lv40，已到当前上限）" in msg
+
+
+def test_summarize_levels_only_for_rate():
+    """估值选法本来就按现在等级算，没有 reach / now 之分：levels 给 None，不报成 reach。"""
+    from hiro.cli.cmd_plan import summarize
+
+    assert summarize({"support": {"method": "value"}})["support"]["levels"] is None
+    assert summarize({"support": {"own": []}})["support"]["levels"] is None
