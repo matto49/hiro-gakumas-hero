@@ -617,6 +617,15 @@ def test_game_level_above_plan_continues_from_actual_level(master_0079):
     g.check_left_list()
 
 
+def test_panel_from_plan_level_while_game_is_higher_stops_before_max(master_0079):
+    """详情页读到 Lv2（方案 Lv1）、面板却还是「Lv1 → …」（真实 Lv1 面板帧）：面板和详情页对不上，按「>>」前就停，不确认。"""
+    g = Game({A: _lv2_card()})
+    with pytest.raises(up.UpgradeStop, match="对不上"):
+        g.run([item(A, 1, 40, 75_900)])
+    assert ("panel", su.PANEL_MAX) not in g.taps and g.confirms == []
+    g.check_left_list()
+
+
 @pytest.mark.master  # 真主数据：s_card-3-0079 totalExp Lv40 75,900 − Lv2 80 = 75,820
 def test_game_level_above_plan_uses_real_master_cost():
     g = Game({A: _lv2_card()})
