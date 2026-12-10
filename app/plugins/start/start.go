@@ -140,8 +140,44 @@ type planBrief struct {
 	} `json:"memory"`
 }
 
+// upgradeTo 是这一局开局前要把哪几张支援卡升到几级（N278）：pending 的 prepare_upgrade「卡:目标等级,…」。
+// 玩家选了「升级」但 pending 没带清单时 all 为真，按方案里的 level_reach。没选升级（开关关着、选了不升级、写入编成）时是零值：只写现在等级。
+type upgradeTo struct {
+	to  map[string]int
+	all bool
+}
+
+func upgradeToOf(flags map[string]string) upgradeTo {
+	var u upgradeTo
+	for _, part := range strings.Split(flags["prepare-upgrade"], ",") {
+		id, lv, ok := strings.Cut(strings.TrimSpace(part), ":")
+		n, err := strconv.Atoi(lv)
+		if !ok || id == "" || err != nil {
+			continue
+		}
+		if u.to == nil {
+			u.to = map[string]int{}
+		}
+		u.to[id] = n
+	}
+	u.all = u.to == nil && flags["support-upgrade"] == "yes"
+	return u
+}
+
+// target 是这张卡开局前升到几级（不升返回 0）。
+func (u upgradeTo) target(id string, reach *int) int {
+	if n, ok := u.to[id]; ok {
+		return n
+	}
+	if u.all && reach != nil {
+		return *reach
+	}
+	return 0
+}
+
 // groups 是方案里的支援卡（自有 + 租借，共 6 格）和回忆，确认卡里逐项列出（11-25 review：只列两张、没有回忆）。
-func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.ExplainGroup {
+// up 是开局前要升级的卡（N278）：只有这些卡写「Lv1→60」，其余写现在等级。
+func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog, up upgradeTo) []plugin.ExplainGroup {
 	name := func(id, ja string) string {
 		if id != "" {
 			if en := cat.Get(h, id); en != nil && en.Name != "" {
@@ -164,9 +200,9 @@ func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.Explain
 		}
 		if now != nil {
 			lv = fmt.Sprintf("Lv%d", *now)
-			// N278：方案按能升到的等级排、这张卡还没升满：写「Lv1→60」（开局前要升级）；玩家选了不升级（levels=now）只写现在的等级
-			if o.LevelReach != nil && *o.LevelReach > *now && pl.Support.Levels != "now" {
-				lv = fmt.Sprintf("Lv%d→%d", *now, *o.LevelReach)
+			// N278：只有这一局开局前真要升级的卡写「Lv1→60」；开关关着没问、选了不升级（levels=now）都只写现在等级，不暗示会升（review #2）
+			if to := up.target(o.ID, o.LevelReach); to > *now && pl.Support.Levels != "now" {
+				lv = fmt.Sprintf("Lv%d→%d", *now, to)
 			}
 			it.Note = lv
 		}
@@ -387,7 +423,7 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 		}
 		pl := planOf(p)
 		if pl != nil {
-			e.Groups = pl.groups(h, cat)
+			e.Groups = pl.groups(h, cat, upgradeTo{}) // 写入编成不升级支援卡
 		}
 		if !dry {
 			if row, ok := writeSetsRow(r.Flags, pl, p.Access); ok {
@@ -439,11 +475,11 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 			switch {
 			case pl != nil && pl.Support.Set != nil:
 				e.Rows = append(e.Rows, [2]string{"编成", fmt.Sprintf("沿用编成方案（支援卡 %d 号、回忆 %s 号）", *pl.Support.Set, intOr(pl.Memory.Set))})
-				e.Groups = pl.groups(h, cat)
+				e.Groups = pl.groups(h, cat, upgradeToOf(r.Flags))
 			case pl != nil && r.Flags["prepare"] == "true":
 				// G1-F3（11-26）：方案还没定编成号，开局前在同一个任务里挑空着的编成位写进去；原来这里落到「沿用当前编成」，和上面那句说反了
 				e.Rows = append(e.Rows, [2]string{"编成", "按编成方案（开局前自动选编成位写入）"})
-				e.Groups = pl.groups(h, cat)
+				e.Groups = pl.groups(h, cat, upgradeToOf(r.Flags))
 			default:
 				e.Rows = append(e.Rows, [2]string{"编成", "沿用游戏当前编成"})
 			}
