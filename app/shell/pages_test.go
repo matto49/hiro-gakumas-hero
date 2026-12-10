@@ -727,3 +727,47 @@ func TestPageSupportUpgradeAskOnlyLatest(t *testing.T) {
 		t.Errorf("旧问卡应取消：old=%+v latest=%+v", old, latest)
 	}
 }
+
+// review #1：页面上开局问的卡，切到「AI 助手」后在那边弹出来、点了「升级」：重发的开局照样写进页面记录，
+// 不写进对话（不然不走页面开局的预览确认、还把假的用户话塞进 AI 历史）。
+func TestPageSupportUpgradeAskFromChatStaysInPages(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	before := len(a.pages.Messages)
+	a.SetMode(ModeChat)
+	tt.Frame()
+	if !tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Fatalf("切到对话后问卡应照样弹出来：%q", tt.Texts())
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if !call.called(askArgv + " --support-upgrade yes") {
+		t.Fatalf("点「升级」没带 yes 重发：%v", call.calls)
+	}
+	if got := len(a.pages.Messages); got != before+2 {
+		t.Errorf("重发的开局应写进页面记录：%d → %d", before, got)
+	}
+	for _, th := range a.threads {
+		for _, m := range th.Messages {
+			if m.Text == "升级支援卡后开局" {
+				t.Errorf("重发的开局写进了对话 %q", th.Title)
+			}
+		}
+	}
+}
+
+// review #4：页面上有确认框在等时问卡先不弹（一次只弹一个）。
+func TestPageSupportUpgradeAskWaitsForConfirm(t *testing.T) {
+	a, run, _, tt := askPagesApp(t)
+	a.addTo(a.pages, "agent", "", CardsFor(pendingResult("pw", "开局 初")))
+	run.Drain()
+	tt.Frame()
+	if !tt.HasText("确认开始") {
+		t.Fatalf("确认框应弹出来：%q", tt.Texts())
+	}
+	if tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Errorf("有确认框在等时问卡不该同时弹：%q", tt.Texts())
+	}
+}

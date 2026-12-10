@@ -427,7 +427,7 @@ func (a *App) pageAsk(c *ui.Context) {
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(560).MaxHeight(720).Children(func() { // 和确认框同宽
 			card["inModal"] = true // 卡自己不再描边、加阴影（弹窗本身就是框，同确认框）
-			ui.Scroll(c).Children(func() { view(c, a, card) })
+			ui.Scroll(c).Children(func() { view(c, pagesHost{a}, card) })
 			delete(card, "inModal")
 		})
 	})
@@ -435,6 +435,12 @@ func (a *App) pageAsk(c *ui.Context) {
 		card["status"] = "cancelled"
 	}
 }
+
+// pagesHost 是页面弹框里画插件卡用的宿主：卡里的 RunArgs 写回页面记录（走页面开局的预览确认），
+// 不随当前界面写进对话（切到「AI 助手」时问卡照样弹出来，review #1）。
+type pagesHost struct{ *App }
+
+func (h pagesHost) RunArgs(label string, args []string) { h.runArgsIn(h.pages, label, args, nil) }
 
 // cancelStaleAsks 取消页面记录里除最新那张以外还在等的问卡（连点了两次开局）。
 func (a *App) cancelStaleAsks() {
