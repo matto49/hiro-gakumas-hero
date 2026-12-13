@@ -21,7 +21,7 @@ def _job(home, jid, kind, params, state, ended=None, account=None):
 
 
 def test_resume_skips_job_of_other_account(tmp_path):
-    _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": FKTN}, "failed", account="VRRL6GVW")
+    _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": FKTN}, "failed", account="QWER5678")
     out = jobs.resume_chain(jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
                             account="LHLB56ZP")  # fmt: skip
     assert out == {}
@@ -37,7 +37,7 @@ def test_resume_finds_older_job_of_same_account(tmp_path):
         ended=time.time() - 3600,
         account="LHLB56ZP",
     )
-    _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": "i_card-x"}, "failed", account="VRRL6GVW")
+    _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": "i_card-x"}, "failed", account="QWER5678")
     out = jobs.resume_chain(jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
                             account="LHLB56ZP")  # fmt: skip
     assert out["trace"] == "20261203-100000-aaaa-r1" and out["idol"] == FKTN
@@ -62,9 +62,9 @@ def test_resume_same_account_after_switching_away_and_back(tmp_path):
 
 def test_switch_account_records_time_only_on_real_switch(tmp_path):
     st = Store(tmp_path / "hiro.db")
-    st.switch_account("VRRL6GVW")  # 第一次识别：不算切换
+    st.switch_account("QWER5678")  # 第一次识别：不算切换
     assert st.account_switched_at() is None
-    st.switch_account("VRRL6GVW")
+    st.switch_account("QWER5678")
     assert st.account_switched_at() is None
     st.switch_account("LHLB56ZP")
     assert st.account_switched_at() is not None
@@ -83,7 +83,7 @@ def test_current_account_info_reads_hiro_home_env(tmp_path, monkeypatch):
 
     assert idol_locks.current_account_info() == (None, None)  # 没设 HIRO_HOME：不碰开发机的库
     st = Store(tmp_path / "hiro.db")
-    st.switch_account("VRRL6GVW")
+    st.switch_account("QWER5678")
     st.switch_account("LHLB56ZP")
     st.db.close()
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))

@@ -29,10 +29,10 @@ def test_first_seen_account_recorded_and_starts(monkeypatch, tmp_path):
 
 
 def test_switched_account_switches_store_and_stops(monkeypatch, tmp_path, capsys):
-    rc, calls, acc = _run(monkeypatch, tmp_path, "VRRL6GVW", "LHLB56ZP")
+    rc, calls, acc = _run(monkeypatch, tmp_path, "QWER5678", "LHLB56ZP")
     assert rc == ag.EXIT_SWITCHED and not calls and acc == "LHLB56ZP"
     err = capsys.readouterr().out
-    assert "LHLB56ZP" in err and "VRRL6GVW" in err and "重新开局" in err
+    assert "LHLB56ZP" in err and "QWER5678" in err and "重新开局" in err
 
 
 def test_unreadable_id_starts_with_warning(monkeypatch, tmp_path, capsys):
@@ -55,7 +55,7 @@ def test_jobs_wrap_game_kinds(monkeypatch, tmp_path):
 def test_scan_continues_after_switch(monkeypatch, tmp_path):
     """扫描任务：换了账号就切过去接着扫（结果记在新账号名下），不停。"""
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
-    Store(tmp_path / "hiro.db").switch_account("VRRL6GVW")
+    Store(tmp_path / "hiro.db").switch_account("QWER5678")
     calls = []
     monkeypatch.setattr(ag, "_read_account", lambda: {"producer_id": "LHLB56ZP"})
     monkeypatch.setattr(ag, "_exec", lambda argv: calls.append(argv) or 0)
@@ -143,14 +143,14 @@ def test_confusable_pairs_are_same_account(monkeypatch, tmp_path):
 
 
 def test_new_id_read_twice_same_switches(monkeypatch, tmp_path):
-    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "VRRL6GVW", ["LHLB56ZP", "LHLB56ZP"])
+    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["LHLB56ZP", "LHLB56ZP"])
     assert rc == ag.EXIT_SWITCHED and not calls and acc == "LHLB56ZP"
 
 
 def test_new_id_read_twice_different_does_not_switch(monkeypatch, tmp_path, caplog):
     """两次读到的新 ID 不一致：不切库、放行，留警告。"""
-    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "VRRL6GVW", ["LHLB56ZP", "KQXM93TD"])
-    assert rc == 0 and calls and acc == "VRRL6GVW"
+    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["LHLB56ZP", "KQXM93TD"])
+    assert rc == 0 and calls and acc == "QWER5678"
     assert any("不一致" in r.getMessage() for r in caplog.records)
 
 
