@@ -731,7 +731,7 @@ func TestPreStartFailureOffersRetry(t *testing.T) {
 	if c, text := retryAfter(prep, `[{"seq":1,"type":"log","text":"停下：i_card-x 在这个模式里是锁着的"}]`); c != nil || strings.Contains(text, "尚未开局") {
 		t.Errorf("偶像卡锁着（退出码 7）重试会再被拦，不该给重试卡也不该写「游戏尚未开局」：%v %q", c, text)
 	}
-	if c, text := retryAfter(prep, `[{"seq":1,"type":"log","text":"停下：检测到游戏账号换成了 LHLB56ZP（信息库原来是 QWER5678）"}]`); c != nil || strings.Contains(text, "尚未开局") {
+	if c, text := retryAfter(prep, `[{"seq":1,"type":"log","text":"停下：检测到游戏账号换成了 ZXCV9012（信息库原来是 QWER5678）"}]`); c != nil || strings.Contains(text, "尚未开局") {
 		t.Errorf("账号变了（退出码 8）重试会拿旧账号方案开局，不该给重试卡也不该写可点击重试：%v %q", c, text)
 	}
 	if c, _ := retryAfter(prep, `[]`); c != nil {

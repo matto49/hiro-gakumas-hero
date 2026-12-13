@@ -19,26 +19,26 @@ def _run(monkeypatch, tmp_path, current, seen):
 
 
 def test_same_account_starts(monkeypatch, tmp_path):
-    rc, calls, acc = _run(monkeypatch, tmp_path, "LHLB56ZP", "LHLB56ZP")
-    assert rc == 0 and calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run(monkeypatch, tmp_path, "ZXCV9012", "ZXCV9012")
+    assert rc == 0 and calls and acc == "ZXCV9012"
 
 
 def test_first_seen_account_recorded_and_starts(monkeypatch, tmp_path):
-    rc, calls, acc = _run(monkeypatch, tmp_path, None, "LHLB56ZP")
-    assert rc == 0 and calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run(monkeypatch, tmp_path, None, "ZXCV9012")
+    assert rc == 0 and calls and acc == "ZXCV9012"
 
 
 def test_switched_account_switches_store_and_stops(monkeypatch, tmp_path, capsys):
-    rc, calls, acc = _run(monkeypatch, tmp_path, "QWER5678", "LHLB56ZP")
-    assert rc == ag.EXIT_SWITCHED and not calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run(monkeypatch, tmp_path, "QWER5678", "ZXCV9012")
+    assert rc == ag.EXIT_SWITCHED and not calls and acc == "ZXCV9012"
     err = capsys.readouterr().out
-    assert "LHLB56ZP" in err and "QWER5678" in err and "重新开局" in err
+    assert "ZXCV9012" in err and "QWER5678" in err and "重新开局" in err
 
 
 def test_unreadable_id_starts_with_warning(monkeypatch, tmp_path, capsys):
     """读不出 ID（弹窗挡住等）不拦：照常开，留一句警告。"""
-    rc, calls, acc = _run(monkeypatch, tmp_path, "LHLB56ZP", None)
-    assert rc == 0 and calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run(monkeypatch, tmp_path, "ZXCV9012", None)
+    assert rc == 0 and calls and acc == "ZXCV9012"
 
 
 def test_jobs_wrap_game_kinds(monkeypatch, tmp_path):
@@ -57,10 +57,10 @@ def test_scan_continues_after_switch(monkeypatch, tmp_path):
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     Store(tmp_path / "hiro.db").switch_account("QWER5678")
     calls = []
-    monkeypatch.setattr(ag, "_read_account", lambda: {"producer_id": "LHLB56ZP"})
+    monkeypatch.setattr(ag, "_read_account", lambda: {"producer_id": "ZXCV9012"})
     monkeypatch.setattr(ag, "_exec", lambda argv: calls.append(argv) or 0)
     assert ag.main(["--continue", "--", "python", "-m", "hiro.produce.idol_scan"]) == 0
-    assert calls and Store(tmp_path / "hiro.db").current_account() == "LHLB56ZP"
+    assert calls and Store(tmp_path / "hiro.db").current_account() == "ZXCV9012"
 
 
 def test_jobs_wrap_scans_with_continue(monkeypatch, tmp_path):
@@ -132,8 +132,8 @@ def _run_reads(monkeypatch, tmp_path, current, reads):
 
 def test_one_char_misread_is_same_account(monkeypatch, tmp_path):
     """OCR 误读一个字：当同一账号，不切库不停。"""
-    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "LHLB56ZP", ["LHLB56ZQ"])
-    assert rc == 0 and calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "ZXCV9012", ["ZXCV9013"])
+    assert rc == 0 and calls and acc == "ZXCV9012"
 
 
 def test_confusable_pairs_are_same_account(monkeypatch, tmp_path):
@@ -143,13 +143,13 @@ def test_confusable_pairs_are_same_account(monkeypatch, tmp_path):
 
 
 def test_new_id_read_twice_same_switches(monkeypatch, tmp_path):
-    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["LHLB56ZP", "LHLB56ZP"])
-    assert rc == ag.EXIT_SWITCHED and not calls and acc == "LHLB56ZP"
+    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["ZXCV9012", "ZXCV9012"])
+    assert rc == ag.EXIT_SWITCHED and not calls and acc == "ZXCV9012"
 
 
 def test_new_id_read_twice_different_does_not_switch(monkeypatch, tmp_path, caplog):
     """两次读到的新 ID 不一致：不切库、放行，留警告。"""
-    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["LHLB56ZP", "KQXM93TD"])
+    rc, calls, acc = _run_reads(monkeypatch, tmp_path, "QWER5678", ["ZXCV9012", "KQXM93TD"])
     assert rc == 0 and calls and acc == "QWER5678"
     assert any("不一致" in r.getMessage() for r in caplog.records)
 
@@ -187,7 +187,7 @@ def test_resume_chain_skips_account_switch_stop_and_continues_with_original(tmp_
     jdir = jobs.jobs_dir(tmp_path)
     traces = tmp_path / "work" / "traces"
     now = time.time()
-    a_old = {"id": "20261204-100000-aaaa", "kind": "nia", "account": "LHLB56ZP", "state": "stopped",
+    a_old = {"id": "20261204-100000-aaaa", "kind": "nia", "account": "ZXCV9012", "state": "stopped",
              "params": {"idol": "i_card-amao-3-023"}, "ended_at": now - 100}  # fmt: skip
     # 换号停下的那个任务：没记账号（守卫在开局前就停了），退出码 8，更新
     b_stop = {"id": "20261204-110000-bbbb", "kind": "nia", "state": "failed", "exit_code": ag.EXIT_SWITCHED,
@@ -196,5 +196,5 @@ def test_resume_chain_skips_account_switch_stop_and_continues_with_original(tmp_
         (jdir / j["id"]).mkdir(parents=True)
         (jdir / j["id"] / "job.json").write_text(json.dumps(j), encoding="utf-8")
     (traces / a_old["id"]).mkdir(parents=True)
-    out = jobs.resume_chain(jdir, traces, "nia", {"command": "resume"}, account="LHLB56ZP")
+    out = jobs.resume_chain(jdir, traces, "nia", {"command": "resume"}, account="ZXCV9012")
     assert out["trace"] == f"{a_old['id']}-r1" and out["idol"] == "i_card-amao-3-023"

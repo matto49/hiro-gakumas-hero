@@ -23,7 +23,7 @@ def _job(home, jid, kind, params, state, ended=None, account=None):
 def test_resume_skips_job_of_other_account(tmp_path):
     _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": FKTN}, "failed", account="QWER5678")
     out = jobs.resume_chain(jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
-                            account="LHLB56ZP")  # fmt: skip
+                            account="ZXCV9012")  # fmt: skip
     assert out == {}
 
 
@@ -35,11 +35,11 @@ def test_resume_finds_older_job_of_same_account(tmp_path):
         {"idol": FKTN},
         "stopped",
         ended=time.time() - 3600,
-        account="LHLB56ZP",
+        account="ZXCV9012",
     )
     _job(tmp_path, "20261203-173738-57f1", "hajime", {"idol": "i_card-x"}, "failed", account="QWER5678")
     out = jobs.resume_chain(jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
-                            account="LHLB56ZP")  # fmt: skip
+                            account="ZXCV9012")  # fmt: skip
     assert out["trace"] == "20261203-100000-aaaa-r1" and out["idol"] == FKTN
 
 
@@ -54,9 +54,9 @@ def test_resume_skips_job_ended_before_account_switch(tmp_path):
 def test_resume_same_account_after_switching_away_and_back(tmp_path):
     """A 打的局停下后切到 B、又切回 A（切换时间更新为现在）：A 自己记了账号的那局照样接，不被切换时间挡掉。"""
     _job(tmp_path, "20261203-100000-aaaa", "hajime", {"idol": FKTN}, "stopped", ended=time.time() - 3600,
-         account="LHLB56ZP")  # fmt: skip
+         account="ZXCV9012")  # fmt: skip
     out = jobs.resume_chain(jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume"},
-                            account="LHLB56ZP", switched_at=time.time() - 60)  # fmt: skip
+                            account="ZXCV9012", switched_at=time.time() - 60)  # fmt: skip
     assert out["trace"] == "20261203-100000-aaaa-r1" and out["idol"] == FKTN
 
 
@@ -66,15 +66,15 @@ def test_switch_account_records_time_only_on_real_switch(tmp_path):
     assert st.account_switched_at() is None
     st.switch_account("QWER5678")
     assert st.account_switched_at() is None
-    st.switch_account("LHLB56ZP")
+    st.switch_account("ZXCV9012")
     assert st.account_switched_at() is not None
 
 
 def test_job_records_account(tmp_path):
     st = Store(tmp_path / "hiro.db")
-    st.switch_account("LHLB56ZP")
+    st.switch_account("ZXCV9012")
     job = jobs.Job(tmp_path, jobs.KINDS["hajime"], {"command": "new", "idol": FKTN})
-    assert job.describe()["account"] == "LHLB56ZP"
+    assert job.describe()["account"] == "ZXCV9012"
 
 
 def test_current_account_info_reads_hiro_home_env(tmp_path, monkeypatch):
@@ -84,8 +84,8 @@ def test_current_account_info_reads_hiro_home_env(tmp_path, monkeypatch):
     assert idol_locks.current_account_info() == (None, None)  # 没设 HIRO_HOME：不碰开发机的库
     st = Store(tmp_path / "hiro.db")
     st.switch_account("QWER5678")
-    st.switch_account("LHLB56ZP")
+    st.switch_account("ZXCV9012")
     st.db.close()
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     account, since = idol_locks.current_account_info()
-    assert account == "LHLB56ZP" and since is not None
+    assert account == "ZXCV9012" and since is not None

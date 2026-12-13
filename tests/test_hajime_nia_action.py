@@ -1021,7 +1021,7 @@ def test_audition_avoid_middle_tier_not_picked_by_failed_downgrade():
 def test_nia_tier_history_records_and_flags(monkeypatch, tmp_path):
     from hiro.state import idol_locks, nia_tiers
 
-    monkeypatch.setattr(idol_locks, "current_account", lambda home=None: "LHLB56ZP")
+    monkeypatch.setattr(idol_locks, "current_account", lambda home=None: "ZXCV9012")
     for ok in (False, False, False, False):
         assert nia_tiers.record("produce-004", "mid1", 3, ok, home=tmp_path, now=1000.0)
     nia_tiers.record("produce-004", "mid1", 2, False, home=tmp_path, now=1000.0)  # 只失败 1 次：不跳

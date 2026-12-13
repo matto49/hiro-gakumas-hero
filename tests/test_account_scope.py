@@ -27,7 +27,7 @@ def test_snapshots_are_scoped_to_current_account(tmp_path):
     st.switch_account("QWER5678")
     assert st.latest("supports") == (None, [])  # 切到账号后旧数据不再采用（要重扫）
     st.save_snapshot("supports", _sup(3), source="t")
-    st.switch_account("LHLB56ZP")
+    st.switch_account("ZXCV9012")
     assert st.latest("supports") == (None, [])
     st.save_snapshot("supports", _sup(5), source="t")
     assert st.latest("supports")[0]["count"] == 5

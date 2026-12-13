@@ -11,12 +11,12 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _account(monkeypatch):
-    monkeypatch.setattr(idol_locks, "current_account", lambda home=None: "LHLB56ZP")
+    monkeypatch.setattr(idol_locks, "current_account", lambda home=None: "ZXCV9012")
 
 
 def _rows(tmp_path):
     data = json.loads(nia_tiers.path(tmp_path).read_text(encoding="utf-8"))
-    return data["LHLB56ZP|produce-004|mid1"]
+    return data["ZXCV9012|produce-004|mid1"]
 
 
 def test_same_attempt_recorded_once(tmp_path):
@@ -47,7 +47,7 @@ def test_no_score_no_rank_not_deduped(tmp_path):
 
 
 def test_corrupt_data_is_tolerated(tmp_path):
-    k = "LHLB56ZP|produce-004|mid1"
+    k = "ZXCV9012|produce-004|mid1"
     nia_tiers.path(tmp_path).write_text(
         json.dumps({k: [{"n": "x", "ok": False, "t": 1000.0}, {"n": 3, "ok": False, "t": "bad"}, "oops", None,
                         {"n": 3, "ok": False, "t": 1000.0}]}),

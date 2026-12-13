@@ -21,9 +21,9 @@ def test_parse_profile():
 
 
 def test_parse_profile_id_in_separate_box():
-    boxes = [("P-ID", 0.9, (43, 543, 90, 564)), ("LHLB56ZP", 0.9, (100, 543, 236, 564)),
+    boxes = [("P-ID", 0.9, (43, 543, 90, 564)), ("ZXCV9012", 0.9, (100, 543, 236, 564)),
              ("プロデューサー", 0.9, (65, 629, 260, 661)), ("PLv 15", 0.9, (65, 684, 153, 710))]  # fmt: skip
-    assert account_scan.parse_profile(boxes) == {"producer_id": "LHLB56ZP", "name": "プロデューサー"}
+    assert account_scan.parse_profile(boxes) == {"producer_id": "ZXCV9012", "name": "プロデューサー"}
 
 
 def test_parse_profile_not_profile_page():
