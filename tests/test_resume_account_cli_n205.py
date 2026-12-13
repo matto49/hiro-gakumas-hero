@@ -35,7 +35,7 @@ def acct(monkeypatch):
 
 
 def test_trace_name_skips_other_account(tmp_path, acct):
-    _trace(tmp_path, "hajime-20261203-173738", 1000.0, account="VRRL6GVW")
+    _trace(tmp_path, "hajime-20261203-173738", 1000.0, account="QWER5678")
     acct.update(account="LHLB56ZP", since=2000.0)
     name = segments.trace_name("hajime", "resume", root=tmp_path)
     assert not name.startswith("hajime-20261203-173738"), name  # 新起一个，不接账号 2 的
@@ -63,13 +63,13 @@ def test_trace_name_legacy_trace_after_switch_kept(tmp_path, acct):
 
 def test_trace_name_unknown_account_unchanged(tmp_path, acct):
     """还没识别过账号（没跑过读首页数值）：和原来一样接最近一段。"""
-    _trace(tmp_path, "hajime-20261203-173738", 1000.0, account="VRRL6GVW")
+    _trace(tmp_path, "hajime-20261203-173738", 1000.0, account="QWER5678")
     assert segments.trace_name("hajime", "resume", root=tmp_path) == "hajime-20261203-173738-r1"
 
 
 def test_trace_name_prefers_same_account_over_newer_other(tmp_path, acct):
     _trace(tmp_path, "nia-20261203-100000", 1000.0, account="LHLB56ZP")
-    _trace(tmp_path, "nia-20261203-200000", 2500.0, account="VRRL6GVW")
+    _trace(tmp_path, "nia-20261203-200000", 2500.0, account="QWER5678")
     acct.update(account="LHLB56ZP", since=500.0)
     assert segments.trace_name("nia", "resume", root=tmp_path) == "nia-20261203-100000-r1"
 
@@ -78,7 +78,7 @@ def test_last_run_identity_skips_other_account(tmp_path, acct):
     from hiro import run_hif
 
     _trace(tmp_path, "20261203-100000", 1000.0, account="LHLB56ZP", mode="main", idol="i_card-skin-a")
-    _trace(tmp_path, "20261203-200000", 2500.0, account="VRRL6GVW", mode="main", idol="i_card-skin-b")
+    _trace(tmp_path, "20261203-200000", 2500.0, account="QWER5678", mode="main", idol="i_card-skin-b")
     acct.update(account="LHLB56ZP", since=500.0)
     prev = run_hif.last_run_identity("main", root=tmp_path)
     assert prev is not None and prev["idol"] == "i_card-skin-a"
@@ -98,8 +98,8 @@ def test_current_account_info_reads_switch_time(tmp_path):
     from hiro.cli.store import Store
 
     st = Store(tmp_path / "hiro.db")
-    st.switch_account("VRRL6GVW")
-    assert idol_locks.current_account_info(tmp_path) == ("VRRL6GVW", None)
+    st.switch_account("QWER5678")
+    assert idol_locks.current_account_info(tmp_path) == ("QWER5678", None)
     st.switch_account("LHLB56ZP")
     since = st.account_switched_at()
     assert since is not None
