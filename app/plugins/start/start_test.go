@@ -610,7 +610,7 @@ func TestReplaySkipsOldTowerCardID(t *testing.T) {
 	}
 }
 
-// 初 LEGEND（11-28 Bjan：唯独初 LEGEND 打不了）：开局页第 4 档是 legend，参数照传；续打不带难度（由任务层接上一段）
+// 初 LEGEND（11-28 群友：唯独初 LEGEND 打不了）：开局页第 4 档是 legend，参数照传；续打不带难度（由任务层接上一段）
 func TestArgsHajimeLegend(t *testing.T) {
 	s := &state{mode: 1, diff: 3}
 	s.pick.Chosen = idol{ID: "i_card-skin-hski-3-0001", Name: "篠澤広"}
@@ -754,7 +754,7 @@ func TestMoreSummaryResumeHIF(t *testing.T) {
 	}
 }
 
-// 只开 H.I.F 本战（PUBじ 12-03 群反馈）：本战不走编成、用选拔得到的回忆，确认卡不能写「沿用游戏当前编成」。
+// 只开 H.I.F 本战（12-03 群反馈）：本战不走编成、用选拔得到的回忆，确认卡不能写「沿用游戏当前编成」。
 func TestExplainHifMainNoFormationRow(t *testing.T) {
 	h := host()
 	p := New()
