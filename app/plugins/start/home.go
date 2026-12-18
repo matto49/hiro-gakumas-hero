@@ -591,6 +591,9 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			break
 		}
 		id, _ := j.Params["idol"].(string)
+		if j.Params["chained"] == true {
+			continue // 选拔后接着开的本战：再打一把落到前面那条选拔记录上（选拔 → 本战），不单开本战
+		}
 		if id == "" || (j.Kind != "hajime" && j.Kind != "nia" && j.Kind != "hif" && j.Kind != "tower") || seen[id+j.Kind] {
 			continue
 		}
@@ -608,8 +611,8 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 		if j.Kind != "tower" { // 新开的培育按现在的「使用双倍券」选择开（旧记录没有这一项）
 			s.search.load(h)
 			rj.Params = s.search.withBoost(j.Params)
-			if j.Kind == "hif" { // H.I.F 也按现在的「活动模式」选择开
-				rj.Params = s.search.withEvent(rj.Params)
+			if j.Kind == "hif" { // H.I.F 也按现在的「活动模式」「打完选拔接着打本战」选择开
+				rj.Params = s.search.withThenMain(s.search.withEvent(rj.Params))
 			}
 		}
 		run := replay(rj, name, mode)
@@ -626,6 +629,9 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			it.boost = s.search.boostLabel()
 			if j.Kind == "hif" && s.search.useEvent() {
 				it.boost += " · 活动模式"
+			}
+			if j.Kind == "hif" && rj.Params["then_main"] == true {
+				it.boost += " · 接着打本战"
 			}
 		}
 		if e != nil {
