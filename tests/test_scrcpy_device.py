@@ -1224,3 +1224,44 @@ def test_explicit_scrcpy_stop_reports_force_stop_error_but_releases_stream(tmp_p
             assert commands == [] and "仅释放虚拟屏" in output.out
     finally:
         hub.shutdown(close_app=False)
+
+
+def test_hub_reconnect_identifies_new_virtual_display_without_starting_app(tmp_path, monkeypatch):
+    """#414 CodeRabbit：视频自动重连（start_app=False）原来把 display_id 清空又不识别新虚拟屏，之后「连接游戏」
+    （selection.prepare → prepare_app）一直报「scrcpy 虚拟屏尚未建立」。重连照样认出新建的虚拟屏，但不启动 / 迁移游戏。"""
+    from hiro.devices import scrcpy_session as ss
+
+    monkeypatch.setattr(ss, "_RECOVERY_COOLDOWN", 0.02)
+    hub, sf, first, _events = _make_hub_rig(tmp_path, pin=True, persistent=True)
+    second = _FakeScrcpyServer(
+        first.codec_id, first.initial_w, first.initial_h, first.initial_config, first.initial_frame
+    )
+    adb = hub.dev._adb
+    dumps = {"n": 0}
+
+    def forward(*args, **kw):
+        if args[:2] == ("forward", "tcp:0"):
+            return f"{second.port}\n".encode()
+        if args[-2:] == ("dumpsys", "display"):  # 重连：起 server 前旧屏已随旧 server 关掉，之后多出新屏 43
+            dumps["n"] += 1
+            return b"" if dumps["n"] == 1 else b'DisplayInfo{"scrcpy", displayId 43, ...}'
+        return adb(*args, **kw)
+
+    monkeypatch.setattr(hub.dev, "_adb", forward)
+    info = ss.ping_session(sf)
+    assert info is not None
+    client = ss.ScrcpySessionClient(sf, info)
+    try:
+        client.shot()
+        first.drop_video()
+        deadline = time.monotonic() + 3
+        while not (client.alive() and getattr(hub.dev, "display_id", None) == 43):
+            assert time.monotonic() < deadline, f"display_id={getattr(hub.dev, 'display_id', None)}"
+            time.sleep(0.05)
+        assert ss.ping_session(sf)["display_id"] == 43
+        assert pack_start_app(PACKAGE) not in second.read_control()
+    finally:
+        client.close()
+        hub.shutdown(close_app=False)
+        first.close()
+        second.close()

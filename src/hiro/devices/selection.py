@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -134,12 +133,9 @@ def parse_adb_devices(text: str) -> list[dict]:
 
 
 def _find_adb(env=None) -> str | None:
-    from . import mumu
+    from .adb import find_adb
 
-    env = os.environ if env is None else env
-    if env.get("HIRO_ADB_PATH"):
-        return env["HIRO_ADB_PATH"]
-    return mumu.bundled_adb(env) or shutil.which("adb")
+    return find_adb(env)  # 和 ScrcpyDevice / AdbDevice 同一条规则（#414）
 
 
 def _annotate_mumu_devices(rows: list[dict], env=None) -> list[dict]:

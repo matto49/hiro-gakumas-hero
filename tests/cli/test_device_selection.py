@@ -268,7 +268,7 @@ def test_discovery_uses_mumu_bundled_adb_and_labels_instances(monkeypatch):
 
     calls = []
     monkeypatch.delenv("HIRO_ADB_PATH", raising=False)
-    monkeypatch.setattr(sel.shutil, "which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)  # adb.find_adb 查 PATH
     monkeypatch.setattr(mumu, "bundled_adb", lambda env=None, **kw: r"C:\Program Files\Netease\MuMu\nx_main\adb.exe")
     monkeypatch.setattr(
         mumu,
@@ -348,3 +348,25 @@ def test_cli_device_list_respects_caller_adb_path_when_service_lacks_it(monkeypa
     assert out["current"] == {"backend": "auto", "serial": "", "automatic": True}
     assert out["search_error"] == ""
     assert out["devices"][0]["serial"] == "127.0.0.1:16448"
+
+
+@pytest.mark.parametrize("backend", ["scrcpy", "adb"])
+def test_device_connect_uses_same_adb_as_discovery(monkeypatch, backend):
+    """#414 CodeRabbit：只装了 MuMu、PATH 里没有 adb 的 Windows，搜索用 MuMu 自带 adb 能搜到手机、能保存，
+    「连接游戏」时 ScrcpyDevice / AdbDevice 却只认 HIRO_ADB_PATH 和 PATH，报找不到 adb。三处用同一条 adb 查找规则。"""
+    import shutil
+
+    from hiro.devices import mumu, selection
+    from hiro.devices.adb import AdbDevice
+    from hiro.devices.scrcpy import ScrcpyDevice
+
+    bundled = r"C:\Program Files\Netease\MuMu\nx_main\adb.exe"
+    monkeypatch.delenv("HIRO_ADB_PATH", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
+    monkeypatch.setattr(mumu, "bundled_adb", lambda env=None, **kw: bundled)
+    dev = ScrcpyDevice("R52W300HUB") if backend == "scrcpy" else AdbDevice("R52W300HUB")
+    assert selection._find_adb() == bundled
+    assert dev.adb == bundled
+    monkeypatch.setenv("HIRO_ADB_PATH", "/opt/adb")  # 显式路径照旧优先
+    dev = ScrcpyDevice("R52W300HUB") if backend == "scrcpy" else AdbDevice("R52W300HUB")
+    assert selection._find_adb() == dev.adb == "/opt/adb"

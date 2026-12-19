@@ -2,7 +2,7 @@
 
     HIRO_DEVICE             scrcpy
     HIRO_ADB                设备序列号或 ip:port（仅连一台在线设备时可省略）
-    HIRO_ADB_PATH           adb 可执行文件（缺省 PATH 中的 adb）
+    HIRO_ADB_PATH           adb 可执行文件（没设时按 adb.find_adb：MuMu 自带的 adb.exe → PATH 中的 adb）
     HIRO_SCRCPY_SERVER      scrcpy-server-v5.0.1 路径（缺省 cache/scrcpy/scrcpy-server-v5.0.1）
     HIRO_SCRCPY_DISPLAY     virtual（缺省，创建独立虚拟屏）/ main（主屏 0）/ <数字显示 ID>
     HIRO_SCRCPY_NEW_DISPLAY 虚拟屏参数（缺省 720x1280/320）
@@ -27,7 +27,6 @@ import logging
 import os
 import re
 import secrets
-import shutil
 import socket
 import struct
 import subprocess
@@ -38,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .adb import find_adb
 from .base import PORTRAIT, DeviceError, DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 
 logger = logging.getLogger(__name__)
@@ -276,7 +276,7 @@ class ScrcpyDevice:
     ):
         env = os.environ
         self.serial = (serial or env.get("HIRO_ADB") or "").strip()
-        self.adb = adb or env.get("HIRO_ADB_PATH") or shutil.which("adb") or "adb"
+        self.adb = adb or find_adb(env) or "adb"  # 和设备搜索同一条查找规则（#414）
         self._server_path_arg = server_path
         self.display_mode = (display or env.get("HIRO_SCRCPY_DISPLAY") or "virtual").strip().lower()
         self.new_display = (new_display or env.get("HIRO_SCRCPY_NEW_DISPLAY") or DEFAULT_NEW_DISPLAY).strip()
@@ -486,7 +486,9 @@ class ScrcpyDevice:
         if self.wake:
             self.wake_device()
         self.display_id = None
-        previous_displays = self._display_ids() if self.virtual and start_app and self.package else set()
+        # 虚拟屏：起 server 前记下已有的屏，之后多出来的那块就是这次的虚拟屏。重连（start_app=False）也要认，
+        # 否则 display_id 一直空着，之后「连接游戏」的 prepare_app 报「虚拟屏尚未建立」（#414 CodeRabbit）
+        previous_displays = self._display_ids() if self.virtual and self.package else set()
         self._adb("push", str(server_path), REMOTE_SERVER, timeout=30.0)
         try:
             self._local_port = int(
@@ -516,8 +518,11 @@ class ScrcpyDevice:
                 raise err if isinstance(err, DeviceError) else DeviceUnavailable(f"scrcpy 视频流启动失败：{err}")
             if not ready:
                 raise DeviceUnavailable("scrcpy 虚拟屏视频流启动超时（未收到首个 SESSION）")
-            if self.virtual and start_app and self.package:
-                self._prepare_game(previous_displays)
+            if self.virtual and self.package:
+                if start_app:
+                    self._prepare_game(previous_displays)
+                else:
+                    self._identify_display(previous_displays)  # 重连：只认屏，不启动 / 迁移游戏
             self._wait_first_frame(timeout=15.0)
             self.screenshot()
         except Exception:
@@ -531,6 +536,14 @@ class ScrcpyDevice:
         # Unity 通知广播可以在没有游戏界面时拉起同包进程：是否占屏以 Activity 任务为准。
         text = self._adb("shell", "am", "stack", "list").decode("utf-8", "replace")
         return package_root_tasks(text, self.package)
+
+    def _identify_display(self, previous_displays: set[int]) -> None:
+        """重连后认出新建的虚拟屏（不点不启动）；认不出只记日志，display_id 留空（prepare_app 会照常说明）。"""
+        displays = self._display_ids() - previous_displays
+        if len(displays) == 1:
+            self.display_id = displays.pop()
+        else:
+            logger.warning("scrcpy 重连后没认出新建的虚拟屏（新增 %d 块）：之后「连接游戏」要重建虚拟屏", len(displays))
 
     def _prepare_game(self, previous_displays: set[int]) -> None:
         displays = self._display_ids() - previous_displays
