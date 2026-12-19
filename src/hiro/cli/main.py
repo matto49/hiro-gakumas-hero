@@ -94,18 +94,26 @@ def fail(code: str, message: str, hint: str = "", data: dict | None = None) -> d
     return {"ok": False, "error": err}
 
 
-def run(argv: list[str], *, on_exam_pending: Callable[[dict], None] | None = None) -> tuple[int, dict]:
-    from hiro.devices.selection import apply_selected
+# 育成设备配置（HIRO_HOME/device.json）读不了时照常放行的命令：停止 / 暂停 / 接手 / 继续正在跑的任务、改选设备
+# （#414 CodeRabbit：原来所有命令都先报 device_config，连 run stop 都发不到服务）。其他命令照旧报错，不拿错的设备开局
+DEVICE_CONFIG_EXEMPT = {"run stop", "run pause", "run takeover", "run resume", "device list", "device select"}
 
+
+def run(argv: list[str], *, on_exam_pending: Callable[[dict], None] | None = None) -> tuple[int, dict]:
+    from hiro.devices import selection
+
+    device_err = None
     try:
-        apply_selected()
+        selection.apply_selected()
     except (OSError, ValueError) as exc:
-        return 1, fail("device_config", f"育成设备配置读取失败：{exc}", "检查 HIRO_HOME/device.json")
+        device_err = exc
     _load_all()
     cmd, rest = registry.resolve(argv)
     if cmd is None:
         what = " ".join(argv) or "（空）"
         return 2, fail("unknown_command", f"没有这条命令：{what}", "运行 hiro tools 查看全部命令")
+    if device_err is not None and cmd.name not in DEVICE_CONFIG_EXEMPT:
+        return 1, fail("device_config", f"育成设备配置读取失败：{device_err}", "检查 HIRO_HOME/device.json")
     try:
         args = _parse(cmd, rest)
     except _ArgError as e:

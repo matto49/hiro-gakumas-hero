@@ -208,7 +208,8 @@ def select(manager, body: dict) -> dict:
     if manager.current is not None and manager.current.state in (*LIVE, "stopping"):
         raise ValueError("有任务正在使用设备，请先结束或停止任务再切换")
     if is_scrcpy_device():
-        found = find_active_session()
+        # 视频断开（alive=False）的会话也要拿到：只按有没有画面 / 操作连接拒绝，视频故障本身不挡切换（#414 CodeRabbit）
+        found = find_active_session(include_dead=True)
         if found is not None and found[1].get("clients"):
             raise ValueError("当前设备仍有画面或操作连接，请先停止串流或结束设备操作再切换")
     if target["backend"] == "auto":
@@ -241,6 +242,8 @@ def prepare(*, confirm_restart: bool = False) -> dict:
         return {"prepared": False}
     device = ScrcpyDevice()
     device._select_device()
+    # 模拟器不开虚拟屏（N294）：在 force-stop / 关会话之前就拒绝，什么都不动（#414 CodeRabbit：原来先关了游戏才发现连不上）
+    device.check_emulator()
     found = find_active_session(serial=device.serial, include_dead=True)
     tasks = device._game_tasks()
     on_target = (
