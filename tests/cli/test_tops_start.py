@@ -13,7 +13,7 @@ pytestmark = pytest.mark.play_free
 @pytest.mark.parametrize("retry", [False, True])
 def test_tops_confirmation_and_launch(run_cli, tmp_path, monkeypatch, retry):
     calls = []
-    monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda: None)
+    monkeypatch.setattr(cmd_run, "_tops_search_available", lambda: True)
     monkeypatch.setattr(cmd_run.client, "data", lambda op, data: calls.append((op, data)) or {})
     flags = ["--max-runs", "3", "--tops-retry"] if retry else []
     code, env = run_cli("run", "start", "tops", *flags)
@@ -129,7 +129,7 @@ def test_tops_resume_account_and_settlement(run_cli, hiro_home, monkeypatch):
 
     account = ["A"]
     monkeypatch.setattr(jobs, "_account_info", lambda _: (account[0], None))
-    monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda: None)
+    monkeypatch.setattr(cmd_run, "_tops_search_available", lambda: True)
     calls = []
     monkeypatch.setattr(cmd_run.client, "data", lambda op, data: calls.append(data) or {})
     d = jobs.jobs_dir(hiro_home) / "previous"
@@ -354,7 +354,7 @@ def test_tops_route_from_confirmation_to_exam(route, plan, run_cli, tmp_path, mo
 
     calls = []
     monkeypatch.setattr(cmd_run, "configured", lambda: list(tops_play.tops_routes.ROUTES))
-    monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda: None)
+    monkeypatch.setattr(cmd_run, "_tops_search_available", lambda: True)
     monkeypatch.setattr(cmd_run.client, "data", lambda op, data: calls.append(data) or {})
     code, env = run_cli("run", "start", "tops", "--tops-route", route)
     assert code == 3, env
@@ -405,7 +405,7 @@ def test_tops_route_requires_full_data_visible_entry_and_matching_idol(run_cli, 
 
 
 def test_tops_takeover_confirmation(run_cli, tmp_path, monkeypatch):
-    monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda: None)
+    monkeypatch.setattr(cmd_run, "_tops_search_available", lambda: True)
     calls = []
     monkeypatch.setattr(cmd_run.client, "data", lambda op, data: calls.append(data) or {})
     code, env = run_cli("run", "start", "tops", "--tops-takeover")
@@ -512,3 +512,21 @@ def test_empty_main_memory_stops_before_opening_picker(tmp_path):
     with pytest.raises(ResumeBlocked, match="主回忆"):
         game.on_prep_1(rt, None, hit)
     assert not game.state_path.exists()
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_tops_checks_its_own_engine_in_cli_and_desktop(run_cli, monkeypatch, available):
+    from hiro.cli import main
+
+    monkeypatch.setattr(cmd_run, "_tops_search_available", lambda: available)
+    monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda **kw: pytest.fail("TOPS 不依赖 UINet"))
+    code, result = run_cli("run", "start", "tops")
+    assert code == 3
+    assert ("gakumas_exam_rs" in result["data"]["pending"]["summary"]) is not available
+
+    frames = []
+    monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
+    monkeypatch.setattr(main, "emit", frames.append)
+    assert main.main(["run", "start", "tops"]) == 3
+    assert len(frames) == 1
+    assert ("gakumas_exam_rs" in frames[0]["data"]["exam_warning"]) is not available

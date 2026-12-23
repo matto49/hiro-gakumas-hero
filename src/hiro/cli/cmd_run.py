@@ -1040,9 +1040,29 @@ WRITE_JOB_MAX_S = 6 * 3600
 def _summary(a: dict, *, check_exam: bool = True) -> str:
     kind = KINDS.get(a["kind"])
     text = kind.summary(_params(a)) if kind else f"开始任务 {a['kind']}"
-    if check_exam and a["kind"] in EXAM_KINDS and (warning := exam_algo_warning(exam_algo_problem())):
+    if check_exam and a["kind"] in EXAM_KINDS and (warning := start_exam_warning(a["kind"])):
         text += f"\n⚠ {warning}"
     return text
+
+
+def start_exam_warning(kind: str, *, on_check: Callable[[], None] | None = None) -> str:
+    # TOPS 由 TopsExamAdvisor 直接调用 Rust 搜索，不走 gkbench / UINet。
+    if kind == "tops":
+        if _tops_search_available():
+            return ""
+        return "TOPS 搜索引擎未加载（gakumas_exam_rs），考试将使用规则出牌。"
+    return exam_algo_warning(exam_algo_problem(on_check=on_check) if on_check else exam_algo_problem())
+
+
+def _tops_search_available() -> bool:
+    try:
+        import hiro.sim  # noqa: F401
+
+        import gakumas_exam_rs as rs  # pyright: ignore[reportMissingImports]
+        from gakumas_exam import native  # pyright: ignore[reportMissingImports]
+    except (ImportError, OSError, RuntimeError):
+        return False
+    return native.available() and callable(getattr(rs, "search", None))
 
 
 def exam_algo_warning(why: str | None) -> str:
