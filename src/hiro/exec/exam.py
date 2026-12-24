@@ -856,9 +856,13 @@ def _card_move_page(img) -> bool:
     _save_once("技能卡移动选卡页", img)
     from hiro.produce.card_ops import read_loaded
 
-    img, dlg = read_loaded(device.screenshot, REMOVAL_GRID, img=img)
+    img, dlg = read_loaded(device.screenshot, REMOVAL_GRID, img=img, geometry="dialog")
     cards = dlg["cards"]
     src = _RUN.get("move_src") or {}
+    if src.get("dest") is None and len(cards) <= 1:
+        # 停在这一页上续跑 / 交回后重进：来源丢了，标题写明了去处（保留へ移動）就按标题。候选不止 1 张时不知道要选几张
+        # （主数据里有 2_2、0_2 的），不补，下面停下交给人
+        src = {**src, "dest": card_move.dest_from_title(card_move.title(img))}
     cands = [{"index": i, "card_id": c.get("card_id"), "upgrade": c.get("upgrade")} for i, c in enumerate(cards)]
     s = _RUN.get("session")
     base = getattr(s, "state", None) if s is not None else None
@@ -868,7 +872,7 @@ def _card_move_page(img) -> bool:
         # 目的地推不出（触发它的不是刚执行的动作：P 道具 / 回合开始效果…，或主数据没有）：card_move 会按老办法选最后一张，
         # 这里不让它动手，停机交给人（#473 review）
         raise ResumeBlocked(
-            f"考试里的技能卡移动页：不知道移到哪里（来源 {src.get('what') or '未知'}），停下交给人，不乱选"
+            f"考试里的技能卡移动页：不知道移到哪里、选几张（来源 {src.get('what') or '未知'}），停下交给人，不乱选"
         )
     state = replace(base, page_fields=pf) if base is not None else GameState(page_fields=pf)
     d = _card_move_deciders().decide("EXAM_CARD_MOVE", state)
@@ -888,7 +892,7 @@ def _card_move_page(img) -> bool:
             device.click(x + w // 2, y + h // 2)
             ops.wait_stable(timeout=DIALOG_SETTLE)
             cur = device.screenshot()
-            if len(picks) > 1 or read_card_dialog(cur, REMOVAL_GRID)["selected"] == i:
+            if len(picks) > 1 or read_card_dialog(cur, REMOVAL_GRID, geometry="dialog")["selected"] == i:
                 break
         else:
             raise ResumeBlocked(
@@ -1438,8 +1442,9 @@ def save_exam_memory(trace_dir, memory: ExamMemory, *, finished: bool = False) -
     tmp.replace(path)
 
 
-def load_exam_memory(trace_dir, label: str) -> tuple[ExamMemory, Path] | None:
-    """在当前 trace 目录和同一局的续跑目录（同名前缀 + -rN）里找本场考试未结束的记忆，取最近写入的一份。"""
+def _current_memories(trace_dir) -> list[tuple[float, Path, dict]]:
+    """当前 trace 目录和同一局的续跑目录（同名前缀 + -rN）里没打完、没过期的考试记忆：[(写入时刻, 目录, 文件内容)]，旧的在前。
+    各段各存一份，停在中途的那段一直是「没打完」：后面只要打完过一场（不管哪场），更早的那些就都过去了，不算。"""
     import json
     import re
 
@@ -1455,17 +1460,28 @@ def load_exam_memory(trace_dir, label: str) -> tuple[ExamMemory, Path] | None:
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if (
-            data.get("label") != label
-            or data.get("finished")
-            or time.time() - data.get("saved_at", 0) > MEMORY_MAX_AGE_S
-        ):
+        if time.time() - data.get("saved_at", 0) > MEMORY_MAX_AGE_S:
             continue
-        found.append((data["saved_at"], d, data["memory"]))
+        found.append((data["saved_at"], d, data))
+    found.sort(key=lambda x: x[0])
+    done = max((i for i, x in enumerate(found) if x[2].get("finished")), default=-1)
+    return found[done + 1 :]
+
+
+def load_exam_memory(trace_dir, label: str) -> tuple[ExamMemory, Path] | None:
+    """在当前 trace 目录和同一局的续跑目录（同名前缀 + -rN）里找本场考试未结束的记忆，取最近写入的一份。"""
+    found = [(d, data) for _, d, data in _current_memories(trace_dir) if data.get("label") == label]
     if not found:
         return None
-    _, d, mem = max(found, key=lambda x: x[0])
-    return ExamMemory.from_dict(mem), d
+    d, data = found[-1]
+    return ExamMemory.from_dict(data["memory"]), d
+
+
+def unfinished_exam_label(trace_dir) -> str | None:
+    """这一局停在中途的那场考试的场次标签（qualify-N / r1 / lesson-N…）；最近一场已经打完、或没有记忆：None。
+    画面被框盖住、看不出是哪一场时用。"""
+    found = _current_memories(trace_dir)
+    return (found[-1][2].get("label") or None) if found else None
 
 
 def _plugin(kind: str):

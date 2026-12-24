@@ -1,7 +1,7 @@
 """考试里的「技能卡移动」选卡页（N280，12-07 N.I.A 初星黒酢：「山札か捨札にあるスキルカードを選択し、手札に移動」）。
 
 和培育的删卡页（SKILL_CARD_REMOVAL）同一个布局：左上白色标题气泡、详情栏、卡格、底部橙色按钮；区别只在文字：
-移动页标题和按钮都是「移動」，删卡页是「削除」。签名判页（hiro.vision.signature）分不出这两页，所以单独读标题。
+移动页标题是「移動」/「保留へ移動」、按钮是「移動」，删卡页是「削除」。签名判页（hiro.vision.signature）分不出这两页，所以单独读标题。
 像素预检（白色标题气泡）先挡掉绝大多数考试帧，过了才 OCR 两小条（rapidocr 约 0.15 s）。"""
 
 from __future__ import annotations
@@ -14,19 +14,26 @@ from cv2.typing import MatLike
 
 TITLE_BAND = (0, 25, 300, 90)  # 左上标题气泡（x1, y1, x2, y2）：「✦ 移動」
 BUTTON_BAND = (220, 1110, 640, 1210)  # 底部按钮「✔ 移動」（实机中心约 (360,1158)）
-BUBBLE_BOX = (100, 42, 260, 72)  # 气泡里文字右边的空白：浅色、低饱和
-BUBBLE_MIN = 0.7
+# 气泡（y 28–83）里文字上方、下方的两条空白，和标题长短无关。12-24 H.I.F「保留へ移動」：原来量文字那一行（y 42–72、占比 ≥ 0.7），
+# 标题长、底色又透上来，只有 0.65，没读字就判成不是移动页
+BUBBLE_STRIPS = ((100, 32, 250, 39), (100, 73, 250, 79))
+BUBBLE_S_MAX = 55  # 气泡是半透明的（约 85% 白）：蓝 / 橙底色透上来饱和度到 43，黑底上亮度低到 219
+BUBBLE_V_MIN = 208
+BUBBLE_MIN = 0.9  # 两条都要够；本机旧帧里选卡框标题 ≥ 0.99
 MOVE = "移動"
 
 
 def bubble(img: MatLike) -> bool:
-    """左上是浅色标题气泡（约 0.1 ms）。考试帧这里是名次条 / 分数，过不了。"""
+    """左上是浅色标题气泡（约 0.1 ms）。考试帧这里是名次条 / 分数，过不了；加载 / 转场的整片浅色画面会过，
+    靠后面读字挡掉。"""
     if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[0] < 1280 * 0.9 or img.shape[0] < img.shape[1]:
         return False
-    x1, y1, x2, y2 = BUBBLE_BOX
-    hsv = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
-    light = (hsv[:, :, 1] < 40) & (hsv[:, :, 2] > 215)
-    return float(np.mean(light)) >= BUBBLE_MIN
+    for x1, y1, x2, y2 in BUBBLE_STRIPS:
+        hsv = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
+        light = (hsv[:, :, 1] < BUBBLE_S_MAX) & (hsv[:, :, 2] > BUBBLE_V_MIN)
+        if float(np.mean(light)) < BUBBLE_MIN:
+            return False
+    return True
 
 
 def _band_text(img: MatLike, band: tuple[int, int, int, int]) -> str:
@@ -67,6 +74,11 @@ def spec_from_effects(effect_ids) -> tuple[str | None, int] | None:
         dest = next((DEST[t] for t in reversed(toks) if t in DEST), None)
         return dest, max(1, int(m.group(3)))
     return None
+
+
+def dest_from_title(text: str | None) -> str | None:
+    """标题写明了移到哪里的（「保留へ移動」）→ 目的地；只写「移動」的 None。停在这一页上续跑时不知道是哪张牌触发的，靠它。"""
+    return "hold" if text and "保留へ" in text else None
 
 
 def spec_from_text(text: str | None) -> tuple[str | None, int] | None:

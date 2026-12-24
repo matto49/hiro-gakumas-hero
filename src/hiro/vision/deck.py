@@ -701,7 +701,7 @@ def merge_deck_list(screens: list) -> dict:
 
 
 def read_card_dialog(img: MatLike, region: tuple[int, int, int, int] = REMOVAL_GRID, expect: str | None = None,
-                     detail_box: tuple[int, int, int, int] = DETAIL_BOX) -> dict:  # fmt: skip
+                     detail_box: tuple[int, int, int, int] = DETAIL_BOX, geometry: str | None = None) -> dict:  # fmt: skip
     """相談削除 / 强化、换卡第 2 步等「从牌组里选一张」的弹窗。
 
     返回 {cards, selected, selected_card, detail, agree}：
@@ -710,11 +710,12 @@ def read_card_dialog(img: MatLike, region: tuple[int, int, int, int] = REMOVAL_G
     - selected_card：选中的卡。卡格和详情栏都读到时要一致（agree=True），以详情栏为准（带强化次数）；
       只有一边读到时用那一边（选中格认不出不算冲突）；两边不一致时 agree=False、selected_card=None（不猜）。
     detail_box：详情栏卡名那一行（相談删除 / 强化在顶部 DETAIL_BOX；换卡阶段 2 详情栏在换入 / 换出缩略图下面，用 CHANGE2_DETAIL_BOX）。
+    geometry：卡格版式（GEOMETRY 的键），缺省按列距推；可能只有 1 张候选的页（考试技能卡移动）量不出列距，要指定。
     expect：调用方知道要选哪张卡（换卡阶段 2 点了按目标卡核对出的、认不出的格子）时给 card_id，详情栏卡名也在它里面找。
     """
     from hiro.vision.ocr import ocr_boxes
 
-    cards = read_card_grid(img, region)
+    cards = read_card_grid(img, region, geometry)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     px = [_cursor_px(hsv, c["rect"]) for c in cards]
     need = CURSOR_MIN_PX_118 * ((cards[0]["rect"][2] / 118) ** 2 if cards else 1)
