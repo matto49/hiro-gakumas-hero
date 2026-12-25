@@ -39,7 +39,7 @@
 | 页面 | 契约字段 | 识别来源 |
 |---|---|---|
 | ACTION_SELECT | `mode` `step` `stamina` `max_stamina` `produce_point` `params` `growth_permil` `star` `param_cap` `options` `complete` `advice` | `read_action_select` → `produce_observation` |
-| HIF_EXAM | `remaining_turns` `hp` `genki` `score` `hand[]`(CardView，含 `badge_score`) `drinks[]`(DrinkView) `motivation` `impression` `buffs` `deck_count`（恒为 None，见下）`pitem_charges` `attr` `multiplier_pct` `rank_line` `participants` `pitems` `unrecognized_cards` | `read_hif_exam` → `battle_observation` |
+| HIF_EXAM | `remaining_turns` `hp` `genki` `score` `hand[]`(CardView，含 `badge_score`) `drinks[]`(DrinkView) `motivation` `impression` `buffs` `stance` `deck_count`（恒为 None，见下）`pitem_charges` `attr` `multiplier_pct` `rank_line` `participants` `pitems` `unrecognized_cards` | `read_hif_exam` → `battle_observation` |
 | SELECT_CARD | `candidates[] {slot, card_id, upgrade, name, recommended}` `recommended`（第一张带「おすすめ」的 index，可为 None）`rerolls_left` `excludes_left`（「あと N回」角标，读不到为 None） | `extract._select_card`；识别读不到 `recommended` 时 `produce/hif.py` 可用 KAA `fetch_recommend_card` 补（来源记 kaa）。`upgrade` 只能区分 0 / 1 |
 | SELECT_DRINK | `candidates[] {slot, drink_id, name, score}` `held[] {index, drink_id, name, center, method}`（底栏已有饮料，index 为底栏格号，格式同 PDRINK_MAX.held）`full`（「Pドリンク所持上限」） | `read_drink_dialog`、`items.read_held_drinks` |
 | HIF_EXAM_RESULT | `score`（玩家 Pt）`rank`（玩家在名单里的名次，名单滚动时为 None）`passed` `exam_no` `rank_line` `participants` `entries[] {name, score, passed, me}` | `read_hif_result` |
@@ -54,6 +54,8 @@ HIF_EXAM 的 `hand[]`：卡面相关定卡，相关分 < 0.7 时 OCR 卡名栏�
 5 张手牌时前几张的末位可能压在下一张卡底下，此时给 None）。手牌不在 1–5 张的稳定布局（有卡被选中抬起 / 动画中）时整个 `hand` 为 None，
 `field_meta.hand` 置信度 0 并写明原因。`pitem_charges` 是 P 道具图标右上角的剩余次数；H.I.F 考试画面没有山札张数，`deck_count` 恒为 None
 （旧版 `deck_count` 读的其实是 `pitem_charges`）。
+HIF_EXAM 的 `stance`（只有 アノマリー，别的流派为 None）：`{type, step, full_power_point}`。`type` 是 `Concentration` / `Preservation` / `OverPreservation` / `FullPower`；
+没有架势是 `type=None, step=0`，架势这一帧没读到（动画盖住）是 `type=None, step=None`，连全力値那一条也被盖住时整项为 None；段数、全力値没把握时单独为 None。
 HIF_EXAM 的 `motivation` / `impression`：状态栏读到槽位且每个蓝底槽都认出图标时，没有该图标记 0（note 说明）；否则读不到为 None。
 
 ## GameState

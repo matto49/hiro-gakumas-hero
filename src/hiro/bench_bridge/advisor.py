@@ -383,6 +383,8 @@ def _overlay_screen(obs: dict, screen: dict, state) -> dict:
     """引擎局面转出的 UIObs 上，画面能看到的一律换成画面的。模拟器合成开局只按画面粗对齐（dmmw1 R1 离线重放）：
     回合属性是模板的占位顺序；手牌强化被模拟器自己的随机支援强化抬高（画面 + 引擎 +++）；やる気 / 好印象 / 分数有偏差。
     引擎只补画面看不到的：山札 / 弃牌 / 除外 / 保留的内容、附魔、其余状态。"""
+    from hiro.bench_bridge.screen import LOGIC, SENSE
+
     for k in ("turn", "limit", "types", "permil"):
         obs["exam"][k] = screen["exam"][k]
     if [c["id"] for c in obs["hand"]] == [c["id"] for c in screen["hand"]]:
@@ -397,6 +399,13 @@ def _overlay_screen(obs: dict, screen: dict, state) -> dict:
     for k, attr in (("aggressive", "motivation"), ("review", "impression")):
         if getattr(state, attr, None) is not None:
             screen_kinds[k] = int(getattr(state, attr))
+    shown = getattr(state, "stance", None) or {}
+    if obs["exam"].get("plan") in (SENSE, LOGIC):
+        shown = {}  # 和 from_screen 一致：这两个流派没有架势，读到了也是读错
+    if shown.get("step") is not None or shown.get("type") not in (None, obs["stance"][0]):
+        obs["stance"] = list(screen["stance"])  # 架势一样、只有段数没读到时留引擎的段数
+    if shown.get("full_power_point") is not None:
+        screen_kinds["full_power_point"] = int(shown["full_power_point"])
     if screen_kinds:
         obs["status"] = [x for x in obs["status"] if x[0] not in screen_kinds] + [
             [k, float(v), -1] for k, v in screen_kinds.items() if v

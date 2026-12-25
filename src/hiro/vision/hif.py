@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
+from typing import Any
 
 from hiro import master
 from hiro.vision import layout
@@ -20,6 +21,8 @@ from hiro.vision.items import read_drink_slots, read_pitems
 from hiro.vision.ocr import Box, ocr, ocr_batch
 from hiro.vision.ocr import engine as ocr_engine
 from hiro.vision.region_cache import RegionCache, cached
+from hiro.vision.stance import REGION as STANCE_REGION
+from hiro.vision.stance import merge_slot, read_stance
 from hiro.vision.status import read_status_column, status_summary
 from hiro.vision.ui_templates import normalize
 
@@ -1302,7 +1305,9 @@ def _read_hif_exam(img: MatLike, cache: RegionCache | None) -> dict:
         {"attr": _attr_crop(img)} if finals else {"attr": _attr_crop(img), "break": _breakthrough_crop(img)}, cache
     )
     hand, missing = read_hand(img, letters=letters, cache=cache)
-    statuses = read_status_column(img, cache=cache)
+    x1, y1, x2, y2 = STANCE_REGION
+    stance: Any = cached(cache, "stance", img[y1:y2, x1:x2], lambda: read_stance(img))
+    statuses = merge_slot(read_status_column(img, cache=cache), stance)
 
     def num(name: str, box) -> int | None:
         x1, y1, x2, y2 = box
@@ -1332,6 +1337,7 @@ def _read_hif_exam(img: MatLike, cache: RegionCache | None) -> dict:
         "drink_slots": drink_slots,
         "pitems": read_pitems(img, cache=cache),
         "statuses": statuses,
+        "stance": stance,
         "status": status_summary(statuses),
         "hand": hand,
         "hand_layout": "overlay" if _overlay_on_hand(img, letters) else hand_layout([r.x1 + r.w // 2 for r in letters]),
