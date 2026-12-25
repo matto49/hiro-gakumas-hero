@@ -380,10 +380,16 @@ def change2_layout(img) -> dict:
 
 def _tap_change2_confirm(img, event: bool) -> bool:
     """点阶段 2 的「チェンジ」。授業样式按模板固定位置（右下）找；事件样式在底部整行找（居中，x≈248 处的图标）。返回是否点了。"""
+    from hiro.runtime import nav
+    from hiro.runtime.frame import Frame
     from hiro.vision.ui_templates import tap, tpl
 
     if not event:
         return tap("InProduce.DialogCardChange2.ButtonConfirm", img, device.click)
+    hit = nav.localized_template(Frame(img, 0), "InProduce.DialogCardChange2.ButtonConfirm")
+    if hit is not None and 300 <= hit.center[0] <= 440:
+        device.click(*hit.center)
+        return True
     hits = tpl("InProduce.DialogCardChange2.ButtonConfirm").find_all(img, region=CHANGE2_BUTTON_ROW)
     if not hits:
         return False
@@ -760,13 +766,15 @@ def confirm_change_dialog(img, run=None) -> bool:
         return False
     try:
         from hiro.produce.ops import find_text, ocr_boxes
+        from hiro.vision.localify_text import localized_screen_boxes
         from hiro.vision.pages import dialog_header
 
         band = dialog_header(img)
         if band is None:
             return False
         y0 = max(0, band[0] - 10)
-        boxes = [(t, c, (x1, y1 + y0, x2, y2 + y0)) for t, c, (x1, y1, x2, y2) in ocr_boxes(img[y0:1240])]
+        rows = localized_screen_boxes(ocr_boxes(img[y0:1260]), y_offset=y0)
+        boxes = [(t, c, (x1, y1 + y0, x2, y2 + y0)) for t, c, (x1, y1, x2, y2) in rows]
         if find_text(boxes, CHANGE_CONFIRM_TITLE) is None:
             return False
         if run is not None:
