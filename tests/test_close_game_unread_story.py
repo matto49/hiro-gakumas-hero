@@ -302,7 +302,7 @@ def test_portrait_cutscene_without_bar_does_not_time_out(tmp_path):
 
 
 def test_cutscene_forever_still_times_out(tmp_path):
-    r = Rig(tmp_path, [COMMU] + [_landscape(["…"])], timeout="60")
+    r = Rig(tmp_path, TALK + [_landscape(["…"])], timeout="60")
     with pytest.raises(us.UnreadStoryTimeout):
         r.run()
     assert us.PLAYING_MAX_S + 60 <= r.t <= us.PLAYING_MAX_S + 60 + 2 * us.POLL_S
@@ -317,7 +317,8 @@ def test_runtime_skip_confirm_goes_to_unread_story_when_stopping(monkeypatch):
     called = []
     monkeypatch.setattr(us, "handle", lambda **kw: called.append(sorted(kw)) or "left")
     frame = NS(texts=[NS(text="スキップ確認"), NS(text="未読のコミュです")])
-    rt = NS(session=None, screen=NS(shot=lambda: NS(img=None)), device=NS(tap=lambda x, y: None), sleep=lambda s: None)
+    rt = NS(session=None, screen=NS(shot=lambda: NS(img=None)), device=NS(tap=lambda x, y: None), sleep=lambda s: None,
+            family="hif")  # fmt: skip
     monkeypatch.setenv("HIRO_UNREAD_STORY", "stop")
     assert scenes.first_run_settings(rt, frame) is True and called and "cancel" in called[0]
     called.clear()

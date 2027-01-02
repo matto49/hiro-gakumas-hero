@@ -89,10 +89,19 @@ CONFIRM = [
 ]
 
 
-def test_unread_skip_confirm_then_home(monkeypatch):
+@pytest.mark.parametrize("family", [None, "hif"])
+@pytest.mark.parametrize("setting", ["skip", "S,A,B,X", "stop"])
+def test_unread_story_waits_then_home(monkeypatch, setting, family):
     """生日剧情多半没看过：点 SKIP 后弹「スキップ確認：未読のコミュです」。回首页的 rt.drive 中断层不处理它（主循环靠 play.py 里的
-    first_run_settings），原来会卡在确认框上 60 秒停（#422 review）。HIRO_UNREAD_STORY 缺省 skip：点「決定」再回首页。"""
-    monkeypatch.delenv("HIRO_UNREAD_STORY", raising=False)
+    first_run_settings），原来会卡在确认框上 60 秒停（#422 review）。回首页路上的不是培育剧情：不管设置选了什么都停下等人，
+    不点「決定」（用户 12-30）；等完接着回首页。"""
+    from hiro.runtime import unread_story
+
+    monkeypatch.setenv("HIRO_UNREAD_STORY", setting)
+    waited = []
+    monkeypatch.setattr(unread_story, "_wait", lambda story, **k: waited.append(story) or "left")
+    monkeypatch.setattr(unread_story, "_scene_passes", lambda *a: False)
+    unread_story.forget()
     taps = []
     shown = {"screen": BAR}
     monkeypatch.setattr(nav, "at_home", lambda f: bool(f.texts) and f.texts[0].text == "ホーム")
@@ -113,9 +122,10 @@ def test_unread_skip_confirm_then_home(monkeypatch):
         raise AssertionError("没回到首页")
 
     rt = NS(drive=drive, clock=lambda: t[0], device=NS(tap=lambda x, y: taps.append((x, y))),
-            screen=NS(shot=lambda: NS(img=None)), sleep=lambda s: None, session=None)  # fmt: skip
+            screen=NS(shot=lambda: NS(img=None)), sleep=lambda s: t.__setitem__(0, t[0] + s), session=None,
+            family=family)  # fmt: skip
     home = nav.goto_home(rt)
-    assert home.texts[0].text == "ホーム" and taps == [(200, 1200), (520, 800)]
+    assert home.texts[0].text == "ホーム" and taps == [(200, 1200), (200, 800)] and len(waited) == 1
 
 
 def test_home_right_after_skip_waits_for_birthday_overlay(monkeypatch):

@@ -4,6 +4,8 @@ from pathlib import Path
 
 from hiro.cli.jobs import KINDS, Job
 
+import pytest
+
 
 def argv(kind, params, d=Path("/j/20261120-000000-abcd")):
     return KINDS[kind].argv(params, d)
@@ -178,7 +180,7 @@ def test_play_prefs_from_settings_override_env(hiro_home, monkeypatch):
     env = Job(hiro_home, KINDS["hajime"], {"command": "resume"}).child_env()
     assert env["HIRO_LIVE"] == "play" and env["HIRO_PHOTO_PICK"] == "stop"
     assert env["HIRO_RETRY_MAX"] == "1" and env["HIRO_RETRY_HANDOFF"] == "1"
-    assert env["HIRO_UNREAD_STORY"] == "skip"  # 设置里没有：按缺省，不沿用启动环境（页面上显示的就是实际用的）
+    assert env["HIRO_UNREAD_STORY"] == "S,A,B,X"  # 设置里没有：按缺省，不沿用启动环境（页面上显示的就是实际用的）
     assert env["HIRO_HIF_GUIDES"] == "0" and env["HIRO_EXAM_SCHEDULE_PROBE"] == "0"
     (hiro_home / "settings.json").unlink()
     env = Job(hiro_home, KINDS["hajime"], {"command": "resume"}).child_env()
@@ -309,3 +311,50 @@ def test_run_start_accepts_event(run_cli):
 def test_event_not_passed_on_resume(hiro_home):
     """续跑不碰开关：resume 不带 --event。"""
     assert "--event" not in argv("hif", {"command": "resume", "mode": "qualify", "event": "on"})
+
+
+@pytest.mark.parametrize(
+    ("saved", "run", "want"),
+    [
+        (None, None, "S,A,B,X"),  # 从没设置过：新默认
+        ("skip", None, "skip"),  # 以前存过的照旧
+        ("stop", None, "stop"),
+        ("S,X", None, "S,X"),
+        ("nonsense", None, "S,A,B,X"),
+        ("skip", "S", "S"),  # 开局页改的只管这一局
+        ("stop", "skip", "skip"),
+    ],
+)
+def test_unread_story_from_settings_and_this_run(hiro_home, saved, run, want):
+    import json
+
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    (hiro_home / "settings.json").write_text(json.dumps({"unread_story": saved} if saved else {}), encoding="utf-8")
+    for kind in ("hif", "hajime", "nia"):
+        for command in ("new", "resume"):
+            params = {"command": command, **({"unread_story": run} if run else {})}
+            assert Job(hiro_home, KINDS[kind], params).child_env()["HIRO_UNREAD_STORY"] == want
+
+
+def test_unread_story_follows_the_chained_finals_and_repeats():
+    from hiro.cli import jobs
+
+    p = {"command": "new", "mode": "qualify", "then_main": True, "times": 2, "unread_story": "skip"}
+    main = jobs.chain_main_params("hif", p, 0, "done")
+    assert main is not None and main["unread_story"] == "skip"
+    again = jobs.repeat_params("hif", main, 0, "done")
+    assert again is not None and again["unread_story"] == "skip"
+
+
+def test_unread_story_change_shows_in_the_summary():
+    for kind in ("hif", "hajime", "nia"):
+        for command in ("new", "resume"):
+            s = KINDS[kind].summary({"command": command, "unread_story": "A,B,C"})
+            assert "未读剧情：自动跳过重要剧情、未识别剧情" in s
+            assert "未读剧情" not in KINDS[kind].summary({"command": command})
+
+
+def test_unread_story_flag_is_checked(run_cli, hiro_home):
+    for args in (("tower", "S"), ("hajime", "S,Q")):
+        _, env = run_cli("run", "start", args[0], "--idol", "i_card-skin-shro-3-007", "--unread-story", args[1])
+        assert env["ok"] is False and env["error"]["code"] == "bad_args" and "unread-story" in str(env["error"])

@@ -24,8 +24,8 @@ const (
 
 var tabNames = []string{"常规", "开局默认", "培育", "AI 模型", "游戏与账号", "运行环境"}
 
-// tabRoutes 是 OpenPanel("settings", route) 的 route 去哪一栏；exam / engine 还会滚到「开局默认」里对应的一节。
-var tabRoutes = map[string]int{"general": tabGeneral, "start": tabStart, "exam": tabStart, "engine": tabStart, "produce": tabProduce,
+// tabRoutes 是 OpenPanel("settings", route) 的 route 去哪一栏；exam / engine / story 还会滚到「开局默认」里对应的一节。
+var tabRoutes = map[string]int{"general": tabGeneral, "start": tabStart, "exam": tabStart, "engine": tabStart, "story": tabStart, "produce": tabProduce,
 	"model": tabModel, "game": tabGame, "env": tabEnv}
 
 func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
@@ -37,7 +37,7 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 		s.lastRoute = route
 		if t, ok := tabRoutes[route]; ok {
 			s.tab, s.scrollTo = t, ""
-			if route == "exam" || route == "engine" {
+			if route == "exam" || route == "engine" || route == "story" {
 				s.scrollTo = route
 				s.examMore = s.examMore || route == "engine"
 			}
@@ -225,7 +225,6 @@ func (s *S) produceTab(c *ui.Context) {
 		kit.SettingBox(c, "box-wait", "等待操作", func() {
 			changed = choose(c, "user-wait", "最长等待时间", "超时后，剧情和 LIVE 将关闭游戏，照片使用默认选择。等待过久可能导致游戏断线",
 				&st.UserWait, 1, vals, labels) || changed
-			changed = choose(c, "unread-story", "未读剧情", "", &st.UnreadStory, 0, []string{"skip", "stop"}, []string{"自动跳过", "暂停等待"}) || changed
 			lv, ln := split(liveChoices)
 			changed = dropdown(c, "live", "培育结束 LIVE", "", &st.Live, 0, lv, ln) || changed
 		})
@@ -396,7 +395,83 @@ func (s *S) startTab(c *ui.Context, h plugin.Host) {
 		more.ScrollIntoView()
 		s.scrollTo = ""
 	}
+	s.storyBox(c)
 }
+
+// storyPresets 是「未读剧情」的快捷选择。
+var storyPresets = []struct {
+	name  string
+	waits common.StoryWaits
+}{{"推荐", common.StoryDefault}, {"全部等待", common.StoryAll}, {"全部跳过", common.StoryNone}}
+
+// storyBox 是「未读剧情」：哪几类暂停等待、哪几类自动跳过（存 settings.json；开局页可以只改一局）。
+func (s *S) storyBox(c *ui.Context) {
+	s.edit(func(st *Settings) bool {
+		cur := common.ParseStory(st.UnreadStory)
+		next := cur
+		ui.Column(c).Key("box-story").Gap(kit.S3).Padding(kit.S2, 0, 0, 0).Children(func() {
+			head := ui.Text(c, "未读剧情").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
+			if s.scrollTo == "story" {
+				head.ScrollIntoView()
+				s.scrollTo = ""
+			}
+			kit.RichNote(c, "跳过设置仅针对游戏本身**未自动跳过**的剧情，一般为未读剧情。")
+			if cur != common.StoryNone {
+				kit.RichNote(c, "使用前请先在游戏内关闭**「未读剧情也快进」**（未読コミュでも早送りする），否则以下分类不生效。")
+			}
+			kit.SettingFrame(c).Children(func() {
+				vals, labels := split(userWaits)
+				kit.SettingRow(c, "story-preset", "快捷选择", "暂停等待最长 "+labels[choiceIndex(st.UserWait, vals, 1)]+"，超时后关闭游戏", func() ui.Element {
+					return ui.ToggleGroup(c, func() { // 不用 Segmented：逐类改过后可能哪一种都不是，它会当成选了第一项
+						for _, p := range storyPresets {
+							on := p.waits == cur
+							if ui.Toggle(c.Key(p.name), &on, p.name).Changed() {
+								next = p.waits
+							}
+						}
+					}).Shrink(0)
+				})
+				for _, k := range common.StoryKinds {
+					ui.Column(c).Key("story-" + k.ID).Children(func() {
+						if wait := storyRow(c, k, cur.Has(k.ID)); wait != cur.Has(k.ID) {
+							next = cur.With(k.ID, wait)
+						}
+						common.StoryWarning(c, cur, k.ID)
+					})
+				}
+			})
+		})
+		if next == cur {
+			return false
+		}
+		st.UnreadStory = next.Setting()
+		return true
+	})
+}
+
+// storyRow 是一类：字母、名称、说明，右边选「暂停等待 / 自动跳过」；返回现在等不等。
+func storyRow(c *ui.Context, k common.StoryKind, wait bool) bool {
+	i, bg, ink := 1, kit.Surface2, kit.Ink2
+	if wait {
+		i, bg, ink = 0, kit.BrandT, kit.BrandInk
+	}
+	ui.Row(c).Key("row").GapX(kit.S4).GapY(kit.S3).AlignItems(ui.Center).Wrap().Padding(kit.S4).Children(func() {
+		ui.Row(c).Gap(kit.S4).AlignItems(ui.Center).Grow(1).Shrink(1).Basis(storyTextWidth).Children(func() {
+			ui.Column(c).Size(kit.S7, kit.S7).Radius(kit.R8).Background(bg).Center().Shrink(0).Children(func() {
+				ui.Text(c, k.ID).FontSize(kit.FSmall).FontWeight(700).TextColor(kit.InkOf(ink))
+			})
+			ui.Column(c).Gap(kit.S0).Grow(1).Shrink(1).Basis(0).Children(func() {
+				ui.Text(c, k.Name).FontSize(kit.FBody).TextColor(kit.Ink)
+				kit.Note(c, k.Note)
+			})
+		})
+		ui.Segmented(c, &i, "暂停等待", "自动跳过").Label(k.Name).Shrink(0)
+	})
+	return i == 0
+}
+
+// storyTextWidth：名称和说明窄于这个宽度时，控件换到下一行。
+const storyTextWidth = 260
 
 func modeHead(c *ui.Context, name, hint string) {
 	ui.Row(c).GapX(kit.S4).GapY(kit.S0).AlignItems(ui.Center).Wrap().Children(func() {

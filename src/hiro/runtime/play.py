@@ -13,6 +13,7 @@ import logging
 from hiro import outcome
 from hiro.devices.base import DeviceError
 from hiro.loop.errors import ResumeBlocked
+from hiro.runtime.scenes import _clock, note_story
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,9 @@ def advance(rt, frame, hit) -> bool:
         return True
     if hit.name == "unknown" and _result_bubble(rt, frame):
         return True
-    if scenes.commu_skip(rt, frame):
+    if (did := scenes.commu_skip(rt, frame)) == "playing":
+        return True
+    if did:
         _flag_deck_after_commu(rt)
         return True
     if scenes.first_run_settings(rt, frame):
@@ -163,20 +166,18 @@ def _flag_deck_after_commu(rt) -> None:
     logger.info("跳过培育剧情：牌组标成待复核，下次选行动页读一次牌组")
 
 
-def _clock(rt) -> float:
-    import time
-
-    return rt.clock() if callable(getattr(rt, "clock", None)) else time.monotonic()
-
-
 def _commu_tap_ok(rt) -> bool:
     """剧情 SKIP 能不能点：上次点 SKIP 不到 COMMU_RETAP_S 秒不点（剧情正在收尾，下一帧多半已是选行动页）；
-    新截一帧底栏不在了也不点。"""
+    新截一帧底栏不在了、过场演出还在放也不点。"""
     from hiro.vision.quick import commu_bar
 
     last = getattr(rt, "_commu_tap_at", None)
     if last is not None and _clock(rt) - last < COMMU_RETAP_S:
         logger.info("快速判页 commu：%.1f 秒前刚点过 SKIP，不再点（等剧情收尾）", _clock(rt) - last)
+        return False
+    from hiro.runtime import scenes
+
+    if scenes.skip_too_soon(rt):
         return False
     if getattr(rt, "screen", None) is None:
         return True  # 没有截图通道（离线替身）：只按间隔
@@ -187,6 +188,10 @@ def _commu_tap_ok(rt) -> bool:
     if not commu_bar(fresh):
         logger.info("快速判页 commu：点之前重截，剧情底栏已经不在，不点 SKIP")
         return False
+    boxes = scenes.screen_texts(fresh)
+    if scenes.scene_playing(rt, boxes):
+        return False
+    note_story(rt, fresh, boxes)
     return True
 
 
@@ -303,6 +308,7 @@ def build(args, session, device):
     from hiro.produce.handlers import make_handlers
     from hiro.produce.hif import HifCore
     from hiro.runtime.loop import Runtime
+    from hiro.state import modes
     from hiro.vision.classify import classify
 
     for k, v in {"session": session, "use_llm": not args.no_llm, "llm_spec": args.llm, "main_attr": args.main_attr,
@@ -316,7 +322,7 @@ def build(args, session, device):
     # 横屏 LIVE 黑屏切全屏只在 Mac PlayCover（MaaTools）上做；其他设备只用 in_live 让看门狗别在 LIVE 里停（同旧主循环）
     guard = LandscapeGuard(active=getattr(device, "name", "") == "maatools")
     return core, Runtime(raw_device=device, classify=classify, handlers=make_handlers(core), advance=advance, session=session,
-                         landscape=guard, idle_stop_s=IDLE_STOP_S, rescue=not args.no_llm)  # fmt: skip
+                         family=modes.HIF, landscape=guard, idle_stop_s=IDLE_STOP_S, rescue=not args.no_llm)  # fmt: skip
 
 
 def recover_date_change(rt, session) -> None:

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import hiro
-from hiro import account_guard, outcome
+from hiro import account_guard, outcome, story_kind
 from hiro.cli import reason_text
 from hiro.cli.catalog import idol_name
 from hiro.progress import parse as parse_progress
@@ -509,6 +509,15 @@ def _search_suffix(p: dict) -> str:
     return f"（搜索：{'、'.join(_ROUND_NAMES[k] for k in keys)}）" if keys else "（全部快速）"
 
 
+def _story_suffix(p: dict) -> str:
+    """单独改了这一局的未读剧情（--unread-story）：写出哪几类自动跳过。"""
+    waits = story_kind.parse(p.get("unread_story"))
+    if waits is None:
+        return ""
+    skip = [story_kind.NAMES[k] for k in story_kind.KINDS if k not in waits]
+    return f"（未读剧情：自动跳过{'、'.join(skip)}）" if skip else "（未读剧情：全部暂停等待）"
+
+
 def _times_suffix(p: dict) -> str:
     """连跑（--times）：第一局写共几局，服务接着开的写第几局。"""
     if (p.get("times") or 1) < 2:
@@ -521,7 +530,13 @@ def _produce_summary(name: str, default_level: str):
         level = (p.get("difficulty") or default_level).upper()
         farm = "（刷回忆 · BAD）" if p.get("farm") == "bad" else ""
         if (p.get("command") or "new") == "resume":
-            return f"继续 {name}" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + farm + _search_suffix(p)
+            return (
+                f"继续 {name}"
+                + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
+                + farm
+                + _search_suffix(p)
+                + _story_suffix(p)
+            )
         return (
             f"{name} {level}"
             + (" · 活动模式" if p.get("event") == "on" else "")
@@ -529,6 +544,7 @@ def _produce_summary(name: str, default_level: str):
             + farm
             + _times_suffix(p)
             + _search_suffix(p)
+            + _story_suffix(p)
             + _prepare_suffix(p)
         )
 
@@ -557,7 +573,12 @@ def _write_formation_summary(p: dict) -> str:
 
 def _hif_summary(p: dict) -> str:
     if (p.get("command") or "new") == "resume":
-        return "继续 H.I.F 培育" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + _search_suffix(p)
+        return (
+            "继续 H.I.F 培育"
+            + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
+            + _search_suffix(p)
+            + _story_suffix(p)
+        )
     event = " · 活动模式" if p.get("event") == "on" else ""
     if (p.get("mode") or "qualify") == "main":
         return (
@@ -566,6 +587,7 @@ def _hif_summary(p: dict) -> str:
             + event
             + _times_suffix(p.get("again") or p)
             + _search_suffix(p)
+            + _story_suffix(p)
         )
     return (
         "H.I.F 选拔"
@@ -574,6 +596,7 @@ def _hif_summary(p: dict) -> str:
         + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
         + _times_suffix(p)
         + _search_suffix(p)
+        + _story_suffix(p)
         + _prepare_suffix(p)
     )
 
@@ -1018,6 +1041,7 @@ CHAIN_MAIN_KEEP = (
     "no_llm",
     "main_attr",
     "exam_search",
+    "unread_story",
     "plugins",
     "sources",
     "support_set",  # 本战不走编成步骤，只用来认出「不是方案的编成」，不把方案的回忆卡当成已有
@@ -1345,6 +1369,8 @@ class Job:
                 env.pop(var, None)
         from hiro.cli import storage
 
+        if (story := self.params.get("unread_story")) is not None and self.kind.name in REPEAT_KINDS:
+            env["HIRO_UNREAD_STORY"] = play_prefs.unread_story(story)  # 开局页「本局设置」只改这一局
         env.update(storage.env_from_settings(self.work.parent))  # 设置「存储空间」：截图存不存（hiro.shots）
         # 刷回忆（HIRO_FARM，只有「初」）：只由这一局的参数决定，不继承外面的环境（不刷的局别带着刷）
         for var in ("HIRO_FARM", "HIRO_FARM_TARGET"):

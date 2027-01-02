@@ -216,6 +216,7 @@ class LiveDriver:
 
     def __init__(self, env: Mapping[str, str] | None = None, clock: Callable[[], float] = time.monotonic, **wait_kw):
         self.env, self.clock, self.wait_kw = env, clock, wait_kw
+        self.waits = 0  # 停下等过几次人（未读剧情等人时靠它知道等人文件被用掉了）
         self._reset(None)
 
     def _reset(self, now: float | None) -> None:
@@ -249,6 +250,7 @@ class LiveDriver:
         if p is not None:
             if m == "watch" and not self.watched:
                 self.watched = True
+                self.waits += 1
                 how = watch_wait(items=shoot, env=self.env, **self.wait_kw)
                 self.last = self.clock()  # 等人的时间不算「隔了很久 = 新的一场」：不看的这场，下一帧还得记得要跳过
                 if how == "user":

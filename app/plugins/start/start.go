@@ -555,6 +555,9 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 	if row, ok := examSearchRow(r.Kind, r.Flags); ok {
 		e.Rows = append(e.Rows, row)
 	}
+	if row, ok := storyRow(r.Flags); ok {
+		e.Rows = append(e.Rows, row)
+	}
 	if row, ok := eventRow(r.Kind, r.Flags); ok {
 		e.Rows = append(e.Rows, row)
 	}
@@ -833,6 +836,7 @@ func (s *state) args() ([]string, string) {
 		a = append(a, "--mode", []string{"qualify", "main"}[s.hifMain])
 	}
 	a = append(a, s.search.args(s.groups())...)
+	a = append(a, s.search.storyArgs()...)
 	farm := m.id == "hajime" && s.farm
 	if farm && !s.resume {
 		// 程序不会选租借回忆：新开一局会按游戏当前的回忆开，花了 AP 却几乎不是目标回忆（审查 #198 第 8 条）

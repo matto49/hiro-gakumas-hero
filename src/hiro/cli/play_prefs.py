@@ -6,7 +6,7 @@
 | settings.json | 环境变量 |
 |---|---|
 | live：play（缺省）/ play_pick / watch / pick / auto | HIRO_LIVE + HIRO_PHOTO_PICK（play_pick = 照常播 LIVE、照片自己选） |
-| unread_story：skip（缺省）/ stop | HIRO_UNREAD_STORY |
+| unread_story：哪几类未读剧情停下等，如 "S,A,B,X"（缺省）；以前存的 skip（都跳）/ stop（都等）照旧（hiro.story_kind） | HIRO_UNREAD_STORY |
 | retry_max："0"–"3"（缺省 3） | HIRO_RETRY_MAX |
 | retry_handoff：true / false | HIRO_RETRY_HANDOFF |
 | hif_guides：true / false | HIRO_HIF_GUIDES |
@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
+from hiro import story_kind
 
 USER_WAIT_CHOICES = ("30", "60", "120", "180", "300")
 USER_WAIT_DEFAULT = "60"
@@ -56,6 +58,12 @@ def _settings(home: Path) -> dict:
     return s if isinstance(s, dict) else {}
 
 
+def unread_story(value) -> str:
+    """unread_story 的值 → HIRO_UNREAD_STORY；没设或认不出按缺省。"""
+    got = story_kind.parse(value if isinstance(value, str) else None)
+    return story_kind.dump(story_kind.DEFAULT_WAITS if got is None else got)
+
+
 def uinet_settings(home: Path) -> tuple[bool, bool]:
     s = _settings(home)
     use = not s.get("exam_uinet_off")
@@ -67,7 +75,7 @@ def env_from_settings(home: Path) -> dict[str, str]:
     s = _settings(home)
     env: dict[str, str] = {}
     env.update(LIVE.get(str(s.get("live") or "play"), LIVE["play"]))
-    env["HIRO_UNREAD_STORY"] = u if (u := s.get("unread_story")) in ("skip", "stop") else "skip"
+    env["HIRO_UNREAD_STORY"] = unread_story(s.get("unread_story"))
     env["HIRO_RETRY_MAX"] = r if (r := str(s.get("retry_max", ""))) in ("0", "1", "2", "3") else "3"
     for key, var in (
         ("retry_handoff", "HIRO_RETRY_HANDOFF"),

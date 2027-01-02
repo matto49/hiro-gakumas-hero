@@ -13,6 +13,7 @@ def _tool():
 
 
 def test_check_settings_json_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_UNREAD_STORY", "skip")  # 都跳时五个开关全要 ON
     mod = _tool()
     found = dict.fromkeys(mod.WANT, "ON")
     found["支援事件剧情跳过"] = "OFF"

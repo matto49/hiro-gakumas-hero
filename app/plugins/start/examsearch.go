@@ -33,6 +33,7 @@ type searchState struct {
 	times    map[string]int
 	prefs    common.StartPrefs // 默认值（设置页写，这里不写回）
 	cur      common.StartPrefs // 这一局改过、和默认不同的
+	story    map[string]bool   // 这一局改过的未读剧情类别（story.go）：类 → 等不等
 }
 
 func (ss *searchState) load(h plugin.Host) {

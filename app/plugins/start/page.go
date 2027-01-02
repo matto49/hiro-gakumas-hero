@@ -68,7 +68,7 @@ func (s *state) settle(kind string) {
 
 // resetRun 把本局设置恢复默认，刷回忆也关掉（不然下一局正常培育会被打成 BAD）。
 func (s *state) resetRun() {
-	s.search.cur = common.StartPrefs{}
+	s.search.cur, s.search.story = common.StartPrefs{}, nil
 	s.farm, s.farmTarget = false, ""
 }
 
@@ -322,6 +322,7 @@ func (s *state) runPanel(c *ui.Context, h plugin.Host) {
 		}
 	}
 	s.examRows(c, h, m, groups)
+	s.storyRows(c, h)
 	if m == "hajime" {
 		s.farmBox(c)
 	}
@@ -420,7 +421,7 @@ func (s *state) farmBox(c *ui.Context) {
 // modified：这一页上看得到的设置里有没有和默认不同的。
 func (s *state) modified(groups []string) bool {
 	ss, m := &s.search, modes[s.mode].id
-	if m == "hajime" && s.farm {
+	if (m == "hajime" && s.farm) || ss.waits() != common.Story() {
 		return true
 	}
 	for _, g := range groups {

@@ -289,6 +289,37 @@ func TestPreviewStartPage(t *testing.T) {
 	}
 }
 
+// 设了 HIRO_PREVIEW_OUT 才画：未读剧情一组的默认、红字、继续培育和窄面板。
+func TestPreviewStory(t *testing.T) {
+	out := os.Getenv("HIRO_PREVIEW_OUT")
+	if out == "" {
+		t.Skip("没设 HIRO_PREVIEW_OUT")
+	}
+	t.Setenv("HIRO_HIF_SEARCH", "net")
+	save := func(tt *ui.Tester, name string) {
+		w, err := os.Create(filepath.Join(out, "start-story-"+name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		_ = png.Encode(w, tt.Image())
+	}
+	_, _, tt := startPage(t, `{"mode":"hif"}`)
+	save(tt, "default")
+	tap(t, tt, "重要剧情：等待", "未识别剧情：等待")
+	save(tt, "red")
+	tap(t, tt, "继续培育")
+	save(tt, "resume")
+	common.Shared.Reset()
+	h, p := host(), New()
+	h.HomeDir = t.TempDir()
+	tt = ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 340, 1500)
+	tt.Frame()
+	tt.Frame()
+	tap(t, tt, "重要剧情：等待", "未识别剧情：等待")
+	save(tt, "narrow")
+}
+
 // 刷回忆：打开开关、填目标、开始（曾经一打开就崩）；底部写明；跑完一局或点「恢复默认」就关掉，不带进下一局。
 func TestFarmOnlyThisRun(t *testing.T) {
 	h, p, tt := startPage(t, "")

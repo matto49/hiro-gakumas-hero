@@ -219,13 +219,18 @@ def _story(rt, f, texts: list[str], t: dict) -> bool:
     now = rt.clock()
     if now - t.get("skip_at", -COMMU_RETAP_S) < COMMU_RETAP_S:
         return True
-    if scenes.commu_skip(rt, f):
+    if (did := scenes.commu_skip(rt, f)) == "playing":
+        return True
+    if did:
         t["skip_at"], t["blind"] = now, 0
         return True
     t["blind"] = t.get("blind", 0) + 1
     fresh = rt.screen.shot()  # OCR 没读到「SKIP」：重截核对还是剧情，按底栏位置点
     if quick.commu_bar(fresh.img) or (t["blind"] >= COMMU_BLIND_BEATS and unread_story.is_commu(_texts(fresh))):
+        if scenes.skip_too_soon(rt) or scenes.scene_playing(rt, fresh.texts):
+            return True
         logger.info("结算：路上的剧情，按底栏位置点 SKIP")
+        scenes.note_story(rt, fresh.img, fresh.texts)
         rt.device.tap(*COMMU_SKIP_TAP)
         t["skip_at"], t["blind"] = now, 0
     return True

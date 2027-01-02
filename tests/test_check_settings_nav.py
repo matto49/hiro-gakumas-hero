@@ -36,7 +36,8 @@ def test_settings_frame_finds_produce_tab():
     assert is_menu(b) is None
 
 
-def test_verdict_tells_reset_from_unread():
+def test_verdict_tells_reset_from_unread(monkeypatch):
+    monkeypatch.setenv("HIRO_UNREAD_STORY", "skip")  # 都跳时五个开关全要 ON
     from check_settings import WANT, verdict
 
     assert verdict(dict.fromkeys(WANT, "ON")).startswith("ok")

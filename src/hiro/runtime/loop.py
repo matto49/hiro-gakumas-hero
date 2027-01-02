@@ -301,6 +301,7 @@ class Runtime:
     dialog_words: tuple[
         str, ...
     ] = ()  # 模式自带的弹窗危险词（GuardedDevice 第 3 条；偶像之路用 hiro.runtime.tower.DIALOG_WORDS）
+    family: str | None = None  # 培育模式 hif / hajime / nia（hiro.state.modes）；不是培育为 None。未读剧情分类用
     rescue: bool = False  # 没有处理器的页长时间没操作时交 LLM 看图（hiro.loop.rescue）；各模式按 --no-llm 传，HIRO_RESCUE_LLM=0 也关
     rescuer: _Rescuer | None = None  # 测试注入；None 且 rescue 开着时按本局的截图 / OCR / 带拦截的点击建一个
     exec_stall_s: float | None = EXEC_STALL_S  # 执行层看门狗（见 EXEC_STALL_S）；None = 不管

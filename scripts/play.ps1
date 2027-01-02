@@ -29,8 +29,9 @@
 #   -RetryHandoff 考试没过线时把再挑戦交给你：60 秒内点再挑戦就等你亲手打完，没人动就交回程序（分清是打牌还是养成的问题；HIRO_RETRY_HANDOFF=1，见 hiro.loop.retry_handoff）
 #   -CloseGame   跑完（不管成败）关什么：off（缺省）/ emulator（MuMu 关模拟器、DMM 关游戏 + DMM Game Player）/ game（只关游戏）
 #                （HIRO_CLOSE_GAME，见 hiro.runtime.close_game；外面已设且没给这个参数时用外面的）
-#   -UnreadStory 未读剧情：skip（缺省，照旧跳过）/ stop（点キャンセル、暂停等人、发通知；HIRO_UNREAD_STORY，见 hiro.runtime.unread_story）
-#   -UnreadTimeout  stop 时剧情框文字多少秒没变（没人推进剧情）就关游戏（缺省 60；HIRO_UNREAD_TIMEOUT_S）。等人文件 %LOCALAPPDATA%\hiro\waiting-for-user.txt，删掉就跳过这段继续
+#   -UnreadStory 未读剧情停下等哪几类（点キャンセル、暂停等人、发通知），其余自动跳过：逗号分隔加引号，如 "S,A,B,X"（缺省）；stop = 都等，skip = 都跳
+#                （HIRO_UNREAD_STORY，类别见 hiro.story_kind；没给且外面没设时用程序的缺省）
+#   -UnreadTimeout  停下等时剧情框文字多少秒没变（没人推进剧情）就关游戏（缺省 60；HIRO_UNREAD_TIMEOUT_S）。等人文件 %LOCALAPPDATA%\hiro\waiting-for-user.txt，删掉就跳过这段继续
 #   -PhotoPick   LIVE 后的选回忆照片页：auto（缺省，用第一张）/ stop（暂停等你自己选，选完自动继续；HIRO_PHOTO_PICK，见 hiro.runtime.photo_pick）
 #   -PhotoTimeout  stop 时多少秒没人管就用默认的第一张（缺省 600；HIRO_PHOTO_TIMEOUT_S）
 #   -Live        培育结束后的 LIVE：play（缺省，照旧播完）/ watch（开始前停下等你看，照片自己选，没人点开始就关游戏）/ pick（跳过，照片自己选）/ auto（跳过，照片用默认）；HIRO_LIVE，见 hiro.runtime.live_mode
@@ -62,7 +63,7 @@ param(
     [ValidateRange(0, 3)][int]$RetryMax = 3,
     [switch]$RetryHandoff,
     [ValidateSet("off", "emulator", "game")][string]$CloseGame = "off",
-    [ValidateSet("skip", "stop")][string]$UnreadStory = "skip",
+    [ValidatePattern("^(skip|stop|[SABCX](,[SABCX])*)$")][string]$UnreadStory,
     [int]$UnreadTimeout = 60,
     [ValidateSet("auto", "stop")][string]$PhotoPick = "auto",
     [int]$PhotoTimeout = 600,
@@ -118,7 +119,7 @@ if ($PSBoundParameters.ContainsKey("RetryMax") -or -not $env:HIRO_RETRY_MAX) { $
 if ($RetryHandoff) { $env:HIRO_RETRY_HANDOFF = "1" }
 # 跑完关游戏 / 未读剧情停下等人：给了参数就用参数；没给且外面没设时用缺省
 if ($PSBoundParameters.ContainsKey("CloseGame") -or -not $env:HIRO_CLOSE_GAME) { $env:HIRO_CLOSE_GAME = $CloseGame }
-if ($PSBoundParameters.ContainsKey("UnreadStory") -or -not $env:HIRO_UNREAD_STORY) { $env:HIRO_UNREAD_STORY = $UnreadStory }
+if ($PSBoundParameters.ContainsKey("UnreadStory")) { $env:HIRO_UNREAD_STORY = $UnreadStory }
 if ($PSBoundParameters.ContainsKey("UnreadTimeout") -or -not $env:HIRO_UNREAD_TIMEOUT_S) { $env:HIRO_UNREAD_TIMEOUT_S = "$UnreadTimeout" }
 if ($PSBoundParameters.ContainsKey("PhotoPick") -or -not $env:HIRO_PHOTO_PICK) { $env:HIRO_PHOTO_PICK = $PhotoPick }
 if ($PSBoundParameters.ContainsKey("PhotoTimeout") -or -not $env:HIRO_PHOTO_TIMEOUT_S) { $env:HIRO_PHOTO_TIMEOUT_S = "$PhotoTimeout" }

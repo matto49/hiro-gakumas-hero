@@ -583,3 +583,19 @@ def _isolated_outcome(monkeypatch):
     outcome._reset_for_tests()
     yield
     outcome._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _never_wait_on_or_close_the_real_game(monkeypatch, tmp_path):
+    """未读剧情缺省会停下等人、超时关游戏（12-30）：漏设开关的用例不能写真的等人文件、更不能真去关开发机上的游戏。"""
+    from hiro.runtime import close_game
+
+    monkeypatch.setenv("HIRO_WAIT_FILE", str(tmp_path / "waiting-for-user.txt"))
+    real = close_game.close
+
+    def guarded(*a, **k):
+        if "run" not in k:
+            raise AssertionError("测试里不能真的关游戏：传 run= 或替换 close_game.close")
+        return real(*a, **k)
+
+    monkeypatch.setattr(close_game, "close", guarded)

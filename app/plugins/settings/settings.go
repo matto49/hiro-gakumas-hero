@@ -54,7 +54,7 @@ type Settings struct {
 	// 玩家选了列表才记 true；原来的 library_grid（缺省列表时选网格才写）不再读。对话右侧窄面板里的资料库始终是列表（common.GridView 读它）
 	LibraryList bool `json:"library_list,omitempty"`
 	// 培育（11-27 设置页「培育」一节；hiro.cli.play_prefs 在任务启动时变成环境变量）：
-	// Live：play（缺省）/ play_pick / watch / pick / auto；UnreadStory：skip / stop；RetryMax："0"–"3"（空 = 3）。
+	// Live：play（缺省）/ play_pick / watch / pick / auto；UnreadStory：见 common.ParseStory；RetryMax："0"–"3"（空 = 3）。
 	// 每场考试用哪种算法在「开局默认」和开局页按场次选（start-prefs.json），不在这里
 	// 三个开关不带 omitempty：不勾也写 false，盖过启动环境里的同名变量（界面上看到的就是实际生效的）
 	Live              string `json:"live,omitempty"`
@@ -229,7 +229,7 @@ type S struct {
 	// 设置页标签（panel.go 的 tab* 常量）
 	tab       int
 	lastRoute string
-	scrollTo  string // 打开后滚到哪一节（"exam" / "engine"），滚一次就清
+	scrollTo  string // 打开后滚到哪一节（"exam" / "engine" / "story"），滚一次就清
 	examMore  bool   // 「考试出牌高级设置」展开了
 	scanMore  bool   // 培育页「高级」展开了
 	prefsErr  string // 默认开局设置没存上的原因

@@ -42,6 +42,7 @@ PARAMS = (
     "farm",
     "farm_target",
     "exam_search",
+    "unread_story",
     "boost",
     "event",
     "then_main",
@@ -182,6 +183,18 @@ def _precheck(a: dict) -> None:
                 "bad_args",
                 f"{a['kind']} 没有这些场次：{'、'.join(bad)}",
                 "可选：" + "、".join(keys) + "；都快速写 none",
+                exit_code=2,
+            )
+    if (story := a.get("unread_story")) is not None:
+        from hiro import story_kind
+
+        if a["kind"] not in jobs.REPEAT_KINDS:
+            raise CliError("bad_args", "--unread-story 只用于 hif / hajime / nia", "去掉 --unread-story", exit_code=2)
+        if story_kind.parse(story) is None:
+            raise CliError(
+                "bad_args",
+                f"--unread-story {story} 认不出",
+                "写要暂停等待的类，逗号分隔，如 S,A,B,X；stop = 全部等待，skip = 全部跳过",
                 exit_code=2,
             )
     if a["kind"] == "nia" and a.get("difficulty") in ("regular", "legend"):
@@ -1187,6 +1200,12 @@ def _first_reason(out: str) -> str:
             "--exam-search",
             "hajime / nia / hif：哪几场考试用搜索出牌（更准、每步约 5 秒，H.I.F 本战约 15 秒），其余用快速出牌；逗号分隔，none = 都快速。"
             "hajime：mid1 final lesson（缺省全搜）；nia：mid1 mid2 final（缺省都不搜）；hif：q1 q2 q3（选拔，缺省不搜）r1 r2（本战，缺省都搜）",
+        ),
+        Arg(
+            "--unread-story",
+            "hif / hajime / nia：这一局哪几类未读剧情暂停等待，其余自动跳过；逗号分隔，stop = 全部等待，skip = 全部跳过。"
+            "S 偶像卡 / 支援卡 / 好感度，A 考试没过、初的考试结果，B 外出 / 结局 / 培育课题 / 老师讲解等，C 凑数剧情（H.I.F 授業、N.I.A 営業、一两句的过场等），X 未识别。"
+            "不给 = 按设置页（没设过是 S,A,B,X）",
         ),
         Arg(
             "--boost",
