@@ -260,3 +260,100 @@ def test_bad_multiplier_not_used_after_filter():
     checks = check_invariants(s, o)
     s = reduce(s, filter_observation(o, checks, s))
     assert s.exam["multiplier_permil"] == 14810
+
+
+# ------------------------------------------------------------ 说明页倍率读早了（12-31 本战 R2）
+EARLY = {"Vo": 770, "Da": 1245, "Vi": 1148}  # 親愛度ボーナス播完、スター性ボーナス还没播：看着像定格，其实没加完
+
+
+def feed(s, *observations):
+    """走主循环那条路（互验 → 去掉读错 → reduce）。"""
+    from hiro.loop.events import reduce_checked
+
+    for o in observations:
+        s, _ = reduce_checked(s, o, [])
+    return s
+
+
+def test_brief_dropped_when_bonus_animation_continues():
+    """两段演出中间的空档被当成定格；下一帧又在演出（complete=False）：刚才记的不是最终值，作废。"""
+    s = feed(
+        GameState(),
+        obs(1, "HIF_EXAM_BRIEFING", multiplier_pct=EARLY, complete=True),
+        obs(2, "HIF_EXAM_BRIEFING", multiplier_pct=dict.fromkeys(EARLY), complete=False),
+    )
+    assert s.exam_session.brief_permil is None
+    assert any("没加完" in c for c in s.conflicts)
+
+
+def test_final_brief_after_animation_is_recorded():
+    s = feed(
+        GameState(),
+        obs(1, "HIF_EXAM_BRIEFING", multiplier_pct=EARLY, complete=True),
+        obs(2, "HIF_EXAM_BRIEFING", multiplier_pct=dict.fromkeys(EARLY), complete=False),
+        obs(3, "HIF_EXAM_BRIEFING", multiplier_pct={"Vo": 1405, "Da": 2273, "Vi": 2095}, complete=True),
+    )
+    assert s.exam_session.brief_permil == {"Vo": 14050, "Da": 22730, "Vi": 20950}
+
+
+def early_state():
+    s = GameState()
+    s.exam_session.brief_permil = {k: v * 10 for k, v in EARLY.items()}
+    return s
+
+
+def test_early_brief_corrected_by_repeated_exam_reading():
+    """考试画面连着两拍读到 2273%：说明页少加了一段（三项同乘），这一项按画面，其余按同一比例补上；以后正确读数不再被当读错。"""
+    s = feed(early_state(), mult(1, "Da", 22730))
+    assert s.exam_session.brief_permil["Da"] == 12450  # 只有一拍：可能是读错，先不改
+    s = feed(s, mult(2, "Da", 22730))
+    b = s.exam_session.brief_permil
+    assert b["Da"] == 22730 and abs(b["Vo"] - 14050) <= 30 and abs(b["Vi"] - 20950) <= 30
+    assert s.exam["multiplier_permil"] == 22730 and s.exam["attr_permil"]["Vi"] == b["Vi"]
+    assert any("没加完" in c for c in s.conflicts)
+    s = feed(s, mult(3, "Vi", 20950))
+    assert s.exam["multiplier_permil"] == 20950
+
+
+def test_repeated_first_digit_misread_does_not_replace_brief():
+    """首位被转盘箭头盖住（1481→2481 / 7481）连着读错几拍也不能改说明页：后面几位和说明页一样就是读错。"""
+    for bad in (24810, 74810, 114810):
+        s = feed(brief_state(), mult(1, "Vo", bad), mult(2, "Vo", bad), mult(3, "Vo", bad))
+        assert s.exam_session.brief_permil == {"Vo": 14810, "Da": 12470, "Vi": 10850}
+
+
+def test_repeated_attr_misread_does_not_replace_brief():
+    """属性读错（倍率是说明页另一属性的值）连着几拍：不改说明页。"""
+    s = brief_state()
+    s.exam_session.brief_permil = {"Vo": 14810, "Da": 9000, "Vi": 10850}
+    s = feed(s, mult(1, "Da", 14810), mult(2, "Da", 14810))
+    assert s.exam_session.brief_permil == {"Vo": 14810, "Da": 9000, "Vi": 10850}
+
+
+def test_two_different_misreads_do_not_replace_brief():
+    s = feed(brief_state(), mult(1, "Vo", 19000), mult(2, "Vo", 25330), mult(3, "Vo", 14810), mult(4, "Vo", 25330))
+    assert s.exam_session.brief_permil == {"Vo": 14810, "Da": 12470, "Vi": 10850}
+
+
+def test_early_brief_not_trusted_while_in_doubt():
+    """第一拍就对不上：还不能断定谁错，说明页和读数这一拍都不给决策用；下一拍和说明页一致就恢复。"""
+    s = feed(early_state(), mult(1, "Da", 22730))
+    assert s.exam["multiplier_permil"] is None and not s.exam["attr_permil"]
+    s = feed(s, mult(2, "Da", 12450))
+    assert s.exam["attr_permil"] == {"Vo": 7700, "Da": 12450, "Vi": 11480}
+
+
+def test_same_frame_from_plugin_is_not_a_second_reading():
+    first = mult(1, "Vo", 19000)
+    again = mult(1, "Vo", 19000)
+    plugin = mult(1, "Vo", 19000)
+    plugin.source, plugin.trust = "plugin", "screen"
+    s = feed(brief_state(), first, again, plugin)
+    assert s.exam_session.brief_permil == {"Vo": 14810, "Da": 12470, "Vi": 10850}
+
+
+def test_brief_already_confirmed_by_reading_is_never_raised():
+    """本场已有读数和说明页一致：说明页是加完的，之后另一属性连着读错几拍也不改。"""
+    s = feed(brief_state(), mult(1, "Vo", 14810), *(mult(i, "Vi", 18030) for i in range(2, 6)))
+    assert s.exam_session.brief_permil == {"Vo": 14810, "Da": 12470, "Vi": 10850}
+    assert s.exam["multiplier_permil"] == 10850

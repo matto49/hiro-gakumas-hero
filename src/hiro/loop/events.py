@@ -516,6 +516,7 @@ def repair_capped_params(state: GameState, obs: Observation) -> Observation:
 def reduce_checked(state: GameState, obs: Observation, predictions: list[Prediction]) -> tuple[GameState, list[Check]]:
     """主循环与离线回放共用：互验 → 去掉读错 → reduce → 标字段状态。只对截图来源做互验；存档是真值。"""
     from hiro.loop.reduce import reduce
+    from hiro.state.invariants import confirm_brief
 
     checked = obs.source in ("screen", "replay", "dataset") or (
         obs.source == "plugin"
@@ -524,6 +525,7 @@ def reduce_checked(state: GameState, obs: Observation, predictions: list[Predict
     if not checked or not obs.fields:
         return reduce(state, obs), []
     obs = repair_capped_params(state, obs)
+    state = confirm_brief(state, obs)
     checks = check(state, obs, predictions)
     return mark(reduce(state, gate(obs, checks, state)), checks), checks
 

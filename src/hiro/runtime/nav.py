@@ -152,15 +152,16 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             rt.device.tap(*xy)
             return None
         # N257（12-07 01:55 Windows 第 37 张）：过 0 点后游戏放了偶像生日剧情（底栏 SKIP / ログ / AUTO / 早送り），回首页只认首页按钮 / ✕，
-        # 60 秒一下没点就「回首页没完成」停。剧情底栏的 SKIP 照主循环点（scenes.commu_skip：点之前重截核对底栏；未读剧情确认框按 HIRO_UNREAD_STORY）
+        # 60 秒一下没点就「回首页没完成」停。剧情底栏的 SKIP 照主循环点（scenes.commu_skip：点之前重截核对底栏；未读的不管 HIRO_UNREAD_STORY 选了什么都停下等人：不是培育剧情，用户 12-30）
         # 未读剧情点 SKIP 后弹「スキップ確認：未読のコミュです」：rt.drive 的中断层不管它（主循环靠 play.py 的 first_run_settings），
-        # 这里同样交给它（HIRO_UNREAD_STORY：skip 点「決定」/ stop 停下等人），不然卡在确认框上 60 秒停（#422 review）
+        # 这里同样交给它，不然卡在确认框上 60 秒停（#422 review）
         from hiro.runtime import scenes
 
-        if scenes.commu_skip(rt, f):
-            skipped_at.append(now())
+        if did := scenes.commu_skip(rt, f):
+            if did != "playing":
+                skipped_at.append(now())
         else:
-            scenes.first_run_settings(rt, f)
+            scenes.first_run_settings(rt, f, outside=True)
         return None
 
     for _ in range(2):

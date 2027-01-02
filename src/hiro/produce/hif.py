@@ -14,6 +14,7 @@
 import logging
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from hiro.brain.deciders import ProduceDeciders
 from hiro.brain.llm import from_spec
 from hiro.brain.state import profile_for
 from hiro.contracts import Action, ActionKind, Candidate, Decision, ExecutionResult  # noqa: F401
-from hiro.devices.active import Loop, device, sleep
+from hiro.devices.active import Loop, device, fresh_look, sleep
 from hiro.devices.active import clock as active_clock
 from hiro.exec.exam import run_exam
 from hiro.loop.errors import HandBack, ResumeBlocked
@@ -3677,48 +3678,50 @@ class HifCore:
         if self._handoff_retry(label):
             # 人处理过了（亲手再挑戦打完 / 不打）：从当前画面接着收尾；交回时还在考试里（亲手打超时）= 考试重开了，主循环重新进考试
             return self._handoff_in_exam
-        if self._handoff_ran:
-            # 交回程序：按钮 / 次数用新画面的（「あと N回」可能少了一次）。还在不在结算页看「再挑戦」按钮（OCR，同 handoff_screen），
-            # 不看标题模板（DMM 小窗口 0.61 贴着阈值，一帧抖掉就会放弃再挑戦点次へ = 选拔没过结束培育）
-            self._handoff_ran = False
-            left = in_exam = False  # 有没有一帧能正面确认已经离开结算页 / 已经进了考试
-            for i in range(3):  # 一帧没认出（过渡帧 / 系统通知盖着）不算，隔 1 秒再看
-                if i:
-                    sleep(1.0)
-                shot = device.screenshot()
-                texts = screen_texts(shot)
-                btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
-                if btn is not None:
-                    break
-                # 离页要正面证据：进了考试（你点了再挑戦），或整屏读到了字（≥3 框，过渡 / 黑帧不算）却没有结算名单的「突破 / 敗退」。
-                # 不看标题模板（DMM 小窗口 0.61 贴阈值，一帧抖掉就会当成离页）
-                in_exam = in_exam or self._on_exam_screen(shot)
-                left = (
-                    left
-                    or in_exam
-                    or (len(texts) >= 3 and not any(w in t.text for t in texts for w in self.RESULT_WORDS))
-                )
-            if btn is None and not left:
-                # 读不到按钮、又不能确认离开了结算页（通知盖着 / OCR 漏读）：返回 False 收尾会点次へ = 选拔没过结束培育，不可逆
-                self._stop(
-                    "HIF_EXAM_RESULT",
-                    f"{label}：交回程序时连看 3 帧都读不到「再挑戦」按钮，又不能确认已经离开结算页：不点再挑戦也不点次へ，停下交给人。"
-                    "请在游戏里自己点「再挑戦」或「次へ」、离开结算页后再续跑",
-                )
-                return False
-            if btn is None and in_exam:
-                # 交回那一刻你刚点了再挑戦、考试已经重开：同 _handoff_retry 的「交回时还在考试里」，主循环重新进考试接着打
-                logger.info("%s 交回程序时已经在考试里（你点了再挑戦），接着打这一场", label)
-                self.exam_restarted = True
-                self.exam_count -= 1
-                type(self).exams_done = self.exam_count
-                return True
-            if btn is None:
-                logger.info("%s 交回程序时已经离开结算页（没有「再挑戦」按钮和结算名单），不再挑戦", label)
-                return False
-            if self._handoff_tried and not self._still_failed_after_play(label):
-                return False
-        kind = self._click_retry(label, btn, texts)
+        # 交回程序后全按重新截的图做：交接时暂停 / 接管过也照常点。从重新截图之前开始包，之后再暂停、画面变了照样拦
+        with fresh_look() if self._handoff_ran else nullcontext():
+            if self._handoff_ran:
+                # 交回程序：按钮 / 次数用新画面的（「あと N回」可能少了一次）。还在不在结算页看「再挑戦」按钮（OCR，同 handoff_screen），
+                # 不看标题模板（DMM 小窗口 0.61 贴着阈值，一帧抖掉就会放弃再挑戦点次へ = 选拔没过结束培育）
+                self._handoff_ran = False
+                left = in_exam = False  # 有没有一帧能正面确认已经离开结算页 / 已经进了考试
+                for i in range(3):  # 一帧没认出（过渡帧 / 系统通知盖着）不算，隔 1 秒再看
+                    if i:
+                        sleep(1.0)
+                    shot = device.screenshot()
+                    texts = screen_texts(shot)
+                    btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
+                    if btn is not None:
+                        break
+                    # 离页要正面证据：进了考试（你点了再挑戦），或整屏读到了字（≥3 框，过渡 / 黑帧不算）却没有结算名单的「突破 / 敗退」。
+                    # 不看标题模板（DMM 小窗口 0.61 贴阈值，一帧抖掉就会当成离页）
+                    in_exam = in_exam or self._on_exam_screen(shot)
+                    left = (
+                        left
+                        or in_exam
+                        or (len(texts) >= 3 and not any(w in t.text for t in texts for w in self.RESULT_WORDS))
+                    )
+                if btn is None and not left:
+                    # 读不到按钮、又不能确认离开了结算页（通知盖着 / OCR 漏读）：返回 False 收尾会点次へ = 选拔没过结束培育，不可逆
+                    self._stop(
+                        "HIF_EXAM_RESULT",
+                        f"{label}：交回程序时连看 3 帧都读不到「再挑戦」按钮，又不能确认已经离开结算页：不点再挑戦也不点次へ，停下交给人。"
+                        "请在游戏里自己点「再挑戦」或「次へ」、离开结算页后再续跑",
+                    )
+                    return False
+                if btn is None and in_exam:
+                    # 交回那一刻你刚点了再挑戦、考试已经重开：同 _handoff_retry 的「交回时还在考试里」，主循环重新进考试接着打
+                    logger.info("%s 交回程序时已经在考试里（你点了再挑戦），接着打这一场", label)
+                    self.exam_restarted = True
+                    self.exam_count -= 1
+                    type(self).exams_done = self.exam_count
+                    return True
+                if btn is None:
+                    logger.info("%s 交回程序时已经离开结算页（没有「再挑戦」按钮和结算名单），不再挑戦", label)
+                    return False
+                if self._handoff_tried and not self._still_failed_after_play(label):
+                    return False
+            kind = self._click_retry(label, btn, texts)
         if kind is None:
             return False
         if not self._retry_took_effect(label):
@@ -3764,7 +3767,7 @@ class HifCore:
             self.s.note(f"{label} 没过线，再挑戦交给人：{'人处理过了' if got == 'user' else '交回程序'}")
         if got == "user":
             try:
-                in_exam = look() == "exam"
+                in_exam = bool(info.get("in_exam")) or look() == "exam"
             except Exception:  # noqa: BLE001
                 in_exam = False
             self._handoff_in_exam = in_exam
@@ -4341,31 +4344,34 @@ class HifCore:
             ):  # kotonebot Loop 不检查 timeout：main13 R1 后在日期切换弹窗下点「次へ」空转 5 分钟
                 logger.warning("%s 考试收尾 %.0fs 还没走完，交回主循环重新判断", label, EXAM_END_LOOP_TIMEOUT)
                 break
-            before = device.screenshot()
-            if label in ("r1", "r2") and not recorded_ranking:
-                # 本战结果弹窗还没记到：入场动画中途的帧认不出，紧接着就点了「次へ」（Windows 第二局第三次再挑戦用完后
-                # 结算没读到）。先等画面停稳再认，弹窗已记过就不再等
-                settled = ops.wait_stable(timeout=EXAM_END_SETTLE).img
-                if settled is not None:  # numpy 数组不能直接 or
-                    before = settled
-            self._record_round_result(
-                before, label, recorded_ranking
-            )  # 本战每轮结果弹窗：点「次へ」前存帧、记分（用户指示）
-            if self._finals_retry(before, label):
-                return  # 本战已点再挑戦：考试重开，主循环会再次进入 on_exam_entered
-            if self._retry_interrupted:
-                return  # N221：再挑戦被日切换打断：交回主循环（中断层回首页续跑）
-            if btn := tpl("Common.ButtonNext").find(before):
-                device.click(*btn.center)
-            elif btn := tpl("InProduce.TextRechallengeEndProduce").find(before):
-                if why := self._end_produce_blocked(label, before):
-                    # 程序有意不再挑戦时是在等人决定，不是缺逻辑
-                    tail = STOP_TAIL_WAIT if self._declined_why(label) else "已存帧，停止运行，需要补逻辑"
-                    self._stop("HIF_EXAM_RESULT", why, tail=tail)
-                device.click(*btn.center)
-                self.rec.log("exam_failed", exam=label)
-                self.s.note(f"{label} 未过线，游戏提示重挑战 / 结束培育")
-            else:
-                break
-            ops.wait_change(before, roi=btn.rect.xywh, timeout=EXAM_END_SETTLE, use_signature=False)
-            ops.wait_stable(timeout=EXAM_END_SETTLE)  # 转场中间帧找不到「次へ」会提前退出循环，等画面停稳再判断
+            # 每一轮都是现截现点：再挑戦交接时暂停 / 接管过也照常点「次へ」（选拔结算页没有自己的处理器，作废了没人接着点）
+            with fresh_look():
+                before = device.screenshot()
+                if label in ("r1", "r2") and not recorded_ranking:
+                    # 本战结果弹窗还没记到：入场动画中途的帧认不出，紧接着就点了「次へ」（Windows 第二局第三次再挑戦用完后
+                    # 结算没读到）。先等画面停稳再认，弹窗已记过就不再等
+                    settled = ops.wait_stable(timeout=EXAM_END_SETTLE).img
+                    if settled is not None:  # numpy 数组不能直接 or
+                        before = settled
+                self._record_round_result(
+                    before, label, recorded_ranking
+                )  # 本战每轮结果弹窗：点「次へ」前存帧、记分（用户指示）
+                if self._finals_retry(before, label):
+                    return  # 本战已点再挑戦：考试重开，主循环会再次进入 on_exam_entered
+                if self._retry_interrupted:
+                    return  # N221：再挑戦被日切换打断：交回主循环（中断层回首页续跑）
+                if btn := tpl("Common.ButtonNext").find(before):
+                    device.click(*btn.center)
+                elif btn := tpl("InProduce.TextRechallengeEndProduce").find(before):
+                    if why := self._end_produce_blocked(label, before):
+                        # 程序有意不再挑戦时是在等人决定，不是缺逻辑
+                        tail = STOP_TAIL_WAIT if self._declined_why(label) else "已存帧，停止运行，需要补逻辑"
+                        self._stop("HIF_EXAM_RESULT", why, tail=tail)
+                    device.click(*btn.center)
+                    assert self.rec is not None and self.s is not None
+                    self.rec.log("exam_failed", exam=label)
+                    self.s.note(f"{label} 未过线，游戏提示重挑战 / 结束培育")
+                else:
+                    break
+                ops.wait_change(before, roi=btn.rect.xywh, timeout=EXAM_END_SETTLE, use_signature=False)
+                ops.wait_stable(timeout=EXAM_END_SETTLE)  # 转场中间帧找不到「次へ」会提前退出循环，等画面停稳再判断

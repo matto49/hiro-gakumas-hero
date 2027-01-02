@@ -98,7 +98,7 @@ type state struct {
 	recentGen  int
 	recentFail bool // 最近一次读失败
 
-	// 「用游戏里现成的编成」下拉框上的编成名（formset.go），按模式：support / memory → 号 → 名字
+	// 「使用自己在游戏里编好的编成」下拉框上的编成名（formset.go），按模式：support / memory → 号 → 名字
 	setNames        map[string]map[string]map[int]string
 	setNamesLoading map[string]bool
 	setNamesGen     int // 任务结束一次加一：在这之前发出的编成名读取，结果回来不用
@@ -555,6 +555,9 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 	if row, ok := examSearchRow(r.Kind, r.Flags); ok {
 		e.Rows = append(e.Rows, row)
 	}
+	if row, ok := storyRow(r.Flags); ok {
+		e.Rows = append(e.Rows, row)
+	}
 	if row, ok := eventRow(r.Kind, r.Flags); ok {
 		e.Rows = append(e.Rows, row)
 	}
@@ -833,6 +836,7 @@ func (s *state) args() ([]string, string) {
 		a = append(a, "--mode", []string{"qualify", "main"}[s.hifMain])
 	}
 	a = append(a, s.search.args(s.groups())...)
+	a = append(a, s.search.storyArgs()...)
 	farm := m.id == "hajime" && s.farm
 	if farm && !s.resume {
 		// 程序不会选租借回忆：新开一局会按游戏当前的回忆开，花了 AP 却几乎不是目标回忆（审查 #198 第 8 条）
@@ -862,7 +866,7 @@ func (s *state) args() ([]string, string) {
 	a = append(a, s.search.boostArgs()...)
 	sets, ok := s.formSetArgs()
 	if !ok {
-		return nil, "选好游戏里的支援卡、回忆编成号"
+		return nil, "请选择支援卡、回忆各使用游戏里的第几号编成"
 	}
 	a = append(a, sets...)
 	a = append(a, s.search.eventArgsFor(m.id)...)

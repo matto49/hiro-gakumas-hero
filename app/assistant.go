@@ -111,7 +111,7 @@ type Settings struct {
 	// LibraryList：资料库按列表显示（同 app/plugins/settings.Settings，缺省网格）
 	LibraryList bool `json:"library_list,omitempty"`
 	// 培育（11-27 设置页「培育」一节；hiro.cli.play_prefs 在任务启动时变成环境变量）：
-	// Live：play（缺省）/ play_pick / watch / pick / auto；UnreadStory：skip / stop；RetryMax："0"–"3"（空 = 3）。
+	// Live：play（缺省）/ play_pick / watch / pick / auto；UnreadStory：见 common.ParseStory；RetryMax："0"–"3"（空 = 3）。
 	// 每场考试用哪种算法在「开局默认」和开局页按场次选（start-prefs.json），不在这里
 	// 三个开关不带 omitempty：不勾也写 false，盖过启动环境里的同名变量（界面上看到的就是实际生效的）
 	Live              string `json:"live,omitempty"`

@@ -41,7 +41,7 @@ from hiro.bench_bridge import (
     permits_uinet,
 )
 from hiro.contracts import Action, Candidate, Decision, Preview
-from hiro.search.turn_align import align_known_types
+from hiro.search.turn_align import align_known_types, extend_known_types
 
 logger = logging.getLogger(__name__)
 uiobs_log = logging.getLogger("hiro.bench_bridge.uiobs")  # 每步一行 JSON，量大：不想要时把这个 logger 调到 WARNING
@@ -1071,13 +1071,29 @@ class BenchAdvisor:
         return [m.get(t) for t in tt]
 
     _types_diff: tuple = ()  # 上次日程改掉的回合属性（同样的差别只记一次日志）
+    _extra_turns: int = 0  # 本场加了几回合（ExamMemory.extra_turns，每步更新）
     _types_skip: tuple = ()  # 上次因回合表对不齐没按日程改的（局面长度, 日程长度）
 
     def _table_actual(self, types) -> bool:
         """局面回合表是不是按实际回合编号：from_screen 在编成 / 主数据给了总回合数（exam["turns"]）且画面读到剩余回合时，
-        turn = 总数 − 剩余 + 1，表长 = 总数；否则 turn 是本场计数（续跑没恢复记忆从 1 数起），编号不确定。"""
+        turn = 总数 − 剩余 + 1，表长 = 总数（加了回合再加上加的）；否则 turn 是本场计数（续跑没恢复记忆从 1 数起），编号不确定。"""
         turns = self.exam.get("turns")
-        return bool(turns and getattr(self, "_remaining", None) and len(types) == int(turns))
+        return bool(turns and getattr(self, "_remaining", None) and len(types) == int(turns) + self._extra_turns)
+
+    def _align_schedule(self, raw: list, types: list) -> tuple[list | None, bool]:
+        """审查日程对齐到局面回合表：(对齐后的日程或 None, 是不是加了回合)。局面路径和搜索路径共用。
+        回合表比日程长有两种情况：加了回合（原日程继续用，加出来的按最后一回合）；续跑没恢复考试记忆 / 读数错位（编号不同，不能套）。
+        只有画面上读到过胶囊「+n」、多出来的正好是 n，而且见过的回合属性和日程对得上，才算前一种。"""
+        extra = self._extra_turns
+        if extra and self.tracker is not None and len(types) == len(raw) + extra:
+            m = {"Vo": 1, "Da": 2, "Vi": 3}
+            full = extend_known_types(raw, len(types), {t: m.get(a) for t, a in self.tracker.attrs.items()})
+            if full is not None:
+                return full, True
+        actual = self._table_actual(types)
+        if extra and not actual and len(types) != len(raw) + extra:
+            return None, False  # 换回合的同时加了回合（5 → 4+1），本场计数少一回合：就算一样长，编号也错开了
+        return align_known_types(raw, len(types), actual=actual), False
 
     def _fix_obs(self, obs: dict) -> None:
         """按实测审查日程修正 UIObs 回合属性（H.I.F / 初 / N.I.A 均生效）；初 / N.I.A 同时按 _exam_permils 修正三项倍率
@@ -1088,11 +1104,15 @@ class BenchAdvisor:
             raw = known
             # 日程按实际回合编号；局面表编号不一定（见 turn_align）：对齐不了就不覆盖，续跑没恢复考试记忆时 turn 从 1 数起，
             # 按下标覆盖会把别的回合的属性套到当前回合（CodeRabbit #394 / #410）
-            known = align_known_types(raw, len(ex["types"]), actual=self._table_actual(ex["types"]))
-            if known is None:
+            known, extra = self._align_schedule(raw, ex["types"])
+            if known is None or extra:
                 if self._types_skip != (len(ex["types"]), len(raw)):
-                    logger.info("[%s] 审查日程 %d 回合、局面回合表 %d 回合，对不齐（续跑没恢复考试记忆？），不按日程改回合属性",
-                                self.label, len(raw), len(ex["types"]))  # fmt: skip
+                    if extra:
+                        logger.info("[%s] 加了 %d 回合（审查日程 %d → %d 回合）：原日程继续用，加出来的回合按日程最后一回合",
+                                    self.label, len(ex["types"]) - len(raw), len(raw), len(ex["types"]))  # fmt: skip
+                    else:
+                        logger.info("[%s] 审查日程 %d 回合、局面回合表 %d 回合，对不齐（续跑没恢复考试记忆，或回合数 / 属性读数和日程"
+                                    "对不上），不按日程改回合属性", self.label, len(raw), len(ex["types"]))  # fmt: skip
                 self._types_skip = (len(ex["types"]), len(raw))
         if known and ex.get("types"):
             new = [known[i] if i < len(known) and known[i] else t for i, t in enumerate(ex["types"])]
@@ -1197,6 +1217,8 @@ class BenchAdvisor:
         # 考前说明页的三项是本场真值（exam_session.brief_permil，考完一场 reduce 就清掉）：可信读数，直接用（rc.3 q2）
         es = getattr(getattr(self._session, "state", None), "exam_session", None) if self._session is not None else None
         brief = getattr(es, "brief_permil", None) if es is not None else None
+        if "attr" in (getattr(es, "brief_doubt", None) or {}):
+            brief = None  # 刚发现说明页可能读早了、还没确认：这一步不当真值
         r = hif_permil.resolve(getattr(self, "_hif_base", None), self._seen_pm, star=int(star) if star is not None else None,
                                stage=self._hif_stage, a=a, trusted=brief if isinstance(brief, dict) else None)  # fmt: skip
         if r.a != a and r.s == hif_permil.S_MAX:
@@ -1362,6 +1384,7 @@ class BenchAdvisor:
 
         keys = [a.legal_key() for a in legal]
         self.tracker.observe(state, memory)
+        self._extra_turns = int(getattr(memory, "extra_turns", 0) or 0)
         self._seen_pm.update({k: v for k, v in (getattr(state, "attr_permils", None) or {}).items() if v})
         self._resolve_hif_permil()
         game = getattr(state, "sim_game", None) if OBS_SOURCE == "engine" else None
@@ -1396,7 +1419,9 @@ class BenchAdvisor:
         if self.exam_loadout is not None and (known := self._turn_types()):
             # 审查日程（ExamGnrpa 按它排回合属性）：和局面路径同一对齐规则，对不齐不给（搜索保留原属性）
             types = (obs.get("exam") or {}).get("types") or []
-            aligned = align_known_types(known, len(types), actual=self._table_actual(types)) if types else known
+            aligned, extra = self._align_schedule(known, types) if types else (known, False)
+            if extra:  # 搜索引擎自己的回合表是开考时的长度（加回合另算）：给原日程，不给加长的
+                aligned = known
             if aligned is not None:
                 loadout["turn_types"] = aligned
         return SimpleNamespace(obs=obs, budget=DECIDE_BUDGET_S, loadout=loadout, meta=meta, known_draws=self.known_draws,

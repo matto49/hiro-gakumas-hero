@@ -99,7 +99,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 | 种类 | 参数 | 做什么 |
 |---|---|---|
-| `hif` | `--command new\|resume`、`--mode qualify\|main`、`--idol <偶像卡编号>`、`--main-attr Vo\|Da\|Vi`、`--support-set N`、`--memory-set N`、`--no-llm`、`--exam-search q1,q2,q3,r1,r2\|none`（哪几场考试用搜索出牌，其余快速；不给按缺省：选拔不搜、本战都搜） | H.I.F 培育。`--mode main` 会用掉一份选拔回忆；`resume` 接着打进行中的培育。编成号不给时按编成方案 |
+| `hif` | `--command new\|resume`、`--mode qualify\|main`、`--idol <偶像卡编号>`、`--main-attr Vo\|Da\|Vi`、`--support-set N`、`--memory-set N`、`--no-llm`、`--exam-search q1,q2,q3,r1,r2\|none`（哪几场考试用搜索出牌，其余快速；不给按缺省：选拔不搜、本战都搜）、`--unread-story S,A,B,X\|stop\|skip`（只改这一局：哪几类未读剧情暂停等待，其余自动跳过；stop 全部等待，skip 全部跳过；不给按设置。S 偶像卡 / 支援卡 / 好感度，A 考试没过和初的考试结果，B 外出 / 结局 / 培育课题 / 老师讲解等，C 凑数剧情（H.I.F 授業、N.I.A 営業、一两句的过场等），X 未识别；跳过 S 或 X 前先向玩家说明可能错过重要剧情） | H.I.F 培育。`--mode main` 会用掉一份选拔回忆；`resume` 接着打进行中的培育。编成号不给时按编成方案 |
 | `hajime` | 同上（没有 `--mode`），另有 `--difficulty regular\|pro\|master\|legend`；`--exam-search` 场次是 `mid1,final,lesson`（缺省全搜） | 「初」培育。`new` 必须给 `--idol`；`resume` 不给难度就接上一段 |
 | `nia` | 同 `hajime`，`--difficulty pro\|master`；`--exam-search` 场次是 `mid1,mid2,final`（缺省都不搜） | N.I.A 培育。认不出的页面会停下：请用户手动处理后 `--command resume` |
 | `tower` | `--idol <路线的偶像名>`、`--layers N`、`--no-llm` | 偶像之路 |

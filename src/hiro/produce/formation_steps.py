@@ -147,6 +147,8 @@ def rental_pick(plan: dict | None, attr: str | None, main_attr: str | None = Non
         {"support_card_id": o["support_card_id"], "level": o.get("level")}
         for o in (plan.get("support") or {}).get("own") or []
     ]
+    if not own:  # 没有方案的支援卡可打分（玩家自己选的编成）：至少按主属性挑，别落到缺省的 Da
+        attr = attr or main_attr or plan.get("main_attr")
     scorer = fallback = None
     if own:
         from hiro.brain.support_select import MAIN_COUNT, rental_scorer

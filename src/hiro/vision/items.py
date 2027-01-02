@@ -28,6 +28,9 @@ LOW_SCORE, LOW_MARGIN = (
 
 DRINK_SIZE = 56
 DRINK_CENTERS = ((62, 1200), (147, 1200), (233, 1200), (318, 1200))  # 考试页
+DRINK_NUDGE = (
+    -1
+)  # 第 1、3、4 格图标的实际中心比上面左 1 像素，有的饮料差这 1 像素就认不出（0.392 → 0.806）；没认出的格挪过去再比一次
 DRINK_ROWS_DY = (0, 13)  # 培育页（选行动 / 相談 / 三选一 / 饮料溢出等）的饮料栏比考试页低约 13 像素，x 相同
 PITEM_SIZE = 66
 PITEM_TOP_LEFT = (634, 313)
@@ -142,6 +145,15 @@ def read_drink_slots(img: MatLike, *, cache: RegionCache | None = None) -> list[
     return cached(cache, "drinks", img[y1:y2, x1:x2], lambda: _read_drink_slots(img))
 
 
+def _sure_drink(score: float, second: float) -> bool:
+    margin = score - second
+    return (
+        (score >= MIN_SCORE and margin >= MIN_MARGIN)
+        or (score >= LOW_SCORE and margin >= LOW_MARGIN)
+        or (score >= 0.63 and margin >= 0.08)  # TOPS ラテ系饮料同杯型轮廓（如キャラメルラテ 0.692 vs 次佳 0.543）
+    )
+
+
 def _read_drink_slots(img: MatLike) -> list[dict]:
     """考试页与培育页的饮料栏高度不同：两行都比一次，取 4 格最高分之和大的那行（空槽两行都低，不影响）。"""
     from hiro import master
@@ -157,19 +169,19 @@ def _read_drink_slots(img: MatLike) -> list[dict]:
         if best is None or total > best[0]:
             best = (total, centers, crops, tops)
     _, centers, crops, tops = best
+    for i, ((cx, cy), top) in enumerate(zip(centers, tops, strict=True)):
+        if _sure_drink(top[0][0], top[1][0]):
+            continue
+        crop = _crop(img, cx - half + DRINK_NUDGE, cy - half, DRINK_SIZE)
+        if crop is not None and _sure_drink((again := lib.match(crop))[0][0], again[1][0]):
+            crops[i], tops[i] = crop, again
     out = []
     for slot, ((cx, cy), crop, top) in enumerate(zip(centers, crops, tops, strict=True)):
         (score, asset), (second, _) = top
         entry = {"slot": slot, "state": "unknown", "drink_id": None, "asset": None, "name": None,
                  "rect": [cx - half, cy - half, DRINK_SIZE, DRINK_SIZE], "center": [cx, cy], "available": None,
                  "score": round(score, 3), "margin": round(score - second, 3), "confidence": None}  # fmt: skip
-        if (
-            (score >= MIN_SCORE and score - second >= MIN_MARGIN)
-            or (score >= LOW_SCORE and score - second >= LOW_MARGIN)
-            or (
-                score >= 0.63 and score - second >= 0.08
-            )  # TOPS ラテ系饮料同杯型轮廓（如キャラメルラテ 0.692 vs 次佳 0.543）
-        ):
+        if _sure_drink(score, second):
             drink = master.drink_by_asset(asset)
             sat = float(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean())
             entry.update(state="drink", drink_id=drink.id if drink else None, asset=asset, name=lib.names.get(asset) or (drink.name if drink else None),  # KAA 图库没有名称表：按主数据取

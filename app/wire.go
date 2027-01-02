@@ -56,6 +56,7 @@ func buildApp(d appDeps) *shell.App {
 		s := cache.Get()
 		return common.ExamConfig{NeuralOff: s.ExamUINetOff, Engine: s.ExamEngineGakumas, Seedlock: s.ExamEngineSeedlock && s.ExamScheduleProbe}
 	}
+	common.StorySetting = func() string { return cache.Get().UnreadStory }
 	var app *shell.App
 	sd := settingsDeps(d, cache)
 	sd.ChoosePermission = func(level string) { app.ChoosePermission(level) }

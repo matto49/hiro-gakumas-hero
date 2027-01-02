@@ -284,6 +284,7 @@ def apply_panel(panel: dict | None, session, memory) -> None:
     if not panel:
         return
     from hiro.contracts import Source
+    from hiro.state.invariants import raise_brief_by_panel
 
     if memory is not None and panel.get("permil"):
         memory.attr_permil.update(panel["permil"])
@@ -298,6 +299,12 @@ def apply_panel(panel: dict | None, session, memory) -> None:
     if panel.get("permil"):
         ex["attr_permil"] = {**((st.exam or {}).get("attr_permil") or {}), **panel["permil"]}
         st.sources["exam.attr_permil"] = Source("screen", seq)
+        es = st.exam_session
+        if (fixed := raise_brief_by_panel(es.brief_permil, panel["permil"])) is not None:
+            why = f"说明页倍率没加完（{es.brief_permil}），按审查日程面板改成 {fixed}"
+            logger.info(why)
+            st.conflicts.append(f"seq {seq}: {why}")
+            es.brief_permil, es.brief_doubt = fixed, None
     if panel.get("turn_effects"):
         ex["turn_effects"] = list(panel["turn_effects"])  # 每回合的回合效果文字（gimmick），下标同 turn_types
         st.sources["exam.turn_effects"] = Source("screen", seq)

@@ -222,3 +222,13 @@ def test_plan_file_off_skips_check_plan_memories(st, tmp_path, monkeypatch):
     mr.check_plan_memories(mr._plan_file(tmp_path), "sense", store=st)
     rc = mr.refresh_and_start("sense", ["game"], store=st, scan=lambda k, b: {}, run=lambda c: 0, plan_path=None)
     assert rc == 0
+
+
+def test_explicit_memory_set_is_not_checked_against_the_plan(tmp_path, monkeypatch):
+    """玩家显式选了回忆编成号：开局前补扫不按方案的回忆核对（H.I.F 走环境变量，初 / N.I.A 走开局命令的参数）。只选支援卡号时照旧核对。"""
+    monkeypatch.setenv("HIRO_FORMATION_PLAN", str(tmp_path / "plan.json"))
+    monkeypatch.delenv("HIRO_MEMORY_SET", raising=False)
+    assert mr._plan_file(tmp_path, ["game", "--support-set", "20"]) == tmp_path / "plan.json"
+    assert mr._plan_file(tmp_path, ["game", "--memory-set", "20"]) is None
+    monkeypatch.setenv("HIRO_MEMORY_SET", "20")
+    assert mr._plan_file(tmp_path, ["game"]) is None

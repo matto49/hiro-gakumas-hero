@@ -14,12 +14,12 @@ import (
 )
 
 // 12-23 用户：开局可以连跑 N 局（--times N），局数是输入框（大于 0 的整数）。每局都不写编成：
-// 初 / N.I.A / H.I.F 选拔要用游戏里现成的编成，H.I.F 本战不用；按模式记（选拔、本战分开）。
+// 初 / N.I.A / H.I.F 选拔要使用自己在游戏里编好的编成，H.I.F 本战不用；按模式记（选拔、本战分开）。
 func TestTimesArgs(t *testing.T) {
 	s := &state{mode: 1} // 初
 	s.pick.Chosen = idol{ID: hski, Name: "篠澤広"}
 	s.search.times = map[string]int{"hajime": 5} // 存着的局数填进输入框
-	if a, why := s.args(); a != nil || !strings.Contains(why, "现成的编成") {
+	if a, why := s.args(); a != nil || !strings.Contains(why, "使用自己在游戏里编好的编成") {
 		t.Errorf("没用现成编成不能连跑：%q %q", a, why)
 	}
 	s.search.formSets = map[string]formSet{"hajime/" + hski: {On: true, Support: 18, Memory: 19}}
@@ -75,7 +75,7 @@ func TestTimesPanel(t *testing.T) {
 	}
 	tap(t, tt, "本战")
 	tt.Frame()
-	if !tt.HasText("连跑") || tt.HasText("用游戏里现成的编成") {
+	if !tt.HasText("连跑") || tt.HasText("使用自己在游戏里编好的编成") {
 		t.Errorf("本战出连跑、不出编成：%q", tt.Texts())
 	}
 	if err := plugintest.ClickButton(tt, "开始"); err != nil {
@@ -108,7 +108,7 @@ func TestTimesPanel(t *testing.T) {
 	tt.Type("2")
 	tt.Frame()
 	a, _ := tt.AccessByRole(ui.RoleButton, "开始")
-	if !a.Disabled || !tt.HasText("连跑每局不写编成：勾上「用游戏里现成的编成」并选好编成号。") {
+	if !a.Disabled || !tt.HasText("连跑暂不支持使用编成方案：请勾选「使用自己在游戏里编好的编成」并选好编成号。") {
 		t.Errorf("初没用现成编成不能连跑：%v %q", a.Disabled, tt.Texts())
 	}
 	ss := searchState{}

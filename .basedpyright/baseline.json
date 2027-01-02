@@ -1782,14 +1782,6 @@
                     "endColumn": 48,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportOptionalIterable",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 30,
-                    "lineCount": 1
-                }
             }
         ],
         "./src/hiro/loop/events.py": [
@@ -4326,22 +4318,6 @@
                     "endColumn": 20,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 23,
-                    "endColumn": 27,
-                    "lineCount": 1
-                }
             }
         ],
         "./src/hiro/produce/interval.py": [
@@ -5784,14 +5760,6 @@
                 "range": {
                     "startColumn": 41,
                     "endColumn": 45,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 72,
-                    "endColumn": 85,
                     "lineCount": 1
                 }
             },

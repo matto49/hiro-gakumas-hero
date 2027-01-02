@@ -143,6 +143,21 @@ class Frame:
         self._hand: list[dict] | bool | None = False  # 识别层手牌，按需读（见 hand）
 
     @property
+    def remaining_total(self) -> int | None:
+        """剩余回合 = 圆盘数字 + 胶囊「+n」（加出来的回合），和识别层 hif.read_hif_hud 同一口径；胶囊读不清时 None，不拿圆盘数字顶替
+        （12-31 本战：真值 4+3，只报 4，和上一次的 5 差 1 被采信，考试记忆多数一回合，之后的正确读数一直被拒）。"""
+        if self.remaining is None or self.extra_turns is None:
+            return None
+        return self.remaining + self.extra_turns
+
+    @property
+    def extra_turns(self) -> int | None:
+        """胶囊「+n」：没有胶囊 0，读不清 None（hiro.vision.hif.read_extra_turns，带区域缓存）。"""
+        from hiro.vision.hif import read_extra_turns
+
+        return read_extra_turns(self.img, EXAM_CACHE)
+
+    @property
     def hand(self) -> list[dict] | None:
         """识别层手牌（hiro.vision.hif.read_hand：卡面 + 卡名栏核对，带强化次数与预计得分徽章），与 KAA 定位同一组卡名首字母框，
         槽位一一对应。只在决策时读（带区域缓存）；与 KAA 张数不一致（动画中）或读取异常时为 None。"""
@@ -379,7 +394,8 @@ def _watch_live() -> bool:
 
     d = live_mode.driver()
     if d.watched and d.last is not None and d.clock() - d.last <= live_mode.NEW_LIVE_GAP_S:
-        return True  # 这场已经等过人、你说要看：提示框闪一下又读到也不再通知 / 写等人文件
+        # 这场已经问过你：提示框闪一下又读到、或等人时接管过要重做这一步，都不再通知 / 写等人文件（要看就不点，不看就去点开始）
+        return not d.skip_this
     d._reset(
         d.clock()
     )  # 新的一场：上一场留下的「这场不看」等不能带过来（--then-main 时选拔、本战两场 LIVE 在一个服务里接连跑）
@@ -387,7 +403,7 @@ def _watch_live() -> bool:
         d.watched = True  # 同一场 LIVE 不再在曲目页 / 没曲目页时重复等人、通知
         d.last = d.clock()
         return True
-    d.skip_this, d.last = True, d.clock()  # 这场不看：接下来的横屏帧（30 秒内）照这个跳过
+    d.watched, d.skip_this, d.last = True, True, d.clock()  # 问过了，这场不看：接下来的横屏帧（30 秒内）照这个跳过
     return False
 
 
@@ -1641,7 +1657,7 @@ def _frame_fields(frame: Frame, exam: str) -> dict:
     """一帧画面 → HIF_EXAM 的契约字段（与 hiro.vision.observe.battle_observation 同名）。"""
     return {
         "exam_label": exam,
-        "remaining_turns": frame.remaining,
+        "remaining_turns": frame.remaining_total,
         "hp": frame.hp,
         "genki": frame.genki,
         "hand": [v.to_dict() for v in frame.hand_views()],

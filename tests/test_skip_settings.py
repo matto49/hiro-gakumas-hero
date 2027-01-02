@@ -88,8 +88,9 @@ def _ff_boxes(unread: str):
             (unread, 1.0, (580, 605, 635, 630)), ("次回以降表示しない", 1.0, (257, 992, 481, 1016)), ("決定", 1.0, (353, 1145, 411, 1177))]  # fmt: skip
 
 
-def test_comm_fast_forward_picks_on_and_unread():
-    """コミュ早送り設定：选「コミュを早送りする」（不是「しない」、不是「未読…」那行），「未読コミュでも早送りする」打开，再点決定。"""
+def test_comm_fast_forward_picks_on_and_unread(monkeypatch):
+    """未读剧情都跳时的コミュ早送り設定：选「コミュを早送りする」（不是「しない」、不是「未読…」那行），「未読コミュでも早送りする」打开，再点決定。"""
+    monkeypatch.setenv("HIRO_UNREAD_STORY", "skip")
     clicks, frames = [], [_ff_boxes("ON")]
     r = skip_settings.handle(_ff_boxes("OFF"), shoot=lambda: "img", ocr=lambda img: frames.pop(0), click=lambda x, y: clicks.append((x, y)),
                              sleep=lambda s: None)  # fmt: skip

@@ -116,6 +116,12 @@ def clock() -> float:
     return active_clock() if _RT is None else _RT.clock()
 
 
+def user_gate() -> None:
+    """等人的循环用的暂停关口（Runtime.user_gate）；没接上 Runtime 时什么都不做。"""
+    if (gate := getattr(_RT, "user_gate", None)) is not None:
+        gate()
+
+
 def fresh_look():
     """拿刚截的一帧现算现点的一段（Runtime.fresh_look）；没接上 Runtime 时什么都不做。"""
     return getattr(_RT, "fresh_look", nullcontext)()

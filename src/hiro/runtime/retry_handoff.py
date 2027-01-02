@@ -13,6 +13,8 @@ look(outcome) 的 outcome=True 时才读玩家行的突破 / 敗退（整页 OCR
 交回程序（"auto"）时程序按新画面重新判断：你没打过 = 还是那张敗退页，用新按钮再挑戦；你打过 = 重读结果，敗退才再挑戦、过线不再挑戦，
 重读不出就以等待时最后读到的结果为准，两边都没读到就停机交给人（不点次へ：选拔没过点次へ = 培育结束）。
 等的时间按暂停计（pause_flag.hold），看门狗不算。
+等人时你点了「手动接管」/「暂停」：停到点「继续」，再重新计时；这中间你可能打完了一场，按你打过处理（重读突破 / 敗退）；
+停在考试中途就点「继续」= 剩下的交给程序打，马上交回（"user"）。
 """
 
 from __future__ import annotations
@@ -50,9 +52,9 @@ def wait(label: str, *, look: Callable[[bool], str], sleep: Callable[[float], No
          env: Mapping[str, str] | None = None, info: dict | None = None) -> str:  # fmt: skip
     """结算页上、要不要再挑戦之前调。look(outcome) 返回当前画面："result"（带再挑戦的结算页）/ "passed"、"failed"（同上，
     outcome=True 时读到了玩家行突破 / 敗退）/ "exam"（考试中）/ "other"。info 给了就写进 tried（这次交接里你打过没有）和
-    outcome（你打过之后最后一次读到的 "passed" / "failed"，没读到是 None）。
+    outcome（你打过之后最后一次读到的 "passed" / "failed"，没读到是 None）、in_exam（在考试中途点了继续：调用方不用再截图核对，那一帧可能正好认不出）。
     返回 "user"（你处理过了，程序从当前画面接着走）/ "auto"（交回程序按规则决定再挑戦）。"""
-    from hiro.loop.pause_flag import hold
+    from hiro.loop.pause_flag import WaitGate, hold
     from hiro.runtime import unread_story
 
     env = env if env is not None else os.environ
@@ -78,25 +80,33 @@ def wait(label: str, *, look: Callable[[bool], str], sleep: Callable[[float], No
         idle_since, away_since, play_since, played = clock(), None, None, False
         tried = False  # 这次交接里你打过（played 回到结算页就清掉，tried 不清：结果晚一拍才读出来也认）
         passes = 0  # 连着几拍读到「突破」
+        resumed = False  # 刚点了「继续」、还没看到结算页
+        in_exam = False  # 交回时还在考试里
         last = None  # 你打过之后最后一次读到的结果
+        waiting = WaitGate(f"{label} 再挑戦交接")
         while True:
             sleep(POLL_S)
             now = clock()
-            if not path.exists():  # 手动「继续」
-                try:
-                    s = look(tried)
-                    last = s if tried and s in ("passed", "failed") else last
-                    # 打过、这一拍和上一拍都读到突破才算你处理完；单帧突破 / 敗退 / 读不出都交回程序（程序按新画面重读再定）
-                    passed = s == "passed" and tried and passes + 1 >= PASS_POLLS
-                    result = "user" if passed or s not in RESULT_PAGES else "auto"
-                except Exception:  # noqa: BLE001
-                    result = "auto"
-                break
-            try:
-                s = look(tried)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("%s 再挑戦交接：读画面失败：%r", label, e)
+            deleted = not path.exists()  # 手动「继续」
+            stopped, s = waiting.look(lambda: look(tried))  # noqa: B023  当场就调
+            if stopped:
+                # 暂停 / 接管的时候程序没在看：你可能打完了一场，不能当成还是交接前那张敗退页（去点再挑戦会多用一次）
+                tried, last, passes, resumed = True, None, 0, True
+                idle_since, away_since, play_since = clock(), None, None
                 continue
+            if deleted:
+                last = s if tried and s in ("passed", "failed") else last
+                # 打过、这一拍和上一拍都读到突破才算你处理完；单帧突破 / 敗退 / 读不出都交回程序（程序按新画面重读再定）
+                passed = s == "passed" and tried and passes + 1 >= PASS_POLLS
+                result = "user" if passed or (s is not None and s not in RESULT_PAGES) else "auto"
+                break
+            if s is None:
+                continue
+            resumed = resumed and s not in RESULT_PAGES
+            if s == "exam" and resumed:
+                logger.warning("%s 你在考试中途点了继续，剩下的程序接着打", label)
+                result, in_exam = "user", True
+                break
             if s == "exam":
                 if play_since is None:
                     play_since = now
@@ -137,4 +147,6 @@ def wait(label: str, *, look: Callable[[bool], str], sleep: Callable[[float], No
     path.unlink(missing_ok=True)
     if info is not None:
         info["tried"], info["outcome"] = tried, last
+        if in_exam:
+            info["in_exam"] = True
     return result

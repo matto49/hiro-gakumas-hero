@@ -20,6 +20,8 @@ def test_chain_main_params_only_after_finished_qualify():
     assert nxt == {
         "idol": IDOL,
         "exam_search": "q3,r1,r2",
+        "support_set": 3,  # 本战不走编成步骤：只用来认出玩家自己的编成，不把方案的回忆卡当成已有
+        "memory_set": 4,
         "boost": "on",
         "command": "new",
         "mode": "main",

@@ -42,6 +42,7 @@ PARAMS = (
     "farm",
     "farm_target",
     "exam_search",
+    "unread_story",
     "boost",
     "event",
     "then_main",
@@ -182,6 +183,18 @@ def _precheck(a: dict) -> None:
                 "bad_args",
                 f"{a['kind']} 没有这些场次：{'、'.join(bad)}",
                 "可选：" + "、".join(keys) + "；都快速写 none",
+                exit_code=2,
+            )
+    if (story := a.get("unread_story")) is not None:
+        from hiro import story_kind
+
+        if a["kind"] not in jobs.REPEAT_KINDS:
+            raise CliError("bad_args", "--unread-story 只用于 hif / hajime / nia", "去掉 --unread-story", exit_code=2)
+        if story_kind.parse(story) is None:
+            raise CliError(
+                "bad_args",
+                f"--unread-story {story} 认不出",
+                "写要暂停等待的类，逗号分隔，如 S,A,B,X；stop = 全部等待，skip = 全部跳过",
                 exit_code=2,
             )
     if a["kind"] == "nia" and a.get("difficulty") in ("regular", "legend"):
@@ -351,7 +364,7 @@ def _check_formation_plan(a: dict) -> None:
         raise CliError(
             "bad_overwrite",
             f"{'、'.join(label[w] for w in clash)}同时给了 --overwrite 和 --{clash[0]}-set",
-            "要把方案写进某个号、覆盖原来的卡，只用 --overwrite（例 memory=13）；--memory-set 是直接用游戏里现成的编成，不写方案",
+            "要把方案写进某个号、覆盖原来的卡，只用 --overwrite（例 memory=13）；--memory-set 是直接用玩家自己在游戏里编好的编成，不写方案",
         )
     if all(given.values()):
         return
@@ -480,14 +493,14 @@ def _upgrade_supported() -> bool:
 
 
 def _normalize_upgrade_choice(a: dict) -> None:
-    """--support-upgrade 和 --support-set 不能一起给（给了编成号就是直接用游戏里现成的编成，没有方案可升级 / 重排）。
+    """--support-upgrade 和 --support-set 不能一起给（给了编成号就是直接用玩家自己在游戏里编好的编成，没有方案可升级 / 重排）。
     prepare_upgrade 只由开局检查填（重试卡会把上次的原样带回来，这里清掉按方案重算）；开关关着时 --support-upgrade 当没给，
     开局和以前一模一样。"""
     if a.get("support_upgrade") and a.get("support_set"):
         raise CliError(
             "bad_args",
             "--support-upgrade 和 --support-set 不能一起用",
-            "--support-set 是直接用游戏里现成的支援卡编成，不按方案、也不升级；要按方案开局就去掉 --support-set",
+            "--support-set 是直接用玩家自己在游戏里编好的支援卡编成，不按方案、也不升级；要按方案开局就去掉 --support-set",
             exit_code=2,
         )
     if a.get("prepare_upgrade"):
@@ -923,7 +936,7 @@ def _check_times(a: dict) -> None:
     if a["times"] > 1 and _plan_file_used(a) is not None:
         raise CliError(
             "bad_args",
-            "连跑要用游戏里现成的编成，每局不写编成",
+            "连跑暂不支持使用编成方案，要用玩家自己在游戏里编好的编成",
             "加上 --support-set 和 --memory-set（H.I.F 本战不用）",
             exit_code=2,
         )
@@ -1189,6 +1202,12 @@ def _first_reason(out: str) -> str:
             "hajime：mid1 final lesson（缺省全搜）；nia：mid1 mid2 final（缺省都不搜）；hif：q1 q2 q3（选拔，缺省不搜）r1 r2（本战，缺省都搜）",
         ),
         Arg(
+            "--unread-story",
+            "hif / hajime / nia：这一局哪几类未读剧情暂停等待，其余自动跳过；逗号分隔，stop = 全部等待，skip = 全部跳过。"
+            "S 偶像卡 / 支援卡 / 好感度，A 考试没过、初的考试结果，B 外出 / 结局 / 培育课题 / 老师讲解等，C 凑数剧情（H.I.F 授業、N.I.A 営業、一两句的过场等），X 未识别。"
+            "不给 = 按设置页（没设过是 S,A,B,X）",
+        ),
+        Arg(
             "--boost",
             "hif / hajime / nia：开局用不用双倍券（開始確認页「獲得量上昇アイテム」两项：ノート数 / 支援強化Pt）；"
             "on 都勾、off 都不勾，不给 = off（缺省不用券，取消画面上的勾）",
@@ -1300,7 +1319,7 @@ def _first_reason(out: str) -> str:
             "--overwrite",
             "玩家亲口同意覆盖的编成位，格式 memory=13 或 support=18,memory=13：开局前把编成方案写进这个号，里面原来的卡会被换掉"
             "（确认卡上写明，玩家点确认才写）。只有玩家在对话里说了具体号码（「回忆 13 号可以覆盖」）才填；"
-            "不要自己挑号，也不要和 --support-set / --memory-set（那是直接用游戏里现成的编成）给同一样",
+            "不要自己挑号，也不要和 --support-set / --memory-set（那是直接用玩家自己在游戏里编好的编成）给同一样",
         ),
     ),
     confirm_summary=_summary,

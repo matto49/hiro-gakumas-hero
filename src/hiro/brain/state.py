@@ -6,6 +6,7 @@
 
 import math
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 
 from hiro.brain.cards import CardView, DrinkView
@@ -75,6 +76,7 @@ def plausible_remaining(
     unread: int = 0,
     left_exam: bool = False,
     cap: int | None = REMAINING_MAX,
+    added: Collection[int] = (),
 ) -> tuple[int | None, int | None, str | None]:
     """剩余回合单拍读数的一致性检查（N352）。返回 (采信的值或 None, 新的待确认读数, 说明或 None)。
 
@@ -88,20 +90,24 @@ def plausible_remaining(
       读数稀疏时真实的连跳（11、空 ×3、9）都隔着没读到的拍；错读（10 → 1、12 → 1、10 → 0、12 → 2）都紧挨着上一次读数；
     - 一下多了 2 以上：只有 (a) 上一次采信的 ≤ 2（考试快结束了）或 (b) left_exam（上一次采信之后见过结算 / 名次 / 再挑戦确认 /
       过场 / 加载页，调用方记）时直接采信、按新的一场算 —— 再挑戦 / 下一场常常不经过非考试页面（结算页算考试页），exam_session
-      不清空；重放 103 个 trace 里真的新开考全满足其一。别的上跳（考试中途 3 → 13）和大跌一样先挂起。"""
+      不清空；重放 103 个 trace 里真的新开考全满足其一。别的上跳（考试中途 3 → 13）和大跌一样先挂起；
+    - added = 有佐证的加回合读数（引擎推完刚执行的动作正好是它 / 刚打的牌写着ターン追加、胶囊正好多这么多，见 exam_state.screen_state）：
+      一拍加 2 回合以上也当拍采信（01-01 本战「伝われ～～～っ！」被 P 道具连发两次，9 → 11）。"""
     if new is None:
         return None, pending, None
     if cap is not None and new > cap:
         return None, pending, f"剩余回合读数 {new} 超过任何模式的回合数上限 {cap}，按未识别处理"
     if last is None or resync or -1 - max(0, unread) <= new - last <= 1:
         return new, None, None
+    if new > last and new in added:
+        return new, None, f"剩余回合从 {last} 加到 {new}，和刚执行的动作对得上，采信"
     if new > last and (last <= 2 or left_exam):
         why = f"上一次采信的是 {last}，考试快结束了" if last <= 2 else "上一次采信之后离开过考试（结算 / 过场页）"
         return new, None, f"剩余回合从 {last} 跳到 {new}（多了 2 以上，{why}），按新的一场采信"
     if pending is not None and abs(new - pending) <= 1:
         return new, None, f"剩余回合连续两拍对得上（{pending} → {new}，上一次采信 {last}），采信"
     if new > last:
-        gap = f"比上一次采信的 {last} 多了 {new - last}（考试中途、也没见过结算 / 过场页，加回合每拍最多多 1）"
+        gap = f"比上一次采信的 {last} 多了 {new - last}（考试中途、也没见过结算 / 过场页，没有加这么多回合的佐证）"
     else:
         gap = f"比上一次采信的 {last} 少了 {last - new}（同一场考试里每拍最多少 1，加回合多 1）"
     return None, new, f"剩余回合读数 {new} {gap}，本拍按未识别处理，下一拍对得上再采信"
@@ -134,6 +140,22 @@ class ExamMemory:
     resync_turn: bool = False  # 手动接管后，用第一帧可靠的剩余回合数校准效果持续时间
     pending_remaining: int | None = None  # 和 last_remaining 对不上、等下一拍确认的剩余回合读数（N352）
     unread_remaining: int = 0  # 上一次采信剩余回合之后，连着几拍没读到（N352：每拍可能过了一回合）
+    # 本场加了几回合：剩余回合圆盘旁胶囊「+n」的最大值（n 是累计的，普通回合打完胶囊消失、圆盘变成 n）。只认读到的胶囊，不从剩余回合推
+    extra_turns: int = 0
+    extra_lower: int = 0  # 上一拍读到的、比 extra_turns 小的「+n」：连着两拍一样就降回来（先前那次读大了）
+
+    turn_added: bool = False  # 刚执行的动作（牌 / 饮料）写着「ターン追加」：剩余回合一拍多 2 以上时，和胶囊一起当佐证
+
+    def holding(self, remaining: int | None) -> bool:
+        """这一拍的剩余回合读数被挂起、remaining 是沿用的上一次的值（N352，exam_state.gate_remaining）。"""
+        return self.pending_remaining is not None and remaining is not None and remaining == self.last_remaining
+
+    def observe_extra(self, n: int) -> None:
+        """记下读到的胶囊「+n」（n > 0）：变大马上采用；变小只可能是先前读大了，连着两拍一样才降。"""
+        if n >= self.extra_turns or n == self.extra_lower:
+            self.extra_turns, self.extra_lower = n, 0
+        else:
+            self.extra_lower = n
 
     def set_max_hp(self, value: int | None, source: str) -> bool:
         """记下最大体力（> 0 才算）。返回是否采用。"""
@@ -192,6 +214,12 @@ class ExamMemory:
             del data["pending_remaining"]  # 默认值不写：旧记忆文件格式不变；挂起的 0 要写（10 → 0 的错读）
         if data["unread_remaining"] == 0:
             del data["unread_remaining"]
+        if data["extra_turns"] == 0:
+            del data["extra_turns"]
+        if data["extra_lower"] == 0:
+            del data["extra_lower"]
+        if not data["turn_added"]:
+            del data["turn_added"]
         return data
 
     @classmethod
@@ -231,6 +259,7 @@ class ExamMemory:
 
     def record_play(self, card: CardView, *, hp_before: int | None, profile: IdolProfile | None) -> None:
         t = card.tags
+        self.turn_added = bool(t.adds_turn)
         if t.sustained_turns:
             self.installed.append(Installed(card.name, "sustained", t.sustained_turns))
         if t.permanent_trigger:
@@ -255,6 +284,7 @@ class ExamMemory:
         self._log(f"打 {card.name}")
 
     def record_drink(self, drink: DrinkView) -> None:
+        self.turn_added = "ターン追加" in drink.text
         if "スキルカード使用数追加" in drink.text:
             self.actions_left += 1
         if drink.repeats_card:
@@ -264,6 +294,7 @@ class ExamMemory:
         self._log(f"喝 {drink.name}")
 
     def record_skip(self) -> None:
+        self.turn_added = False
         self._log("跳过回合")
 
     def _log(self, what: str) -> None:

@@ -12,6 +12,7 @@ frame 是执行器的帧对象（鸭子类型）：.img、.cards（每个有 .ca
 from __future__ import annotations
 
 import time
+from collections.abc import Collection
 from typing import Any
 
 from hiro.brain.cards import card_view, drink_view
@@ -56,13 +57,29 @@ def hand_mismatch(a: list, b: list) -> list[str]:
     ]
 
 
-def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | None = None) -> int | None:
-    """本拍的剩余回合（N352）：候选依次是识别读数、执行器读数（Frame.remaining，识别读不到时原本就用它）。先取和上一次采信的
+def _frame_remaining(frame) -> int | None:
+    """执行器这一帧的剩余回合，要含胶囊「+n」（Frame.remaining_total）；没有这一项的帧（回放 / 测试）用 remaining。"""
+    return getattr(frame, "remaining_total", getattr(frame, "remaining", None))
+
+
+def _pill_added(memory: ExamMemory, frame) -> set[int]:
+    """一拍多了 2 回合以上、画面自己能佐证的读数：刚执行的动作写着ターン追加，胶囊「+n」比记下的正好多了剩余回合多出来的这么多
+    （圆盘数字没变）。圆盘读错（3 → 13）时胶囊没变，对不上。"""
+    total, pill = _frame_remaining(frame), getattr(frame, "extra_turns", None)
+    if not memory.turn_added or memory.last_remaining is None or total is None or not pill:
+        return set()
+    gain = pill - memory.extra_turns
+    return {total} if gain >= 2 and total - memory.last_remaining == gain else set()
+
+
+def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | None = None,
+                   added: Collection[int] = ()) -> int | None:  # fmt: skip
+    """本拍的剩余回合（N352）：候选依次是识别读数、执行器读数（Frame.remaining_total，识别读不到时原本就用它）。先取和上一次采信的
     （memory.last_remaining）相同或差 1 的；没有再取 plausible_remaining 放行的（上跳 = 新的一场、连续两拍对得上）。都不放行：本拍按
     未识别处理，沿用上一次的值，读数记进 memory.pending_remaining 等下一拍。12-15 job 1d2f 那一拍识别读成 1、执行器读的是 10，就取 10。
-    超过 REMAINING_MAX 的候选当没读到；都没读到时 None（不猜）。
+    超过 REMAINING_MAX 的候选当没读到；都没读到时 None（不猜）。added：有佐证的加回合读数，上跳 2 以上也当拍采信。
 
-    上跳 2 以上的依据只有 (a)（上一次采信的 ≤ 2），不传 left_exam：一个 ExamMemory 只管一场考试（exec.exam.run_exam 每场
+    没有佐证时，上跳 2 以上的依据只有 (a)（上一次采信的 ≤ 2），不传 left_exam：一个 ExamMemory 只管一场考试（exec.exam.run_exam 每场
     brain.new_memory；结算页 ended / EXAM_END_PAGES 就退出循环；读回的记忆遇到画面剩余回合更大时丢掉重开；场次按审查日程面板改了也
     重开），考试循环里不会点再挑戦，进到下一场时 last_remaining 是 None、第一拍直接采信。所以同一个记忆里的上跳只可能是读错。"""
     seen = [c for i, c in enumerate(candidates) if c is not None and c not in candidates[:i]]
@@ -74,7 +91,7 @@ def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | 
         memory.unread_remaining += 1
         return None
     judged = [(c, *plausible_remaining(memory.last_remaining, c, memory.pending_remaining, resync=memory.resync_turn,
-                                       unread=memory.unread_remaining)) for c in seen]  # fmt: skip
+                                       unread=memory.unread_remaining, added=added)) for c in seen]  # fmt: skip
     rejected = [why for _, got, _, why in judged if got is None and why]
     for _, got, pending, why in sorted((j for j in judged if j[1] is not None), key=lambda j: j[3] is not None):
         memory.pending_remaining, memory.unread_remaining = pending, 0
@@ -88,8 +105,8 @@ def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | 
 
 
 def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, target_score: int | None = None,
-                 conflicts: list[str] | None = None) -> BattleState:  # fmt: skip
-    """GameState.exam（+ 执行器的帧）→ BattleState（截图来源）。"""
+                 conflicts: list[str] | None = None, added: Collection[int] = ()) -> BattleState:  # fmt: skip
+    """GameState.exam（+ 执行器的帧）→ BattleState（截图来源）。added：引擎推出来的加回合后的剩余回合（见 gate_remaining）。"""
     kw = exam_kwargs(exam_fields)
     if frame is not None:
         loc_hand = [
@@ -114,8 +131,11 @@ def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, 
             if kw[k] is None:
                 kw[k] = v
     kw["remaining_turns"] = gate_remaining(
-        memory, [kw["remaining_turns"], getattr(frame, "remaining", None) if frame is not None else None], conflicts
+        memory, [kw["remaining_turns"], _frame_remaining(frame)], conflicts, {*added, *_pill_added(memory, frame)}
     )
+    extra = getattr(frame, "extra_turns", None) or 0
+    if extra and _frame_remaining(frame) == kw["remaining_turns"]:  # 圆盘 + 胶囊就是采信的剩余回合：胶囊读对了
+        memory.observe_extra(extra)
     memory.observe_turn(kw["remaining_turns"])
     return BattleState.build(memory, profile, target_score=target_score, source="screen", **kw)
 
@@ -143,8 +163,13 @@ class ScreenExamStateSource:
             return None, "hand_overlay"
         fields = screen_fields(raw, self.session, img=getattr(frame, "img", None))
         conflicts = self.session.state.conflicts if self.session is not None else None
-        state = screen_state(memory, self.profile, fields, frame, target_score=self.target_score, conflicts=conflicts)
+        state = screen_state(memory, self.profile, fields, frame, target_score=self.target_score, conflicts=conflicts,
+                             added=self.expected_added(memory))  # fmt: skip
         return state, "screen"
+
+    def expected_added(self, memory: Any) -> Collection[int]:
+        """刚执行的动作一次加 2 回合以上时，加完的剩余回合（有引擎局面的来源给）；画面来源不知道。"""
+        return ()
 
     def confidence(self) -> str:
         return "screen"

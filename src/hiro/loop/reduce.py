@@ -167,6 +167,7 @@ def _enter(s: GameState, page: str, area: str, seq: int, *, frames: int = 1) -> 
         s.exam_session.brief_permil = (
             None  # 一场考试结束：说明页倍率作废（下一场没拍到说明页时不拿旧值比，数据确认 a41939a）
         )
+        s.exam_session.brief_doubt = None
     if prev in EXAM_PAGES and page not in EXAM_PAGES:
         _sync_exam_drinks(s, seq)
     if s.mode == "produce" and s.produce is None:
@@ -303,21 +304,34 @@ def _reduce_fields(s: GameState, obs: Observation) -> None:
         if not held:
             _observe_turn(s, obs)
         _attr_permil(s, obs)
+    _finals_round_over(s, obs)
     if obs.page.name == "HIF_EXAM_BRIEFING":
         pct = obs.fields.get("multiplier_pct")
         got = {k: int(pct[k]) * 10 for k in ("Vo", "Da", "Vi") if pct.get(k)} if isinstance(pct, dict) else {}
         if got:  # 读到几个属性记几个（q17 #431 Da 一度读不到）；整体替换，不与上一场（本战 R1）的旧值混
-            s.exam_session.brief_permil = got
+            s.exam_session.brief_permil, s.exam_session.brief_doubt = got, None
+        elif obs.fields.get("complete") is False and s.exam_session.brief_permil:
+            # 親愛度 / スター性两段演出中间有一瞬没有字样，会被当成定格（12-31 本战 R2）：又看到在演出，先前记的不是最终值
+            _note(s, f"seq {obs.seq}: 说明页倍率还没加完，先前记的 {s.exam_session.brief_permil} 作废")
+            s.exam_session.brief_permil = s.exam_session.brief_doubt = None
         n = obs.fields.get("exam_no")
         if isinstance(n, int) and 1 <= n <= 3:
             s.exam_session.brief_exam_no = n
+
+
+def _finals_round_over(s: GameState, obs: Observation) -> None:
+    """本战两轮之间只有名次页、没有结算页：看到这一轮的结果就作废说明页倍率（12-21 本战：R2 没拍到说明页，一直拿 R1 的倍率当真值，
+    正确读数全被当读错）。开考前的名次页（kind = standings）在说明页和考试之间，不能清。"""
+    if obs.page.name == "HIF_FINALS_RANKING" and obs.fields.get("kind") in ("round_result", "final"):
+        s.exam_session.brief_permil = s.exam_session.brief_doubt = None
 
 
 def _attr_permil(s: GameState, obs: Observation) -> None:
     """倍率按属性记（识别-01 提议）：同帧 attr 与 multiplier_permil 都有时更新该属性；multiplier_permil 始终取当前属性的值，
     不让 None 保留上一个属性的倍率（否则 Vi 会配上 Da 的倍率）。"""
     ex = s.exam if s.exam is not None else {}
-    table = ex.setdefault("attr_permil", dict(s.exam_session.brief_permil or {}))
+    doubtful = "attr" in (s.exam_session.brief_doubt or {})  # 说明页可能读早了，等下一拍确认：先不拿它填
+    table = ex.setdefault("attr_permil", {} if doubtful else dict(s.exam_session.brief_permil or {}))
     attr, mp = obs.fields.get("attr"), obs.fields.get("multiplier_permil")
     if attr and mp is not None:
         table[attr] = mp

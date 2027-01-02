@@ -1,5 +1,5 @@
 """连跑 N 局（--times，12-23 用户）：每局正常打完服务接着开下一局；H.I.F 选拔接本战的一局到本战打完才算完。
-连跑要用游戏里现成的编成（每局不写编成），H.I.F 本战不用编成。"""
+连跑要用玩家自己在游戏里编好的编成（每局不写编成），H.I.F 本战不用编成。"""
 
 from pathlib import Path
 from types import SimpleNamespace as NS

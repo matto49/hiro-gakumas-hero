@@ -12,6 +12,7 @@ import re
 import time
 
 from hiro.loop import resume_rules as rr
+from hiro.loop.pause_flag import flag_pauses
 from hiro.progress import report as report_progress
 from hiro.runtime import nav, photo_pick
 from hiro.runtime.loop import DONE, Outcome
@@ -218,13 +219,18 @@ def _story(rt, f, texts: list[str], t: dict) -> bool:
     now = rt.clock()
     if now - t.get("skip_at", -COMMU_RETAP_S) < COMMU_RETAP_S:
         return True
-    if scenes.commu_skip(rt, f):
+    if (did := scenes.commu_skip(rt, f)) == "playing":
+        return True
+    if did:
         t["skip_at"], t["blind"] = now, 0
         return True
     t["blind"] = t.get("blind", 0) + 1
     fresh = rt.screen.shot()  # OCR 没读到「SKIP」：重截核对还是剧情，按底栏位置点
     if quick.commu_bar(fresh.img) or (t["blind"] >= COMMU_BLIND_BEATS and unread_story.is_commu(_texts(fresh))):
+        if scenes.skip_too_soon(rt) or scenes.scene_playing(rt, fresh.texts):
+            return True
         logger.info("结算：路上的剧情，按底栏位置点 SKIP")
+        scenes.note_story(rt, fresh.img, fresh.texts)
         rt.device.tap(*COMMU_SKIP_TAP)
         t["skip_at"], t["blind"] = now, 0
     return True
@@ -263,6 +269,9 @@ def _regen_dialog(rt, f, texts, t) -> bool:
             t.pop("regen_beat", None)
         return False
     t["regen_gone"] = 0
+    if (n := flag_pauses()) != t.get("regen_pauses", n) and "regen_wait" in t:
+        t["regen_wait"], t["regen_beat"], t["regen_held"] = 0.0, rt.clock(), 0.0  # 暂停 / 接管过：重新等满
+    t["regen_pauses"] = n
     if "regen_wait" not in t:
         t["regen_wait"] = 0.0
         logger.warning(
@@ -301,6 +310,7 @@ def _wait_photo(rt, f, cap: float, on_page) -> str:
         image=lambda: last[0].img,
         cap=cap,
         snap=lambda why: unread_story._save_frame(lambda: last[0].img, "photo"),
+        gate=getattr(rt, "user_gate", None),
     )
 
 
@@ -329,7 +339,10 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             if t["rewait"]:
                 t["rewait"], t["photo_end"] = 0, time.monotonic() + photo_pick.cap_s()
 
+        n = flag_pauses()
         how = _wait_photo(rt, f, t["photo_end"] - time.monotonic(), on_page)
+        if flag_pauses() != n:  # 等人时暂停 / 接管过：总上限也从头算
+            t["rewait"], t["photo_end"] = 0, time.monotonic() + photo_pick.cap_s()
         unknown = how == "unknown"
         if how in (
             "user",

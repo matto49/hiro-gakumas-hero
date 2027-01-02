@@ -2,6 +2,7 @@
 
 2026-11-02 mission_reward：ミッションパス页弹「ミッションパスPt獲得」说明框（只有「閉じる」），KAA 的循环不认，空转约 10 分钟。
 - 含「ジュエル」的确认框：只点「キャンセル」（绝不点确认，花钻石由用户决定）；
+- 例外：「ミッションパスPt獲得」说明框（见 _pass_pt_notice），背后通行证页的横幅写着「ジュエル」，框本身不花钻；
 - 「〜獲得」「お知らせ」「について」一类说明框，底部只有「閉じる」：点「閉じる」。
 原来的后台线程看守 PopupGuard 和单项超时 run_with_timeout 只给 KAA 那条路用，2026-11-25 随它删了
 （新实现的看守和超时是 Runtime 的中断 hiro.daily.common.Popup / Deadline）。
@@ -10,8 +11,9 @@
 from __future__ import annotations
 
 import logging
+import re
 
-from hiro.vision.textnorm import contains  # OCR 容错匹配（用户 11-21）
+from hiro.vision.textnorm import contains, same  # OCR 容错匹配（用户 11-21）
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +46,42 @@ def _center(b) -> tuple[int, int]:
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
+PASS_PT_TITLE = "ミッションパスPt獲得"
+LINE_DY = 12  # 中心高低差这么多以内算同一行
+PAID_TEXTS = ("ジュエル", "プレミアム", "購入", "解放", "消費")  # 框里出现任何一个都不算说明框
+_JP_WORD = re.compile(r"[ぁ-んァ-ヶ一-龥]{2,}")
+
+
+def _pass_pt_notice(texts) -> tuple[int, int] | None:
+    """「ミッションパスPt獲得」说明框（只有「閉じる」）→ 「閉じる」的位置，不是它返回 None。
+    12-31 日常：框从屏幕下半部弹出，背后的通行证横幅「ジュエル 5,000」还露着，被当成花钻框，又没有キャンセル可点，一直等到超时。
+    所以只看标题以下（框里）的字：有付费字样、或按钮行有「閉じる」以外的按钮，都不认，照原来的规则走。"""
+
+    def line(y: int) -> str:  # 同一行的框连起来：标题可能被拆成两个框
+        return "".join(
+            t for t, _ in sorted(((t, c) for t, c in texts if abs(c[1] - y) <= LINE_DY), key=lambda x: x[1][0])
+        )
+
+    title = next((c for t, c in texts if same(t, PASS_PT_TITLE) or same(line(c[1]), PASS_PT_TITLE)), None)
+    if title is None:
+        return None
+    inside = [(t, c) for t, c in texts if c[1] >= title[1] - LINE_DY]
+    if any(contains(t, k) for t, _ in inside for k in PAID_TEXTS):
+        return None
+    buttons = [(t, c) for t, c in inside if BUTTON_BAND[0] <= c[1] <= BUTTON_BAND[1]]
+    close = [c for t, c in buttons if t in CLOSE_TEXTS]
+    if len(close) != 1 or any(t not in CLOSE_TEXTS and (_JP_WORD.search(t) or "OK" in t.upper()) for t, _ in buttons):
+        return None
+    return close[0]
+
+
 def classify_popup(boxes) -> tuple[str, tuple[int, int]] | None:
     """OCR 结果 [(text, conf, (x1, y1, x2, y2))] → ("cancel", 点) / ("close", 点) / None。"""
     texts = [(t.replace(" ", ""), _center(b)) for t, _, b in boxes]
     buttons = [(t, c) for t, c in texts if BUTTON_BAND[0] <= c[1] <= BUTTON_BAND[1]]
     cancel = next((c for t, c in buttons if any(k in t for k in CANCEL_TEXTS)), None)
+    if (notice := _pass_pt_notice(texts)) is not None:
+        return "close", notice
     if any(contains(t, "ジュエル") for t, _ in texts):
         return ("cancel", cancel) if cancel else None  # 含ジュエル：只认キャンセル，没有就不碰
     close = next((c for t, c in buttons if any(k in t for k in CLOSE_TEXTS)), None)

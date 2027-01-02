@@ -615,6 +615,8 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 		rj := j
 		if j.Kind != "tower" { // 新开的培育按现在的「使用双倍券」选择开（旧记录没有这一项）
 			rj.Params = ss.withBoost(j.Params)
+			// 上一局单独改的未读剧情不带过来，按设置里的默认值
+			delete(rj.Params, "unread_story")
 			if eventKind(j.Kind) { // H.I.F / 初 / N.I.A 也按「活动模式」的默认值开；H.I.F 还按「选拔通过后继续本战」
 				rj.Params = ss.withEvent(j.Kind, rj.Params)
 				if j.Kind == "hif" {

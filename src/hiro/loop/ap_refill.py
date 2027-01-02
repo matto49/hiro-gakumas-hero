@@ -28,6 +28,8 @@ BUTTON_MIN_Y = 1000
 # 失败时取消只点画面下半的キャンセル / 閉じる（N276：原来点到了顶上正在淡出那个框的キャンセル）
 CANCEL_MIN_Y = 600
 POLL = 0.5
+NET_TIMEOUT = 30.0  # 点了「回復する」后一直在通信（CONNECTING）最多等这么久
+CLOSE_STILL_PX = 6  # 「閉じる」两次看到的位置差这么多以内算停稳
 JEWEL = "ジュエル"
 
 
@@ -133,11 +135,22 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
                 return None
             sleep(POLL)
 
+    def click_until(t, find, pred):
+        """在 t 这一帧上点 find(文字) 给的按钮，等 pred 成立；没等到、按钮还在就再点一次（后台点击偶尔丢）。"""
+        for _ in range(2):
+            if (b := find(t)) is not None:
+                click(*b)
+            if (t := wait_for(pred)) is not None:
+                return t
+            t = look()
+        return None
+
     def fail(why, texts=None):
         out["error"] = why
         texts = texts or look()
-        btn = _lowest(texts, "キャンセル", min_y=CANCEL_MIN_Y) or _lowest(texts, "閉じる", min_y=CANCEL_MIN_Y)
-        if btn:
+        # 两种按钮取最下面那个：列表开着时下层 AP不足 框的「キャンセル」(y≈661) 也读得到，要点的是列表自己的「閉じる」(y≈1158)
+        btns = [_lowest(texts, w, min_y=CANCEL_MIN_Y) for w in ("キャンセル", "閉じる")]
+        if btn := max((b for b in btns if b), key=lambda b: b[1], default=None):
             click(*btn)
         log(f"AP 补充失败：{why}，已取消")
         return out
@@ -153,20 +166,31 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     btn = _lowest(t, "回復する")
     if btn is None:
         return fail("AP不足弹窗没有「回復する」", t)
-    click(*btn)
+
+    def short_button(t):
+        """「AP不足」框的「回復する」。重试的那一帧也要核：还是这个框、整屏没有ジュエル（用户可能自己点开了ジュエル的确认框）、列表没开。"""
+        if shortfall(t) is None or any(JEWEL in s or "AP回復" in s or "消費" in s for s, _, _ in t):
+            return None
+        return _lowest(t, "回復する")
 
     # 2. AP回復 列表 → APドリンク 的「使う」
-    t = wait_for(lambda t: drink_use_button(t) is not None)
+    t = click_until(
+        t,
+        short_button,
+        lambda t: drink_use_button(t) is not None,
+    )
     if t is None:
         return fail("AP回復列表里没找到 APドリンク 的「使う」")
-    click(*drink_use_button(t))
 
     # 3. 确认框：加到 need 瓶，核对文字，无ジュエル才回復
     # N276（12-07 Windows 第 51 张）：确认框和「AP回復」列表叠着往上滑，文字先出现、按钮还在屏幕外——要看到下方的「回復する」才算停稳
     def confirm_ready(t):
         return any("APドリンクを消費" in s for s, _, _ in t) and _lowest(t, "回復する", min_y=BUTTON_MIN_Y) is not None
 
-    t = wait_for(confirm_ready)
+    def use_button(t):
+        return None if any("APドリンクを消費" in s for s, _, _ in t) else drink_use_button(t)
+
+    t = click_until(t, use_button, confirm_ready)
     if t is None:
         last = look()
         if any("APドリンクを消費" in s for s, _, _ in last):
@@ -209,10 +233,39 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     click(*btn)
     out["drinks"] = n if n is not None else need
 
-    # 4. 关掉 AP回復 列表
-    t = wait_for(lambda t: not any("APドリンクを消費" in s for s, _, _ in t))
-    if t is not None and (close := _lowest(t, "閉じる")):
-        click(*close)
+    # 4. 关掉 AP回復 列表。实机（2027-01-01 本战開始確認页）：喝完列表还在滑、等通信，约半秒后连同 AP不足 框一起自己关掉；
+    # 滑动中就点「閉じる」会落到下面那一页的按钮上（那页是「H.I.F本戦へ」）。两次看到停在同一处、没在通信才点，自己关了就不点
+    # 确认框一直不关 = 「回復する」那下丢了：重新核对再点一次，还在就算没喝
+    t0 = clock()
+    deadline, prev, retried = t0 + STEP_TIMEOUT, None, False
+    while True:
+        t = look()
+        busy = any("CONNECTING" in s.upper() for s, _, _ in t)
+        late = clock() >= deadline and (not busy or clock() - t0 >= NET_TIMEOUT)
+        if any("APドリンクを消費" in s for s, _, _ in t):
+            if late:
+                btn = _lowest(t, "回復する", min_y=BUTTON_MIN_Y)
+                why = unsafe(t, use_count(t)) or (
+                    "点了「回復する」确认框还在" if retried or busy or btn is None else None
+                )
+                if why or btn is None:
+                    out["drinks"] = 0
+                    return fail(why or "确认框没有「回復する」", t)
+                click(*btn)
+                retried, deadline = True, clock() + STEP_TIMEOUT
+        else:
+            close = _lowest(t, "閉じる")
+            if close is None or late:
+                break
+            if (
+                not busy
+                and prev is not None
+                and max(abs(close[0] - prev[0]), abs(close[1] - prev[1])) <= CLOSE_STILL_PX
+            ):
+                click(*close)
+                break
+            prev = None if busy else close
+        sleep(POLL)
     out["ok"] = True
     log(f"AP 补充：缺 {gap}，喝 APドリンク {out['drinks']} 瓶")
     return out

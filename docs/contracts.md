@@ -66,7 +66,7 @@ HIF_EXAM 的 `motivation` / `impression`：状态栏读到槽位且每个蓝底�
 | `page` | `{name, area, since_seq, stable, frames}` |
 | `produce` | `hiro.state.produce.ProduceState` 的字段（协议名），允许部分 `None`；齐全时 `produce_state()` 给出对象 |
 | `exam` | `BattleState.build` 的观测参数（与 HIF_EXAM 的 Observation.fields 同名） |
-| `exam_session` | `{label, turn, last_remaining, brief_permil, brief_exam_no, lesson, pending_remaining, unread_remaining, left_exam, panel}`；`lesson` 只在初的练习课里有（见变更记录 2026-11-18）；`pending_remaining` / `unread_remaining` / `left_exam` 是可省略字段（见变更记录 2026-12-15）；`panel` 也是（见变更记录 2026-12-25） |
+| `exam_session` | `{label, turn, last_remaining, brief_permil, brief_exam_no, lesson, pending_remaining, unread_remaining, left_exam, panel, brief_doubt}`；`lesson` 只在初的练习课里有（见变更记录 2026-11-18）；`pending_remaining` / `unread_remaining` / `left_exam` 是可省略字段（见变更记录 2026-12-15）；`panel` 也是（见变更记录 2026-12-25）；`brief_doubt` 也是（见变更记录 2026-12-31） |
 | `page_fields` | 只属于当前页面的字段（`options` `complete` `advice` `candidates` `recommended`），换页即清空 |
 | `sources` | `"produce.stamina"` → `{origin, seq}`，`origin ∈ save > screen > infer` |
 | `pending_page` | 防抖中的候选页面 |
@@ -179,4 +179,5 @@ HIF_EXAM 的 `motivation` / `impression`：状态栏读到槽位且每个蓝底�
 | 2026-11-26 | 1.3 的 `by` / `trust` / `hidden` / `plugin` 改成可省略字段（默认值时不写，schema 的 required 里去掉）；`GameState.hidden` 换页清空（和 `page_fields` 一样只管当前页）。读旧 trace 不受影响。 |
 | 2026-12-15 | N352：`ExamSession.pending_remaining`、`ExamSession.unread_remaining`、`ExamSession.left_exam`（可省略字段，默认值 None / 0 / false 时不写，版本号不变）。剩余回合比上一次采信的少了 2 以上、且中间没有没读到的拍时，reduce 这一拍不写 `exam.remaining_turns`、不计换回合，读数记进 `pending_remaining`；下一拍和它对得上（相同或差 1）才采信（`hiro.brain.state.plausible_remaining`）。`unread_remaining` 是上一次采信之后连着几拍没读到剩余回合，每拍多允许少 1（数据来源插件的补充观测和画面是同一张截图，不计）。上跳 2 以上只在上一次采信的 ≤ 2、或 `left_exam`（上一次采信之后观测到过结算 / 名次 / 再挑戦确认 / 过场 / 加载页，`hiro.loop.reduce.LEFT_EXAM_PAGES`，瞬态页面也记）时直接采信（新的一场），否则同样先挂起；采信后 `left_exam` 清掉。超过 `hiro.brain.state.REMAINING_MAX`（28 = 主数据最长 25 回合 + 3 个追加回合）的读数不采信、不挂起，按没读到计。读旧 trace 不受影响。 |
 | 2026-12-25 | `ExamSession.panel`（可省略字段，默认 None 时不写，版本号不变）：这一场审查日程面板读到的 `exam` 字段（`turn_types` / `attr_permil` / `turn_effects` / `pass_line`）。面板在状态进考试页之前就读了，reduce 进考试页清空 `exam` 时按它填回；新的一场开始时清掉。 |
+| 2026-12-31 | `ExamSession.brief_doubt`（可省略字段，默认 None 时不写，版本号不变）：说明页倍率和考试画面核对到哪了。`{"ok": true}` = 有读数和说明页一致，本场不再怀疑；`{attr, permil, seq}` = 读数比说明页大出一段スター性加成（说明页可能读早了），这期间不拿说明页当真值，下一帧读到同样的差就改正 `brief_permil`。说明页又回到演出中（`complete` 为 false）、本战一轮结束的名次页（`kind` 为 `round_result` / `final`）也会清掉 `brief_permil`。 |
 | 2026-12-25 | 事件表加 `PITEM_TRIGGER`（`trigger`：lesson / shop / outing / present，不触发的行动不带；`day`）；`produce.pitem_triggers`：定制 P 道具拿到这一段之后的触发记录，换段清空，没读到拿的是哪一件时为 null，旧账本（没有这个键）续跑后以 `unrecorded` 开头（只增，版本号不变）。选拔拼编成时把「次の試験開始時」的加成按次数当开考附魔给搜索；`produce.items` 里定制 P 道具的计划编号一律记 02，用的时候按偶像改正 |

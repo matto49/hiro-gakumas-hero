@@ -381,3 +381,57 @@ def test_screen_state_reading_above_cap_is_unread():
     assert st.remaining_turns == 10 and m.pending_remaining is None  # 执行器读数对得上：取它
     st = screen_state(m, CAMPUS_HIRO, {"remaining_turns": 70, "hand": []}, _Frame(None))
     assert st.remaining_turns is None and m.unread_remaining == 1 and m.pending_remaining is None
+
+
+# ---------------------------------------------------------------- 加回合：执行器的读数也要含胶囊「+n」（12-31 本战）
+def _exec_frame(monkeypatch, disc, extra):
+    from hiro.exec.exam import Frame
+    from hiro.vision import hif
+
+    monkeypatch.setattr(hif, "read_extra_turns", lambda img, cache=None: extra)
+    f = Frame.__new__(Frame)
+    f.img, f.cards, f.drinks, f.remaining, f.hp, f.genki, f._hand = None, [], [], disc, 18, 5, None
+    return f
+
+
+def test_extra_turn_disc_is_not_taken_as_next_turn(monkeypatch):
+    """R1 第 6 回合：圆盘 4、胶囊 +3，真值 7；上一次 5。执行器只报圆盘的 4 时差 1 被当成换回合，之后 7 / 6 / 5 一直被拒。"""
+    m = ExamMemory(exam="r1")
+    m.observe_turn(5)
+    m.turn = 6
+    for _ in range(2):
+        st = screen_state(m, CAMPUS_HIRO, {"remaining_turns": 7, "hand": []}, _exec_frame(monkeypatch, 4, 3))
+    assert (st.remaining_turns, m.last_remaining, m.turn) == (7, 7, 6)
+    st = screen_state(m, CAMPUS_HIRO, {"remaining_turns": 6, "hand": []}, _exec_frame(monkeypatch, 3, 3))
+    assert (st.remaining_turns, m.turn) == (6, 7)
+
+
+def test_unreadable_extra_pill_is_not_guessed(monkeypatch):
+    m = ExamMemory(exam="r1")
+    m.observe_turn(5)
+    st = screen_state(m, CAMPUS_HIRO, {"hand": []}, _exec_frame(monkeypatch, 4, None))
+    assert st.remaining_turns is None and m.last_remaining == 5 and m.turn == 1
+
+
+def test_extra_turns_come_from_the_pill_only(monkeypatch):
+    """加了几回合只认胶囊：累计取最大，普通回合打完胶囊消失也记着；胶囊和采信的剩余回合对不上时不记。"""
+    m = ExamMemory(exam="r2")
+    for remaining, disc, extra, want in ((9, 9, 0, 0), (9, 8, 1, 1), (11, 8, 3, 1), (11, 8, 3, 3), (10, 7, 3, 3)):
+        screen_state(m, CAMPUS_HIRO, {"remaining_turns": remaining, "hand": []}, _exec_frame(monkeypatch, disc, extra))
+        assert m.extra_turns == want
+    assert ExamMemory.from_dict(m.to_dict()).extra_turns == 3
+    assert "extra_turns" not in ExamMemory(exam="r1").to_dict()
+    m = ExamMemory(exam="r2")
+    for remaining in (10, 9, 10):  # 一拍读歪又读回来：不是加回合
+        screen_state(m, CAMPUS_HIRO, {"remaining_turns": remaining, "hand": []}, _exec_frame(monkeypatch, remaining, 0))
+    assert m.extra_turns == 0
+
+
+def test_pill_misread_high_recovers(monkeypatch):
+    """胶囊一拍把 +1 读成 +2：之后连着两拍读回 +1 就降回来，不粘住整场。"""
+    m, got = ExamMemory(exam="qualify-2"), []
+    for remaining, disc, extra in ((10, 9, 1), (11, 9, 2), (10, 9, 1), (9, 8, 1), (8, 7, 1)):
+        screen_state(m, CAMPUS_HIRO, {"remaining_turns": remaining, "hand": []}, _exec_frame(monkeypatch, disc, extra))
+        got.append(m.extra_turns)
+    assert got == [1, 2, 2, 1, 1]
+    assert "extra_lower" not in m.to_dict()

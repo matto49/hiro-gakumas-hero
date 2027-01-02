@@ -475,7 +475,7 @@ def test_prepare_finals_start_page_sets_boost(monkeypatch):
     called = []
     monkeypatch.setattr(opening, "check_main_memory", lambda rt, expect: called.append("memory"))
     monkeypatch.setattr(opening, "step4", lambda rt, **kw: called.append(("step4", kw)))
-    monkeypatch.setattr(opening, "_press_finals_start", lambda rt: called.append("press") or True)
+    monkeypatch.setattr(opening, "_press_finals_start", lambda rt, ap=None: called.append("press") or True)
     monkeypatch.setattr(opening, "_finals_start", lambda f: True)
     rt, _ = rig(monkeypatch, [frame({})])
     assert opening.prepare(rt, "main", idol="x", **opening.boost_kw("on")) is True

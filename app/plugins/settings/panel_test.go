@@ -36,7 +36,7 @@ func click(t *testing.T, tt *ui.Tester, label string) {
 
 // 每个 route 都到对应的一栏；以前的 general / model / game / env 照旧能用。
 func TestSettingsRoutes(t *testing.T) {
-	for route, want := range map[string]string{"": "启动页面", "general": "操作权限", "start": "默认模式", "exam": "算法对比", "engine": examEngineLabel,
+	for route, want := range map[string]string{"": "启动页面", "general": "操作权限", "start": "默认模式", "exam": "算法对比", "engine": examEngineLabel, "story": "未识别剧情",
 		"produce": "培育结束 LIVE", "model": produceAILabel, "game": "断线自动登录（可选）", "env": "更新资料库"} {
 		if _, _, tt := openTab(t, Settings{}, route); !tt.HasText(want) {
 			t.Errorf("route=%q 要看得到「%s」：%q", route, want, tt.Texts())
@@ -72,7 +72,6 @@ func TestProduceTabSaves(t *testing.T) {
 		t.Errorf("缺省等待 1 分钟：%q", tt.Texts())
 	}
 	click(t, tt, "3 分钟")
-	click(t, tt, "暂停等待")
 	click(t, tt, "1 次")
 	if !tt.HasText("最长等待 3 分钟") {
 		t.Error("「手动接管」的说明没跟着改")
@@ -82,7 +81,7 @@ func TestProduceTabSaves(t *testing.T) {
 		click(t, tt, l)
 	}
 	g := f.s
-	if g.UserWait != "180" || g.UnreadStory != "stop" || g.RetryMax != "1" || !g.RetryHandoff || !g.HifGuides || !g.GkmsOff || !g.FormationAnySlot ||
+	if g.UserWait != "180" || g.RetryMax != "1" || !g.RetryHandoff || !g.HifGuides || !g.GkmsOff || !g.FormationAnySlot ||
 		!g.ScanBeforeStart || !g.CardSearchFilterIdol || !g.CardSearchFilterSupport || !g.MemoryScanResumeOff || !g.MemorySlicesOff {
 		t.Fatalf("%+v", g)
 	}
@@ -220,6 +219,57 @@ func TestLiveDropdown(t *testing.T) {
 	click(t, tt, "跳过，手动选择照片")
 	if f.s.Live != "pick" {
 		t.Errorf("live=%q", f.s.Live)
+	}
+}
+
+// 未读剧情：打开不写值；快捷选择和逐类选都存成 hiro.story_kind 的写法；重要 / 未识别设为跳过时出红字；等待时间跟着「培育」页。
+func TestStoryBox(t *testing.T) {
+	const red, unsure = "将跳过重要未读剧情", "可能跳过重要未读剧情"
+	game := func(tt *ui.Tester) bool { return strings.Contains(strings.Join(tt.Texts(), "\n"), "未読コミュでも早送りする") }
+	f, _, tt := openTab(t, Settings{UserWait: "180"}, "story")
+	if f.s.UnreadStory != "" || tt.HasText(red) || tt.HasText(unsure) || !tt.HasText("暂停等待最长 3 分钟，超时后关闭游戏") {
+		t.Fatalf("%q %q", f.s.UnreadStory, tt.Texts())
+	}
+	if !game(tt) {
+		t.Errorf("没有提醒先关闭游戏内的快进开关：%q", tt.Texts())
+	}
+	click(t, tt, "全部跳过")
+	tt.Frame()
+	if game(tt) {
+		t.Error("全部跳过时不需要提醒")
+	}
+	if f.s.UnreadStory != "skip" || !tt.HasText(red) || !tt.HasText(unsure) {
+		t.Errorf("%q %q", f.s.UnreadStory, tt.Texts())
+	}
+	click(t, tt, "暂停等待") // 第一个：重要剧情。和三种快捷选择都不一样，要原样留着
+	tt.Frame()
+	if f.s.UnreadStory != "S" || tt.HasText(red) || !tt.HasText(unsure) {
+		t.Errorf("%q %q", f.s.UnreadStory, tt.Texts())
+	}
+	click(t, tt, "全部等待")
+	if f.s.UnreadStory != "stop" {
+		t.Errorf("%q", f.s.UnreadStory)
+	}
+	click(t, tt, "推荐")
+	if f.s.UnreadStory != "S,A,B,X" {
+		t.Errorf("%q", f.s.UnreadStory)
+	}
+}
+
+// 设了 HIRO_PREVIEW_OUT 才画：未读剧情一块，默认和全部跳过（红字）、常用宽度和窄窗口。
+func TestPreviewStory(t *testing.T) {
+	if os.Getenv("HIRO_PREVIEW_OUT") == "" {
+		t.Skip("没设 HIRO_PREVIEW_OUT")
+	}
+	t.Setenv("HIRO_HIF_SEARCH", "net")
+	for name, x := range map[string]struct {
+		saved string
+		w, h  int
+	}{"default": {"", 880, 2000}, "skip": {"skip", 880, 2000}, "narrow": {"skip", 420, 3000}} {
+		_, _, tt := openTab(t, Settings{UnreadStory: x.saved}, "story")
+		tt.SetSize(x.w, x.h)
+		tt.Frame()
+		shoot(t, tt, "set-story-"+name)
 	}
 }
 

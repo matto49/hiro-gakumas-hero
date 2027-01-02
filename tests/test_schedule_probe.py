@@ -567,3 +567,39 @@ def test_panel_is_dropped_for_the_next_exam():
     assert sp.forget_panel(NS(state=st)) is True  # 作废了一份：run_exam 据此重新探测
     assert sp.forget_panel(NS(state=st)) is False
     assert st.exam_session.panel is None and "turn_types" not in (st.exam or {})
+
+
+def _apply_with_brief(brief, permil):
+    from types import SimpleNamespace as NS
+
+    from hiro.contracts import GameState
+
+    st = GameState()
+    st.exam_session.brief_permil = dict(brief)
+    sp.apply_panel({"permil": permil}, NS(state=st), NS(attr_permil={}))
+    return st
+
+
+def test_panel_corrects_brief_read_too_early():
+    """12-31 本战 R2：说明页记成没加スター性的 770 / 1245 / 1148，审查日程面板读到 1405 / 2273 / 2095：按面板。"""
+    st = _apply_with_brief({"Vo": 7700, "Da": 12450, "Vi": 11480}, {"Vo": 14050, "Da": 22730, "Vi": 20950})
+    assert st.exam_session.brief_permil == {"Vo": 14050, "Da": 22730, "Vi": 20950}
+    assert any("没加完" in c for c in st.conflicts)
+
+
+def test_panel_two_items_correct_brief_and_scale_the_third():
+    st = _apply_with_brief({"Vo": 7700, "Da": 12450, "Vi": 11480}, {"Vo": 14050, "Da": 22730})
+    b = st.exam_session.brief_permil
+    assert b["Vo"] == 14050 and b["Da"] == 22730 and abs(b["Vi"] - 20950) <= 30
+
+
+def test_panel_misread_does_not_replace_brief():
+    """面板只有一项对不上、只读到一项、几项偏的比例不同，或比说明页小：是面板读错，说明页照旧。"""
+    brief = {"Vo": 14050, "Da": 22730, "Vi": 20950}
+    for permil in (
+        {"Vo": 24050, "Da": 22730, "Vi": 20950},
+        {"Vo": 24050},
+        {"Vo": 24050, "Da": 32730},
+        {"Vo": 7700, "Da": 12450, "Vi": 11480},
+    ):
+        assert _apply_with_brief(brief, permil).exam_session.brief_permil == brief

@@ -206,6 +206,7 @@ def build(base: str, traces: Path) -> dict:
     exams: list[dict] = []
     cur: dict | None = None
     prev_rem = None
+    raw_scores: list[int] = []  # 这一场每步读到的分数
     pending_result: dict | None = None  # noqa: F841
     thumbs: dict = {}
     for seg in _segments(traces, base):
@@ -245,16 +246,17 @@ def build(base: str, traces: Path) -> dict:
                 continue
             label = (st.get("exam_session") or {}).get("label") or "exam"
             rem = ex.get("remaining_turns")
-            new = (
-                cur is None
-                or cur["label"] != label
-                or (rem is not None and prev_rem is not None and rem > prev_rem + 1)
-            )
+            # 分场用这一步画面自己的读数：状态里的分数只增不减，读大过一次就一直停在错的数上（01-01 本战 R2：491 读成 4911）
+            seen = (d.get("observation") or {}).get("fields") or {}
+            score = seen["score"] if "score" in seen else ex.get("score")
+            new = cur is None or cur["label"] != label or _restarted(cur, rem, prev_rem, score, raw_scores)
             if new:
                 attempt = 1 + sum(1 for e in exams if e["label"] == label)
                 cur = {"label": label, "name": exam_name(label), "attempt": attempt, "steps": [], "result": None}
                 exams.append(cur)
-                prev_rem = None
+                prev_rem, raw_scores = None, []
+            if score is not None:
+                raw_scores.append(score)
             turn_idx = (cur["steps"][-1]["turn"] if cur["steps"] else 0) + (1 if rem != prev_rem else 0)
             prev_rem = rem
             act = dec.get("action") or {}
@@ -311,6 +313,25 @@ def build(base: str, traces: Path) -> dict:
         "exams": [e for e in exams if e["steps"]],
         "uses_hidden": hidden,
     }
+
+
+def _restarted(cur: dict, rem, prev_rem, score, seen: list) -> bool:
+    """同一标签下剩余回合一下多了 2 以上：是另一场（再挑戦）还是考试中加了回合（12-31 本战 5 → 4+3，一场被拆成两场）。
+    再挑戦分数从头来：已经出过结算，或分数比刚才低。加回合分数接着往上，不拆。
+    光是变低不够（少读一位、前面连着读大都会变低）：比最近两次读数都低，并且剩余回合回到开局附近、或分数几乎归零，才算。
+    没记到结算页、新一场前几步也没记到时可能并成一条；开局附近加回合又少读一位时可能误拆（只影响报告）。
+    分数读不到、到现在还是 0 分、或只比其中一次低时看不出来，就看剩余回合是不是正好回到开局那么多。"""
+    if rem is None or prev_rem is None or rem <= prev_rem + 1:
+        return False
+    if cur.get("result") is not None:
+        return True
+    if score is not None and seen and seen[-1]:
+        if score >= seen[-1]:
+            return False
+        low = min(seen[-2:])
+        if score < low and (abs(rem - (cur["steps"][0]["rem"] or 0)) <= 1 or score * 20 < low):
+            return True
+    return rem == cur["steps"][0]["rem"]
 
 
 def _turns(steps: list[dict]) -> list[dict]:
