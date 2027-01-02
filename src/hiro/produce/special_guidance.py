@@ -229,6 +229,16 @@ def _wait(r: Run, check, timeout=STEP_TIMEOUT):
 
 
 _DASHES = str.maketrans({"一": "ー", "－": "ー", "-": "ー", "―": "ー", "ｰ": "ー"})
+_DECOR = str.maketrans("", "", "♪♫♡♥☆★!！?？~～〜・･")
+
+
+def _norm_card_name(s: str) -> str:
+    """NFKC + 长音统一 + 去掉 OCR 常漏读的装饰符（如「よそ見はダメ♪+」被 RapidOCR 读成「よそ見はダメ+」）。"""
+    import unicodedata
+
+    t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", s)).translate(_DASHES)
+    stripped = t.translate(_DECOR)
+    return stripped or t
 
 
 MENU_NAME_REGION = (150, 150, 720, 520)  # 菜单页上方选中卡的卡名
@@ -262,18 +272,15 @@ def _menu_name_ok(r: Run, img, boxes, name: str) -> bool:
 
 
 def _name_in(boxes, name: str, region) -> bool:
-    """卡名在不在区域里：长音符号统一、全角半角统一（NFKC）后再比。RapidOCR 常把「ー」读成「一」（DMM dmm2 第 19 天「えいえいおー+」
-    对不上，退回一览）；N241（12-06 Windows 第 26 张）：主数据卡名「届いて！」是全角「！」，SIMD / RapidOCR 都读成半角「届いて!+」，
-    两次定制都在菜单页核对失败退回一览。"""
-    import unicodedata
-
-    def norm(s: str) -> str:
-        return unicodedata.normalize("NFKC", s).replace(" ", "").translate(_DASHES)
-
-    want = norm(name)
+    """卡名在不在区域里：长音符号统一、全角半角统一（NFKC）、去装饰符后再比。RapidOCR 常把「ー」读成「一」（DMM dmm2 第 19 天
+    「えいえいおー+」对不上，退回一览），也常漏读「♪」等装饰符（如「よそ見はダメ♪+」读成「よそ見はダメ+」）；
+    N241（12-06 Windows 第 26 张）：主数据卡名「届いて！」是全角「！」，SIMD / RapidOCR 都读成半角「届いて!+」。"""
+    want = _norm_card_name(name)
+    if not want:
+        return False
     for text, _, (x1, y1, x2, y2) in boxes:
         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        if region[0] <= cx <= region[2] and region[1] <= cy <= region[3] and want in norm(text):
+        if region[0] <= cx <= region[2] and region[1] <= cy <= region[3] and want in _norm_card_name(text):
             return True
     return False
 
