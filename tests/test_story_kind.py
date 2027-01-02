@@ -532,3 +532,17 @@ def test_go_ui_has_the_same_kinds_and_default():
     consts = dict(re.findall(r'(Story\w+)\s+StoryWaits = "(\w*)"', go))
     assert consts["StoryAll"] == sk.KINDS
     assert set(consts["StoryDefault"]) == sk.DEFAULT_WAITS
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_sales_skip_consent_stays_with_one_story(game, monkeypatch, quick):
+    g = game("stop", family="nia")
+    first = commu("イベントカフェPR")
+    monkeypatch.setattr(us, "_allow_until", [g.t + us.ALLOW_SKIP_S])
+    monkeypatch.setattr(us, "_allow_story", [sk.classify(first, "nia")])
+    assert g.story(first, quick) == "skipped"
+    assert g.story(SALES_HALF, quick) == "skipped"
+    assert g.story(commu("インタビュアー"), quick) == "waited"
+    assert g.t < us.ALLOW_SKIP_S
+    assert g.story(SALES_HALF, quick) == "waited"
+    assert len(g.skipped) == 2

@@ -426,6 +426,9 @@ def _settle(story: Story, now: float) -> Story:
 def _done(story: Story, now: float) -> None:
     from hiro.loop.pause_flag import flag_pauses
 
+    # 换了剧情就撤销上一次的同意，避免下一段同来源剧情的无标题后半段也被跳过。
+    if allow_skip(now) and not _agreed(story, now, reread=True):
+        _allow_until[0] = 0.0
     _recent[:] = [story.source, now, flag_pauses()]
 
 
@@ -507,7 +510,7 @@ def _agreed(story: Story, now: float, reread: bool = False) -> bool:
     was = _allow_story[0]
     if not allow_skip(now) or story.outside != was.outside:
         return False
-    half = bool(story.source) and story.source == was.source
+    half = story.half and bool(story.source) and story.source == was.source
     return half or same_tab(story.tab, was.tab) or (reread and not story.tab and not was.tab)
 
 
@@ -669,7 +672,7 @@ def _wait(story: Story, *, texts, snap, sleep, clock, close, notifier, env, gate
                 continue
             if deleted:
                 _allow_until[0], _allow_story[0] = clock() + ALLOW_SKIP_S, story
-                logger.warning("未读剧情：等人文件删了，继续（%.0f 秒内的未读确认框按「決定」）", ALLOW_SKIP_S)
+                logger.warning("未读剧情：等人文件删了，继续（%.0f 秒内只跳过本段剧情）", ALLOW_SKIP_S)
                 return "user"
             if cur is not None:
                 portrait = getattr(cur, "portrait", True)
