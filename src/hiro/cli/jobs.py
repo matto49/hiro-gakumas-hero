@@ -1001,7 +1001,13 @@ def resume_chain(
         int(m.group(1)) for t in traces.glob(base + "-r*") if (m := re.fullmatch(re.escape(base) + r"-r(\d+)", t.name))
     ]
     out = {"trace": f"{base}-r{max(used, default=0) + 1}"}
-    for key in ("idol", "difficulty"):  # 调用方已给的不覆盖；难度不接上，初 LEGEND 续打会按 REGULAR 算（11-28）
+    # 编成号：续打不走编成步骤，只用来认出这局用的是玩家自己的编成，不把方案的回忆卡当成已有
+    for key in (
+        "idol",
+        "difficulty",
+        "support_set",
+        "memory_set",
+    ):  # 调用方已给的不覆盖；难度不接上，初 LEGEND 续打会按 REGULAR 算（11-28）
         if not params.get(key) and pp.get(key):
             out[key] = pp[key]
     return out
@@ -1014,6 +1020,8 @@ CHAIN_MAIN_KEEP = (
     "exam_search",
     "plugins",
     "sources",
+    "support_set",  # 本战不走编成步骤，只用来认出「不是方案的编成」，不把方案的回忆卡当成已有
+    "memory_set",
     "boost",  # 双倍券：12-18 实机选拔勾了、接着的本战没带上（本战开始页的勾要用户自己点）
 )  # 接着开的本战沿用选拔任务的这几项
 

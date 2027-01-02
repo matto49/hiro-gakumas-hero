@@ -68,7 +68,7 @@ def test_search_picks_legal_action(adv):
     assert "GNRPA" in d.reason and d.candidates
 
 
-def test_mismatch_falls_back_then_turns_off(adv):
+def test_mismatch_falls_back_then_pauses(adv):
     from hiro.search import advisor as mod
 
     game = _game()
@@ -76,9 +76,10 @@ def test_mismatch_falls_back_then_turns_off(adv):
     for _ in range(mod.MISS_LIMIT):
         d = adv.decide(state, SimpleNamespace(turn=1), None, legal)
         assert d.source != "search" and any("核不上" in w or "对不上" in w for w in d.warnings)
-    assert adv.off_why and "连续" in adv.off_why
+    assert adv.paused and "连续" in adv.paused and adv.off_why is None
     good, legal2 = _screen(game)
-    assert adv.decide(good, SimpleNamespace(turn=1), None, legal2).source != "search"  # 这场剩下的步不再搜
+    got = [adv.decide(good, SimpleNamespace(turn=1), None, legal2).source == "search" for _ in range(3)]
+    assert got == [False, True, True]  # 连着两步又核对上才恢复
 
 
 def test_no_engine_state_falls_back(adv):

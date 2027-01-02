@@ -31,6 +31,8 @@ class _Rt:
 def _pages(monkeypatch):
     monkeypatch.setattr(op, "_assist_start_dialog", lambda f: (523, 1159) if f.dialog else None)
     monkeypatch.setattr(op, "_in_produce", lambda rt, f: f.produce)
+    monkeypatch.setattr(op, "_ap_dialog", lambda f: None)  # AP不足 / 又回到开始确认页：见 test_opening_finals_ap.py
+    monkeypatch.setattr(op, "_finals_start", lambda f: False)
 
 
 @pytest.mark.parametrize("appears", [0.0, 3.0, 9.0])

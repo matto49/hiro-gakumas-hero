@@ -399,6 +399,17 @@ class Runtime:
         if threading.get_ident() == self._thread:
             self._pause_point()
 
+    def user_gate(self) -> None:
+        """等人的循环（pause_flag.WaitGate）用的暂停关口：停到用户点「继续」。被接管过也不抛 TakeoverInterrupted——
+        等人的循环手上没有旧坐标，自己重新计时、重新看画面；外层步骤有，_stale 留着，它下一次点击 / 滑动照样作废。"""
+        if threading.get_ident() != self._thread:
+            return
+        self._taken_over = False  # 停在截图前时抛过的，已经被等人的循环接住了
+        try:
+            self._pause_point()
+        except TakeoverInterrupted:
+            self._taken_over = False
+
     def looked(self) -> None:
         """流程直接用 device.screenshot() 看过新画面了（没更新 screen.frame）：最近一帧作废，点击前的危险检查重截。"""
         if self.screen.frame is self._void_frame:

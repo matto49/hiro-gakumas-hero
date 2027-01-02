@@ -158,8 +158,8 @@ def watch_wait(*, items: Callable[[], tuple[int, int, Items]], sleep: Callable[[
                clock: Callable[[], float] = time.monotonic, close: Callable[..., object] | None = None,
                notifier: Callable[[str, str], None] | None = None, env: Mapping[str, str] | None = None) -> str:  # fmt: skip
     """曲目页上、watch 模式时调。items() → (宽, 高, [(文字, 中心)])。返回 "user"（你点了开始）/ "file"（删了等人文件：不看了）；
-    曲目页一直在到超时：关游戏并抛 LiveWatchTimeout。"""
-    from hiro.loop.pause_flag import hold
+    曲目页一直在到超时：关游戏并抛 LiveWatchTimeout。等人时用户点了暂停 / 接管：停到点「继续」，再重新计时（pause_flag.WaitGate）。"""
+    from hiro.loop.pause_flag import WaitGate, hold
     from hiro.runtime import unread_story
 
     env = env if env is not None else os.environ
@@ -183,16 +183,20 @@ def watch_wait(*, items: Callable[[], tuple[int, int, Items]], sleep: Callable[[
     )
     with hold():
         start, away = clock(), 0
+        waiting = WaitGate("LIVE")
         while clock() - start < limit:
             sleep(POLL_S)
-            if not path.exists():
+            deleted = not path.exists()
+            stopped, got = waiting.look((lambda: None) if deleted else items)
+            if stopped:
+                start, away = clock(), 0
+                continue
+            if deleted:
                 logger.warning("LIVE：等人文件删了，这场不看，跳过")
                 return "file"
-            try:
-                w, h, cur = items()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("LIVE：等人时截图失败：%r", e)
+            if got is None:
                 continue
+            w, h, cur = got
             away = away + 1 if start_point(w, h, cur) is None else 0
             if away >= STARTED_POLLS:
                 path.unlink(missing_ok=True)
@@ -245,8 +249,9 @@ class LiveDriver:
         if p is not None:
             if m == "watch" and not self.watched:
                 self.watched = True
-                if watch_wait(items=shoot, env=self.env, **self.wait_kw) == "user":
-                    self.last = self.clock()
+                how = watch_wait(items=shoot, env=self.env, **self.wait_kw)
+                self.last = self.clock()  # 等人的时间不算「隔了很久 = 新的一场」：不看的这场，下一帧还得记得要跳过
+                if how == "user":
                     return "watched"
                 self.skip_this = True
             tap(*p)

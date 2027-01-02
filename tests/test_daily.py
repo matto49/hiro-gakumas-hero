@@ -794,3 +794,18 @@ def test_contest_scores_keep_ocr_blocks_apart(monkeypatch):
     monkeypatch.setattr(ocr_mod, "ocr", lambda img: [("40,000", 0.9), ("50,000", 0.9)])
     f = frame({})
     assert contest.read_scores(f) == [40000, 40000, 40000]
+
+
+def test_mission_pass_notice_is_closed_and_entry_continues(monkeypatch):
+    """12-31 日常：进通行证页弹「ミッションパスPt獲得」说明框，背后横幅有「ジュエル」，以前一直等到超时。现在点閉じる接着走。"""
+    from hiro.daily import mission_reward as mr
+
+    from test_daily_guard import PASS_BANNER, PASS_PT
+
+    monkeypatch.setattr(mr.nav, "goto_home", lambda rt: None)
+    notice = frame({}, boxes=PASS_BANNER + PASS_PT)
+    opened = frame({mr.PASS_TITLE: (100, 50)})
+
+    rig = Rig(monkeypatch, [notice, notice, notice], lambda rig, act: [opened], popup=Popup())
+    mr._enter(rig.rt, mr.PASS_ENTRY, mr.PASS_TITLE, "进通行证页")
+    assert rig.taps == [(379, 1158)]

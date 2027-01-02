@@ -14,8 +14,8 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plan"
 )
 
-// 开局页「用游戏里现成的编成」（12-23 用户）：勾上后选支援卡、回忆各用游戏里第几号编成，开局带 --support-set / --memory-set。
-// 两样都给了号，run start 就不读编成方案、不问升级支援卡、不写编成（cmd_run.py），直接用游戏里编好的那两个。
+// 开局页「使用自己在游戏里编好的编成」（12-23 用户）：勾上后选支援卡、回忆各用游戏里第几号编成，开局带 --support-set / --memory-set。
+// 两样都给了号，run start 的开局检查就不读编成方案、不问升级支援卡、不写编成（cmd_run.py），直接用游戏里编好的那两个。
 // 按「模式 / 偶像卡」记在 HIRO_HOME/start-prefs.json：换一张偶像卡不沿用别人的编成。
 
 // formSet 是一种模式下一张偶像卡用不用现成编成、用第几号（0 = 还没选）。
@@ -51,16 +51,18 @@ func (s *state) formSetArgs() (args []string, ok bool) {
 
 func validSet(n int) bool { return n >= 1 && n <= plan.SetMax }
 
-// drawFormSet 画「用游戏里现成的编成」：勾选框，勾上后两个编成号下拉框。
+// drawFormSet 画「使用自己在游戏里编好的编成」：勾选框，勾上后两个编成号下拉框。
 func (s *state) drawFormSet(c *ui.Context, h plugin.Host) {
 	s.search.load(h)
 	key := s.formSetKey()
 	f := s.search.formSets[key]
 	was := f
 	ui.Row(c).Key("formset").Children(func() {
-		ui.Checkbox(c, &f.On, "用游戏里现成的编成")
-	}).Tooltip("开局直接选游戏里这两个编成，不按编成方案写编成，也不升级支援卡。")
-	if f.On {
+		ui.Checkbox(c, &f.On, "使用自己在游戏里编好的编成")
+	}).Tooltip("开局直接选用你事先在游戏里编好的支援卡编成和回忆编成，不写入初星助手的编成方案，也不升级支援卡。")
+	if !f.On {
+		kit.Note(c, "不勾选时使用初星助手的编成方案：尚未写进游戏的，开局前自动写入；已写进游戏的直接沿用，不会每局重新编成。")
+	} else {
 		names := s.setTitles(h)
 		ui.Row(c).Gap(kit.S4).AlignItems(ui.Center).Wrap().Children(func() {
 			setSelect(c, "support", "支援卡编成", &f.Support, names["support"])
@@ -70,7 +72,7 @@ func (s *state) drawFormSet(c *ui.Context, h plugin.Host) {
 			kit.Note(c, "读不到编成名，先只显示号码；跑完一个任务后会自动重读。").Tooltip(e)
 		}
 		if !validSet(f.Support) || !validSet(f.Memory) {
-			kit.Note(c, "选好支援卡、回忆各用第几号编成。")
+			kit.Note(c, "请选择支援卡、回忆各使用游戏里的第几号编成。")
 		}
 	}
 	if f != was {

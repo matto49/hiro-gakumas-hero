@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -204,14 +205,17 @@ def main() -> int:
         style = None
     out_dir = Path(tempfile.mkdtemp(prefix="memory-refresh-", dir=home))
     return refresh_and_start(style, cmd, store=open_store(), scan=lambda keys, budget: _scan(keys, budget, out_dir),
-                             run=lambda c: subprocess.run(c, check=False).returncode, plan_path=_plan_file(home),
+                             run=lambda c: subprocess.run(c, check=False).returncode, plan_path=_plan_file(home, cmd),
                              budget_s=a.budget_s)  # fmt: skip
 
 
-def _plan_file(home: Path) -> Path | None:
-    """这个任务的方案文件：任务固定下来的那份（HIRO_FORMATION_PLAN，jobs._pin_plan），off 时返回 None（不核对），没有时用当前方案。"""
+def _plan_file(home: Path, cmd: Sequence[str] = ()) -> Path | None:
+    """这个任务的方案文件：任务固定下来的那份（HIRO_FORMATION_PLAN，jobs._pin_plan），off 时返回 None（不核对），没有时用当前方案。
+    玩家显式选了回忆编成号（H.I.F 走 HIRO_MEMORY_SET，初 / N.I.A 走开局命令的 --memory-set）：用的不是方案的回忆，也不核对。"""
     from hiro.cli import paths
 
+    if (os.environ.get("HIRO_MEMORY_SET") or "").strip() or "--memory-set" in cmd:
+        return None
     env = (os.environ.get("HIRO_FORMATION_PLAN") or "").strip()
     if env.lower() == "off":
         return None

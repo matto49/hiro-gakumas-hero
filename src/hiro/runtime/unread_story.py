@@ -18,6 +18,8 @@
   不通知；进了下一句 / 认不出照常等人（用户 12-16）。真剧情不多点这一下。
 - 突破过场（选拔打完的「第N回突破!」，有底栏、没台词）例外：点キャンセル后自己走进结算（右上「審査基準」HUD），不等人、不通知；
   后面的「〜を削除しました」是结算的一部分（用户 11-24、12-21）。出了台词 / 一直认不出照常等人。这一步不点画面。
+- 等人时你点了「手动接管」/「暂停」：停在暂停关口，不计时、不关游戏、不点画面，看完剧情也不往下走；点「继续」后按当时的画面判断，
+  还在剧情里就重新等满整个时限（12-30：原来不看旗标，接管中照样关了游戏）。LIVE、选照片、再挑戦等人时同样（pause_flag.WaitGate）。
 - 等的时间按暂停计（pause_flag.hold），空转看门狗、收尾超时不会把它算成没进展。
 - 进入等待时存一帧到 reports/live/unread/（剧情框位置的校准样本）。
 另外 stop 时开局的「早送り設定」不再打开「未読コミュでも早送り」，「演出スキップ設定」不动剧情类开关（skip_settings）。
@@ -418,12 +420,13 @@ def handle(*, cancel: Callable[[], object], confirm: Callable[[], object], texts
            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
            close: Callable[..., object] | None = None, notifier: Callable[[str, str], None] = notify,
            env: Mapping[str, str] | None = None, intro: Callable[[], bool] | None = None,
-           advance: Callable[[], object] | None = None) -> str:  # fmt: skip
+           advance: Callable[[], object] | None = None, gate: Callable[[], object] | None = None) -> str:  # fmt: skip
     """未读确认框在屏幕上时调。skip 模式 / 刚同意过跳过：点「決定」返回 "skipped"。
     stop 模式：点「キャンセル」，等人；返回 "user"（删了等人文件）/ "left"（剧情页不在了）；超时关游戏并抛 UnreadStoryTimeout。
     intro() 为真（授業开场）且给了 advance（点台词框）：先点一下，点完剧情就没了返回 "intro"（不等人、不通知）；
     还有下一句就照常等人。真剧情不多点（不跳过第一句）。
-    点キャンセル后没有台词、自己走进结算（突破过场）：返回 "passed"（不等人、不通知）。"""
+    点キャンセル后没有台词、自己走进结算（突破过场）：返回 "passed"（不等人、不通知）。
+    gate：暂停关口（pause_flag.WaitGate）。等人时用户点了暂停 / 接管就停在那里，点「继续」后才接着判断、重新计时。"""
     env = env if env is not None else os.environ
     if not stopping(env) or allow_skip(clock()):
         confirm()
@@ -434,7 +437,7 @@ def handle(*, cancel: Callable[[], object], confirm: Callable[[], object], texts
             logger.info("未读剧情：授業开场，点一下就结束了（只是提示，不是剧情），不暂停")
             return "intro"
         logger.info("未读剧情：授業开场点一下后还有下一句（或认不出），按剧情暂停等人")
-    from hiro.loop.pause_flag import hold
+    from hiro.loop.pause_flag import WaitGate, hold
 
     with hold():
         passed = _scene_passes(texts, sleep, clock)
@@ -461,17 +464,18 @@ def handle(*, cancel: Callable[[], object], confirm: Callable[[], object], texts
         last_change, away, sure, last_text, playing_since = clock(), 0, 0, None, None
         title, gap, over = (), False, None  # 这段剧情的标题；读到标题后离开过剧情页；(有没有别的标题, 从何时起台词没动)
         again = _over[1] if clock() - _over[0] < AGAIN_S else None
+        waiting = WaitGate("未读剧情", gate)
         while True:
             sleep(POLL_S)
-            if not path.exists():
+            deleted = not path.exists()
+            stopped, cur = waiting.look((lambda: None) if deleted else texts)
+            if stopped:  # 用户暂停 / 接管过：之前的读数和计时都作废（这段剧情的标题还留着）
+                last_change, away, sure, last_text, playing_since, over = clock(), 0, 0, None, None, None
+                continue
+            if deleted:
                 _allow_until[0] = clock() + ALLOW_SKIP_S
                 logger.warning("未读剧情：等人文件删了，继续（%.0f 秒内的未读确认框按「決定」）", ALLOW_SKIP_S)
                 return "user"
-            try:
-                cur = texts()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("未读剧情：等人时截图失败：%r", e)
-                cur = None
             if cur is not None:
                 portrait = getattr(cur, "portrait", True)
                 # 横屏（剧情里的 LIVE）不算回到游戏：字幕 / 曲目信息里也有假名

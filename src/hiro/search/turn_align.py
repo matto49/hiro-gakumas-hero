@@ -5,6 +5,9 @@
 续跑后在第 N 回合探测时，探测拿「剩余回合数」当总回合数截断，长度只有剩余回合数（读不到的前面几回合是 None）。
 局面表（UIObs exam.types）的编号看来源：编成 / 主数据给了总回合数且画面有剩余回合时，turn = 总数 − 剩余 + 1，是实际编号；
 否则 turn 用本场计数（续跑没恢复考试记忆就从 1 数起），和日程的编号错开，只有长度一样时才当作对齐（原有行为）。
+
+考试中加回合（ターン追加）：加在末尾，原来的回合不变，加出来的回合属性都和日程最后一回合一样（引擎 GKMSMainWheel
+core_session 超出日程取最后一项，hiro.sim 的 remaining_turn_attributes 同样；实机 trace 的加回合场次也吻合）。
 """
 
 from __future__ import annotations
@@ -44,3 +47,17 @@ def align_known_types(known, table_len: int, *, actual: bool = False) -> list | 
     if actual and n < table_len:
         return list(known) + [None] * (table_len - n)
     return None
+
+
+def extend_known_types(known, table_len: int, seen: dict) -> list | None:
+    """回合表比日程长是因为加了回合时，返回原日程 + 末项重复到 table_len；证据不够返回 None。调用方先确认两边是同一编号。
+
+    known 要从第 1 回合起读全；seen = 本场画面读到过的 {回合号: 属性}（和 known 同一写法），按编号对得上的要多于对不上的，
+    对不上的最多一回合（那一帧属性或日程那一行读错）——两回合以上对不上就是整张错位。"""
+    n = len(known or ())
+    if not n or table_len <= n or not all(known):
+        return None
+    full = list(known) + [known[-1]] * (table_len - n)
+    off = [t for t, a in seen.items() if 1 <= t <= table_len and a and full[t - 1] != a]
+    good = sum(1 for t, a in seen.items() if 1 <= t <= table_len and a) - len(off)
+    return full if len(off) <= 1 and good > len(off) else None

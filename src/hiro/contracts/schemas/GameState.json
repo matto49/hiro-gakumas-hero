@@ -78,6 +78,13 @@
       "type": "integer"
      }
     },
+    "brief_doubt": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": {}
+    },
     "brief_exam_no": {
      "type": [
       "integer",

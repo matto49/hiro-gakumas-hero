@@ -166,10 +166,22 @@ func TestEngineTakesOver(t *testing.T) {
 	if err := plugintest.ClickButton(tt, "引擎设置"); err != nil || h.Panel != [2]string{"settings", "engine"} {
 		t.Errorf("%v %v", err, h.Panel)
 	}
+	if !tt.HasText(seedWarnTitle) || !tt.HasText(seedWarnBody) {
+		t.Errorf("种子反推开着要有红字提示：%q", tt.Texts())
+	}
+	tap(t, tt, "继续培育")
+	if !tt.HasText(seedWarnTitle) {
+		t.Errorf("继续培育也要提示：%q", tt.Texts())
+	}
 	withExam(t, common.ExamConfig{Engine: true})
 	tt.Frame()
-	if !tt.HasText("普通搜索出牌（未启用种子反推）") {
-		t.Errorf("%q", tt.Texts())
+	if !tt.HasText("普通搜索出牌（未启用种子反推）") || tt.HasText(seedWarnTitle) {
+		t.Errorf("没开种子反推不提示：%q", tt.Texts())
+	}
+	withExam(t, common.ExamConfig{Seedlock: true}) // 引擎关着，子开关还留着
+	tt.Frame()
+	if tt.HasText(seedWarnTitle) {
+		t.Errorf("引擎关着不提示：%q", tt.Texts())
 	}
 }
 

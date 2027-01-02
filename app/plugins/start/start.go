@@ -98,7 +98,7 @@ type state struct {
 	recentGen  int
 	recentFail bool // 最近一次读失败
 
-	// 「用游戏里现成的编成」下拉框上的编成名（formset.go），按模式：support / memory → 号 → 名字
+	// 「使用自己在游戏里编好的编成」下拉框上的编成名（formset.go），按模式：support / memory → 号 → 名字
 	setNames        map[string]map[string]map[int]string
 	setNamesLoading map[string]bool
 	setNamesGen     int // 任务结束一次加一：在这之前发出的编成名读取，结果回来不用
@@ -862,7 +862,7 @@ func (s *state) args() ([]string, string) {
 	a = append(a, s.search.boostArgs()...)
 	sets, ok := s.formSetArgs()
 	if !ok {
-		return nil, "选好游戏里的支援卡、回忆编成号"
+		return nil, "请选择支援卡、回忆各使用游戏里的第几号编成"
 	}
 	a = append(a, sets...)
 	a = append(a, s.search.eventArgsFor(m.id)...)

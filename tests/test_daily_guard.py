@@ -41,3 +41,54 @@ def test_classify_club_request_received_close():
         classify_popup([box("プレゼント受け取り", 360, 420), box("閉じる", 212, 1160), box("受け取る", 500, 1160)])
         is None
     )
+
+
+# 12-31 日常实机：说明框从下半屏弹出，背后通行证页的横幅写着「ジュエル」
+PASS_BANNER = [
+    box("最大で", 120, 190),
+    box("ジュエル", 93, 215),
+    box("5,000", 236, 207),
+    box("ミッションパスPt", 114, 276),
+]
+PASS_PT = [box("ミッションパスPt獲得", 215, 900), box("ミッションパスが切り替わるタイミングで開催中だった", 353, 982),
+           box("ンパスPtが自動で獲得されます", 223, 1053), box("X", 271, 1159), box("閉じる", 379, 1158),
+           box("三", 645, 1196), box("fini", 91, 1206)]  # fmt: skip
+
+
+def test_pass_pt_notice_closes_despite_jewel_banner_behind():
+    assert classify_popup(PASS_BANNER + PASS_PT) == ("close", (379, 1158))
+
+
+def test_pass_pt_notice_never_matches_paid_dialogs():
+    """付费解锁 / 花钻框：标题像、框里有付费字样、或有别的按钮，都不点关闭以外的东西；有キャンセル的照旧取消。"""
+    body, close = PASS_PT[1], box("閉じる", 212, 1160)
+    title = PASS_PT[0]
+    for extra in (
+        [box("プレミアムパスを解放", 360, 1000), close],
+        [box("ジュエル", 360, 1000), close],
+        [body, close, box("プレミアム", 500, 1160)],
+        [body, close, box("購入する", 500, 1160)],
+        [body, close, box("確認", 500, 1160)],
+        [body, close, box("OK", 500, 1160)],
+        [body],
+    ):
+        assert classify_popup([*PASS_BANNER, title, *extra]) is None
+    assert classify_popup([*PASS_BANNER, box("プレミアムパス解放", 215, 900), body, close]) is None  # 标题不是它
+    jewel = [
+        *PASS_BANNER,
+        title,
+        box("ジュエルを消費します", 360, 1000),
+        box("キャンセル", 212, 1160),
+        box("OK", 500, 1160),
+    ]
+    assert classify_popup(jewel) == ("cancel", (212, 1160))
+
+
+def test_pass_pt_notice_title_tolerates_ocr_slips():
+    body = PASS_BANNER + PASS_PT[1:]
+    for title in (
+        [box("ミッションパスP獲得", 215, 900)],
+        [box("ミッションバスPt獲得×", 215, 900)],
+        [box("ミッションパスPt", 150, 899), box("獲得", 320, 902)],
+    ):
+        assert classify_popup([*title, *body]) == ("close", (379, 1158))

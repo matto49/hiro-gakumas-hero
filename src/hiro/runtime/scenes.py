@@ -215,7 +215,8 @@ def unread_confirm(rt) -> bool:
         got = unread_story.handle(cancel=cancel, confirm=confirm, texts=lambda: unread_story.read_screen(rt.screen.shot().img, getattr(rt, "classify", None)),
                                   snap=lambda: rt.screen.shot().img, sleep=rt.sleep,
                                   intro=lambda: unread_story.is_lesson_intro(screen_texts(rt.screen.shot().img)),
-                                  advance=lambda: rt.device.tap(*EVENT_TAP))  # fmt: skip
+                                  advance=lambda: rt.device.tap(*EVENT_TAP),
+                                  gate=getattr(rt, "user_gate", None))  # fmt: skip
     except _DialogGone:
         return True
     logger.warning("未读剧情确认框：%s", got)

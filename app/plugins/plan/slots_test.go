@@ -64,7 +64,7 @@ func TestWriteFormationPassesName(t *testing.T) {
 	}
 }
 
-// 12-23 用户：开局页「用游戏里现成的编成」下拉框写编成名，按号取（游戏里读到的名字优先，空的号写「空」，没名字的号不给）。
+// 12-23 用户：开局页「使用自己在游戏里编好的编成」下拉框写编成名，按号取（游戏里读到的名字优先，空的号写「空」，没名字的号不给）。
 func TestSlotTitles(t *testing.T) {
 	h := host()
 	h.Resp["plan slots"] = plugintest.New(map[string]string{"x": slotsJSON}).Resp["x"]

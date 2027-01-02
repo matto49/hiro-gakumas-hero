@@ -12,7 +12,7 @@ import (
 )
 
 // 开局页「连跑 N 局」（12-23 用户）：开局带 --times N，每局正常打完服务接着开下一局（jobs.repeat_params）。
-// 每局都不写编成：初 / N.I.A / H.I.F 选拔要勾「用游戏里现成的编成」并选好号；H.I.F 本战不走编成，直接能连跑。
+// 每局都不写编成：初 / N.I.A / H.I.F 选拔要勾「使用自己在游戏里编好的编成」并选好号；H.I.F 本战不走编成，直接能连跑。
 // 局数是输入框，填大于 0 的整数（空 = 1 局）；按模式记（H.I.F 选拔、本战分开）在 HIRO_HOME/start-prefs.json。
 
 func (s *state) timesShown() bool {
@@ -70,7 +70,7 @@ func (s *state) timesArgs() (args []string, why string) {
 		return nil, ""
 	}
 	if !s.timesOK() {
-		return nil, "连跑要用游戏里现成的编成：勾上并选好编成号"
+		return nil, "连跑需要勾选「使用自己在游戏里编好的编成」并选好编成号"
 	}
 	return []string{"--times", strconv.Itoa(n)}, ""
 }
@@ -93,7 +93,7 @@ func (s *state) drawTimes(c *ui.Context, h plugin.Host) {
 		s.search.setTimes(s.timesFor, n)
 	}
 	if n > 1 && !s.timesOK() {
-		kit.Note(c, "连跑每局不写编成：勾上「用游戏里现成的编成」并选好编成号。")
+		kit.Note(c, "连跑暂不支持使用编成方案：请勾选「使用自己在游戏里编好的编成」并选好编成号。")
 	}
 }
 

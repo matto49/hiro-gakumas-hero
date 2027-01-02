@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from hiro import outcome
@@ -747,7 +748,9 @@ def nia_core(scenario_mode: str):
                     return got
                 btn, texts, res = got
             # 用户 12-03 下午改定（N199）：免费用完也用再挑戦チケット（同 H.I.F）；要花ジュエル的照旧在 _click_retry 里取消
-            kind = self._click_retry(label, btn, texts, require_cost=True)  # 读不出花免费还是券就不点确认
+            # 交接过：btn 是刚读到的，那时暂停 / 接管过也照常点（同 H.I.F）
+            with hifmod.fresh_look() if handoff_on else nullcontext():
+                kind = self._click_retry(label, btn, texts, require_cost=True)  # 读不出花免费还是券就不点确认
             if kind is None or not self._retry_took_effect(label):
                 if kind is not None and self._retry_interrupted:
                     # N221：点了「決定」紧接着日切换：没生效、不记次数；这一场的标签记着（回到结果页再判断时用；万一其实重开了，
@@ -1078,7 +1081,7 @@ def run(args) -> int:
         rt.screen.shot = opening_shot
         finish.finish_produce_end(rt, go_home=True)
         new_produce(rt, args.difficulty, idol=args.idol, support_set=support_set, memory_set=memory_set, plan=formation_env.ACTIVE_PLAN,
-                    rental_attr=args.main_attr, main_attr=args.main_attr, **opening.start_kw(args))  # fmt: skip
+                    rental_attr=args.main_attr, main_attr=args.main_attr or formation_env.PLAN_MAIN_ATTR, **opening.start_kw(args))  # fmt: skip
 
     def resume():
         rt.screen.shot = opening_shot

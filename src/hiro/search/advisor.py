@@ -1,10 +1,10 @@
 """考试出招插件：Rust GNRPA 搜索（任务 ② 第 4 部分；设计稿 docs/ryugi/specs/2026-11-12-rust-exam-search-design.md）。
 
 每一步：模拟器跟踪、对齐过画面的引擎局面（hiro.sim.screen_source 给的 state.sim_game，开局是这一局的编成）
-→ 和画面核对（手牌卡 id、能打出的牌、饮料数）→ gakumas_exam_rs.search（W 个世界并行 GNRPA，按第一手投票）→ 动作映射回画面槽位。
+→ 和画面核对（剩余回合、手牌卡 id、能打出的牌、饮料）→ gakumas_exam_rs.search（W 个世界并行 GNRPA，按第一手投票）→ 动作映射回画面槽位。
 
 退回顺序（每次写明原因）：没有对齐的引擎局面 / 和画面核不上 / 搜索出错或没结果 → bench 中转层（UINet）→ 规则。
-一场里连续 3 步核不上，这场剩下的步都退回（日志写明）。
+一场里连续 3 步核不上就先停搜，之后连着 2 步又核对上再恢复（停、恢复都写日志）；玩家选了快速出牌的场次不恢复。
 
 缺省出招插件（用户 11-14：「我们允许切换」）；换回 bench 中转层用插件选择 HIRO_EXAM_ADVISOR=hiro.bench_bridge.advisor:BenchAdvisor。
 每步 15 秒、8 个世界、CPU 核数 − 1 个线程（BUDGET，不设开关）。
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from hiro import outcome
@@ -27,7 +29,8 @@ logger = logging.getLogger("hiro.search")
 
 NO_RS = "Rust 后端没装或是不带 search 的旧版本"
 NOT_ALIGNED = "没有对齐过画面的引擎局面（选拔考试 / 跟踪丢了）"
-MISS_LIMIT = 3  # 一场里连续这么多步和画面核不上：剩下的步不再搜
+MISS_LIMIT = 3  # 一场里连续这么多步和画面核不上：先停搜
+RESUME_LIMIT = 2  # 停搜后连续这么多步又核对上：恢复（核对只要几毫秒；要连续两步，免得时对时错时来回切）
 
 
 MAIN_ROUNDS = ("r1", "r2")
@@ -55,8 +58,21 @@ def _rs():
     return rs if hasattr(rs, "search") else None
 
 
-def check(rx, state, legal: list[Action]) -> str | None:
-    """引擎局面和画面核对：对不上返回原因。核引擎算出来、画面也看得到的：手牌（卡 id、顺序）、能打出的牌（引擎不能比画面松）、饮料数。"""
+def turns_on_screen(state, memory) -> set[int]:
+    """画面上的剩余回合，可以拿来核对引擎的数；空 = 没读到。读数被挂起时（N352）state 里是沿用的旧值，真值可能是旧值、少 1（换了回合）
+    或挂起的那个数，引擎是其中之一就不算错。"""
+    now = getattr(state, "remaining_turns", None)
+    pending = getattr(memory, "pending_remaining", None)
+    if now is None:
+        return set()
+    if pending is not None and now == getattr(memory, "last_remaining", None):
+        return {now, now - 1, pending}
+    return {now}
+
+
+def check(rx, state, legal: list[Action], turns: Collection[int] = ()) -> str | None:
+    """引擎局面和画面核对：对不上返回原因。核引擎算出来、画面也看得到的：手牌（卡 id、顺序）、剩余回合（turns，空 = 不核）、
+    能打出的牌（引擎不能比画面松）、饮料（有没认出的格时，引擎可以多出这么几瓶）。"""
     hand = list(state.hand or [])
     eng = [rx.card_info(g)[0] for g in rx.zone("hand")]
     scr = [c.card_id for c in hand]
@@ -66,6 +82,10 @@ def check(rx, state, legal: list[Action]) -> str | None:
     c.advance()
     if c.ended:
         return "引擎局面已经结束"
+    if turns:
+        left = int(c.limit_turn) + int(c.extra_turn) - int(c.current_turn) + 1
+        if left not in turns:
+            return f"剩余回合对不上：引擎 {left} / 画面 {' 或 '.join(str(t) for t in sorted(turns))}"
     eng_play = {int(a[1]) for a in c.legal_actions() if a[0] == "play"}
     keys = [
         a if isinstance(a, str) else a.legal_key() for a in legal
@@ -77,9 +97,15 @@ def check(rx, state, legal: list[Action]) -> str | None:
     # 代价（3940a9）：引擎状态本身偏了（引擎里好印象比实际少等）时会漏掉一张其实能打的牌，只影响打得好不好，不会卡住。
     if eng_play - scr_play:
         return f"能打出的牌对不上：引擎 {sorted(eng_play)} / 画面 {sorted(scr_play)}"
-    scr_drinks = [d for d in state.drinks or [] if getattr(d, "drink_id", None)]
-    if len(rx.drinks) != len(scr_drinks):
-        return f"饮料数对不上：引擎 {len(rx.drinks)} / 画面 {len(scr_drinks)}"
+    eng_drinks = Counter(rx.drinks)
+    scr_drinks = Counter(d.drink_id for d in state.drinks or [] if getattr(d, "drink_id", None))
+    unread = int(getattr(state, "sim_drinks_unread", 0) or 0)
+    extra = eng_drinks - scr_drinks
+    if scr_drinks - eng_drinks or sum(extra.values()) > unread:
+        what = "饮料数" if len(rx.drinks) != sum(scr_drinks.values()) else "饮料"
+        return f"{what}对不上：引擎 {sorted(rx.drinks)} / 画面 {sorted(scr_drinks.elements())}" + (
+            f"（另有 {unread} 格没认出）" if unread else ""
+        )
     return None
 
 
@@ -114,7 +140,9 @@ class SearchAdvisor(BenchAdvisor):
         super().__init__(profile, llm)
         self.rs = _rs()
         self.misses = 0
-        self.off_why: str | None = None
+        self.off_why: str | None = None  # 整场不搜（玩家选了快速出牌）
+        self.paused: str | None = None  # 连着几步核不上，先停搜；局面重新核对上就恢复
+        self.matches = 0  # 停搜之后连着几步核对上
         self.search_expected = False  # 这场本该搜（on_round_start 定）：退回才记降级
         self.round_degraded = False  # 这场记过降级没有（一步都没搜成时，结束补记一条）
         self.unaligned = 0  # 搜过之后连着几步没对齐（1 步是审查日程改回合属性的正常重新对齐，2 步起才算跟踪丢了）
@@ -126,7 +154,7 @@ class SearchAdvisor(BenchAdvisor):
 
     def on_round_start(self, round_no: int, context: dict[str, Any]) -> None:
         super().on_round_start(round_no, context)
-        self.misses, self.off_why = 0, None
+        self.misses, self.matches, self.off_why, self.paused = 0, 0, None, None
         self.search_stats = {"search": 0, "fallback": 0}
         base = str(getattr(self, "label", None) or context.get("exam") or "").split("#", 1)[0].lower()
         if base in MAIN_ROUNDS and base not in main_search_rounds():
@@ -144,7 +172,7 @@ class SearchAdvisor(BenchAdvisor):
 
     def on_round_end(self, result: dict[str, Any] | None) -> None:
         st = self.search_stats
-        off = f"（{self.off_why}）" if self.off_why else ""
+        off = f"（{self.off_why or self.paused}）" if self.off_why or self.paused else ""
         # 本来就不归这一层搜、或没轮到它（独立引擎出的牌）：不写「搜索 0 步」，像是没搜成
         if searched := bool(st["search"] or (self.search_expected and st["fallback"])):
             logger.info("[%s] 考试出牌搜索：搜索 %d 步，退回 %d 步%s", self.label, st["search"], st["fallback"],  # 不算降级：每步退回在 _back 记
@@ -210,14 +238,23 @@ class SearchAdvisor(BenchAdvisor):
         env = getattr(game, "env", None)
         rx = getattr(env, "rx", None)
         if rx is None or not getattr(state, "sim_exact_exam", False):
-            return self._back(state, memory, previews, legal, NOT_ALIGNED)
-        why = check(rx, state, legal)
-        if why:
+            self.matches = 0
+            return self._back(state, memory, previews, legal, self.paused or NOT_ALIGNED)
+        why = check(rx, state, legal, turns_on_screen(state, memory))
+        if self.paused:
+            self.matches = 0 if why else self.matches + 1
+            if self.matches < RESUME_LIMIT:
+                now = f"这一步：{why}" if why else f"已核对上 {self.matches}/{RESUME_LIMIT} 步"
+                return self._back(state, memory, previews, legal, f"{self.paused}；{now}")
+            logger.info("[%s] 连续 %d 步又和画面核对上，恢复搜索", self.label, self.matches)
+            self.paused = None
+        elif why:
             self.misses += 1
             if self.misses >= MISS_LIMIT:
-                self.off_why = f"连续 {self.misses} 步和画面核不上，这场剩下的步不搜（最后一次：{why}）"
+                self.paused, self.matches = f"连续 {self.misses} 步和画面核不上，先不搜（最后一次：{why}）", 0
+                logger.info("[%s] %s；连续 %d 步核对上再恢复", self.label, self.paused, RESUME_LIMIT)
             return self._back(state, memory, previews, legal, why)
-        self.misses = 0
+        self.misses = self.matches = 0
         b = budget()
         t0 = time.monotonic()
         try:

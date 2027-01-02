@@ -2366,3 +2366,110 @@ def test_load_algo_rejects_stale_uinet_package_for_v2_model(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "gkbench.algos", SimpleNamespace(make=lambda spec: ok))
     assert A.load_algo("uinet", download=False) is ok
+
+
+# ---------------------------------------------------------------- 考试中加回合（12-31 本战）
+SCHED_R1 = ["Da", "Da", "Vo", "Vi", "Vi", "Da", "Vo", "Vi", "Da"]
+
+
+def _walk(monkeypatch, beats, sched=SCHED_R1, *, turns=None, label="r1"):
+    """同一场里按顺序决策几步；beats = [(第几回合, 剩余回合, 画面属性[, 胶囊「+n」])]。返回每步的 UIObs exam 和 advisor。"""
+    monkeypatch.delenv("HIRO_EXAM_LOADOUT", raising=False)
+    monkeypatch.setenv("HIRO_EXAM_SEARCH_MAIN", "0")
+    algo = _Algo(("play", 0))
+    monkeypatch.setattr(A, "load_algo", lambda *a, **k: algo)
+    monkeypatch.setattr(A.BenchAdvisor, "_audition_defaults", lambda self, idol, number: None)
+    sess = SimpleNamespace(state=SimpleNamespace(produce={"mode": "produce-008"}, exam={"turn_types": sched}))
+    adv = A.BenchAdvisor(CAMPUS_HIRO)
+    adv.on_round_start(1, {"exam": label, "idol": None, "deck": [("p_card-a", 0)], "session": sess})
+    if turns:
+        adv.exam["turns"] = turns
+    out = []
+    for turn, remaining, attr, *extra in beats:
+        st, mem = _state([_card(0, "p_card-a")], remaining=remaining, turn=turn)
+        mem.extra_turns = extra[0] if extra else 0
+        st.attr = attr
+        adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+        out.append(dict(algo.seen[-1]["exam"]))
+    return out, adv
+
+
+@pytest.mark.bench_on
+def test_extra_turns_keep_the_schedule(monkeypatch, caplog):
+    """第 3 回合加 1 回合（9 → 10）、第 6 回合又加 2（→ 12）：原日程照用，加出来的回合和最后一回合（Da）一样。"""
+    caplog.set_level("INFO")
+    got, adv = _walk(monkeypatch, [(1, 9, "Da"), (2, 8, "Da"), (3, 8, "Vo", 1), (6, 7, "Da", 3)])
+    base = [2, 2, 1, 3, 3, 2, 1, 3, 2]
+    assert [g["types"] for g in got] == [base, base, base + [2], base + [2, 2, 2]]
+    assert "加了 1 回合" in caplog.text and "加了 3 回合" in caplog.text and "对不齐" not in caplog.text
+    adv.exam_loadout = {}
+    assert adv._ctx({"exam": {"types": got[-1]["types"]}}).loadout["turn_types"] == base  # 搜索引擎的表还是开考时的长度
+
+
+@pytest.mark.bench_on
+def test_longer_table_without_proof_is_not_extended(monkeypatch, caplog):
+    """续跑没恢复记忆（第一步起回合表就比日程长，没有一样长过），或见过的属性和日程对不上：仍不套日程，日志写对不齐。"""
+    caplog.set_level("INFO")
+    none, _ = _walk(monkeypatch, [(1, 11, "Da")], None)
+    got, _ = _walk(monkeypatch, [(1, 11, "Da")])
+    assert got[-1]["types"] == none[-1]["types"]
+    beats = [(1, 9, "Da"), (2, 8, "Vi"), (3, 8, "Vi", 1)]  # 第 2、3 回合和日程都不符：整张错位
+    none, _ = _walk(monkeypatch, beats, None)
+    got, _ = _walk(monkeypatch, beats)
+    assert got[-1]["types"] == none[-1]["types"]
+    assert "对不齐" in caplog.text and "加了" not in caplog.text
+
+
+@pytest.mark.bench_on
+def test_incomplete_schedule_is_not_extended(monkeypatch):
+    sched = [None, *SCHED_R1[1:]]
+    beats = [(2, 8, "Da"), (3, 8, "Vo", 1)]
+    none, _ = _walk(monkeypatch, beats, None)
+    got, _ = _walk(monkeypatch, beats, sched)
+    assert got[-1]["types"] == none[-1]["types"]
+
+
+@pytest.mark.bench_on
+def test_extra_turn_with_fixed_total_does_not_step_back(monkeypatch):
+    """总回合数由主数据给（选拔 12 回合）：第 4 回合加 1 回合后仍是第 4 回合、总数 13，不能退回第 3 回合。"""
+    sched = ["Da", "Da", "Vi", "Da", "Vi", "Vo", "Vo", "Vi", "Vo", "Vo", "Da", "Vi"]
+    got, _ = _walk(
+        monkeypatch,
+        [(1, 12, "Da"), (4, 9, "Da"), (4, 10, "Da", 1), (5, 9, "Vi", 1)],
+        sched,
+        turns=12,
+        label="qualify-2",
+    )
+    assert [(g["turn"], g["limit"]) for g in got] == [(1, 12), (4, 12), (4, 13), (5, 13)]
+    assert got[-1]["types"] == [2, 2, 3, 2, 3, 1, 1, 3, 1, 1, 2, 3, 3]
+
+
+@pytest.mark.bench_on
+def test_fixed_total_still_wins_after_resume(monkeypatch):
+    """总回合数已知、续跑没恢复记忆（本场计数从 1 数起）：仍按总数倒推实际回合。"""
+    got, _ = _walk(monkeypatch, [(1, 5, "Vi")], turns=9)
+    assert (got[0]["turn"], got[0]["limit"]) == (5, 9)
+
+
+@pytest.mark.bench_on
+@pytest.mark.parametrize("turns", [12, None])
+def test_overcounted_memory_is_not_an_extra_turn(monkeypatch, caplog, turns):
+    """剩余回合一拍读歪（10 读成 9 又读回 10）让记忆多数一回合，但画面没出过胶囊「+n」：不是加回合。
+    总数已知的照旧按总数倒推；总数不知道的（本战）照旧不套日程。"""
+    caplog.set_level("INFO")
+    sched = ["Da", "Da", "Vi", "Da", "Vi", "Vo", "Vo", "Vi", "Vo", "Vo", "Da", "Vi"]
+    beats = [(1, 12, "Da"), (2, 11, "Da"), (3, 10, "Vi"), (4, 10, "Vi"), (5, 9, "Da")]
+    got, _ = _walk(monkeypatch, beats, sched, turns=turns, label="qualify-2" if turns else "r2")
+    assert "加了" not in caplog.text
+    if turns:
+        assert [(g["turn"], g["limit"]) for g in got[-2:]] == [(3, 12), (4, 12)]
+        assert got[-1]["types"] == [2, 2, 3, 2, 3, 1, 1, 3, 1, 1, 2, 3]
+
+
+@pytest.mark.bench_on
+def test_extra_turn_hidden_by_turn_change_is_not_misaligned(monkeypatch):
+    """换回合的同时加 1（5 → 4 +1，剩余数没变）：记忆少数一回合，表长碰巧等于日程长，不能当成对齐。"""
+    beats = [(1, 9, "Da"), (5, 5, "Vi"), (5, 5, "Da", 1)]
+    none, _ = _walk(monkeypatch, beats, None)
+    got, _ = _walk(monkeypatch, beats)
+    assert got[-1]["types"] == none[-1]["types"] and got[-1]["types"][4] == 2  # 当前回合按画面 Da

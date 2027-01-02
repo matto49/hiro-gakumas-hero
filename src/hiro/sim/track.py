@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -229,6 +230,25 @@ def set_turn_attrs(env, bonus: dict, attrs: dict[int, str], *, public: bool = Tr
         env.known_turns = frozenset(getattr(env, "known_turns", ())) | frozenset(attrs)
     if changed:
         env._sync_turns()  # 回合表 → 引擎的 turn_types：搜索直接用引擎局面，不等下一次动作
+
+
+def shift_turns(env, *, add: int = 0, back: int = 0) -> bool:
+    """引擎剩余回合比画面少时补回来：add = 漏算的追加回合（加在末尾；负数 = 撤掉刚才多补的）；back = 多走了几回合，回合号退回去。没有原生后端时不动，返回 False。"""
+    rx = getattr(env, "rx", None)
+    if rx is None or not hasattr(rx, "export_json"):
+        return False
+    from gakumas_exam import native  # pyright: ignore[reportMissingImports]
+
+    st = json.loads(rx.export_json())  # 回合数没有单独的写入口：整份导出、改完再读回（同 NativeBattle 的序列化）
+    st["extra_turn"] += add
+    st["current_turn"] -= back
+    st["remain_turn"] += add + back
+    env.rx = native._rs.Exam(native.master_path(env.master), json.dumps(st))
+    if add < 0:  # 引擎外面那份回合表只会自己变长，不会变短
+        del env.turns[add:]
+        env.rx.turn_types = list(env.rx.turn_types)[:add]
+    env._sync_turns()
+    return True
 
 
 END_TURN = {"kind": "end_turn"}

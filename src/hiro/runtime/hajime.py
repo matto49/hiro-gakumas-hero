@@ -565,7 +565,9 @@ def run(args) -> int:
         )
     mode = MODES[args.difficulty]
     if args.main_attr is None:
-        args.main_attr = hajime_main_attr(args.idol, mode, formation_env.ACTIVE_PLAN)
+        args.main_attr = hajime_main_attr(
+            args.idol, mode, {"mode": formation_env.PLAN_MODE, "main_attr": formation_env.PLAN_MAIN_ATTR}
+        )
     Core = hajime_core(mode)
     for k, v in {
         "session": session,

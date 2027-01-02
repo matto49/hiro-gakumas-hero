@@ -404,12 +404,14 @@ def _with_initial_cards(deck: list, idol: str | None) -> list:
 
 def from_screen(state: Any, memory: Any, legal: list, tracker: ScreenTracker, exam: dict) -> tuple[dict, list]:
     """画面读数 → UIObs。返回 (UIObs, 饮料下标 → 画面饮料槽位)。legal 是 hiro 的合法动作键（play:i / drink:j / skip）。
-    exam 里有 turns（偶像之路编成给的回合数）时：limit 固定、turn = limit − 残りターン + 1（不靠本场计数，中途重启也对）；
+    exam 里有 turns（偶像之路编成给的回合数）时：limit 固定、turn = limit − 残りターン + 1（不靠本场计数，中途重启也对），
+    加了回合（memory.extra_turns）limit 跟着变多；
     有 permil_fixed 时三属性倍率用它（画面一次只显示当前属性那一项）；max_stamina 读不到时用 exam 的。"""
     turn = max(1, int(getattr(memory, "turn", 0) or 1))
     remaining = getattr(state, "remaining_turns", None)
     if exam.get("turns"):
-        limit = int(exam["turns"])
+        # 加了回合（画面读到过胶囊「+n」）：总数变多，不然倒推出来的当前回合会退回前面
+        limit = int(exam["turns"]) + int(getattr(memory, "extra_turns", 0) or 0)
         if remaining:
             turn = max(1, limit - int(remaining) + 1)
     else:

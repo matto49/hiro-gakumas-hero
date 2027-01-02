@@ -27,7 +27,9 @@ verdict：read_error（读数不合理，丢弃重读）/ model_gap（读数合�
 - deck_delta       牌组张数变化 = 本步事件的增减（需传 events 且观测里有 deck；没有不判）
 """
 
-from hiro.contracts import Check
+import dataclasses
+
+from hiro.contracts import Check, GameState, Observation
 from hiro.loop.reduce import SECTION
 
 ATTRS = ("Vo", "Da", "Vi")
@@ -333,6 +335,83 @@ MULT_TOL = 0.01  # 倍率 vs 说明页真值：差 ≤ 1% 算一致（画面是�
 
 def _pct_diff(mp: int, want: int) -> str:
     return f"差 {mp - want:+d}‰（{(mp - want) / want * 100:+.1f}%）"
+
+
+# 说明页读早了时真值 / 读数的范围。スター性ボーナス让三项同乘 1 + S/1000，S 在 200–2000（hif_permil.S_MIN / S_MAX）；親愛度那段也没加
+# 时再乘 1.5（hif_permil.DEFAULT_A），合起来最多 4.5（12-24 本战 R1：说明页 8760、真值 35000，差 4 倍）
+STAR_RATIO = (1.2 * (1 - MULT_TOL), 4.5 * (1 + MULT_TOL))
+
+
+def _star_short(attr: str, mp: int, brief: dict) -> float | None:
+    """(attr, mp) 像不像「说明页读早了、还没加スター性」：像就返回 mp / 说明页，否则 None。
+    后两位和说明页一样的不算（首位被转盘箭头盖住：1481→2481 / 7481）；等于说明页另一属性的值的不算（属性读错）。"""
+    want = brief.get(attr)
+    if not want or not mp:
+        return None
+    ratio = mp / want
+    if not STAR_RATIO[0] <= ratio <= STAR_RATIO[1] or (mp // 10) % 100 == (want // 10) % 100:
+        return None
+    if any(abs(mp - v) <= v * MULT_TOL for a, v in brief.items() if a != attr and v):
+        return None
+    return ratio
+
+
+def _raised(brief: dict, seen: dict, ratio: float) -> dict:
+    """说明页各项补上少加的那一段：读到的用读数，其余按同一比例（倍率都是 10 的倍数）。"""
+    return {a: int(seen.get(a) or round(v * ratio / 10) * 10) for a, v in brief.items()}
+
+
+def raise_brief_by_panel(brief: dict | None, panel: dict | None) -> dict | None:
+    """审查日程面板证明说明页读早了时，返回改正后的说明页倍率，否则 None。
+    要两项以上都对不上、而且偏的是同一个比例（一项是面板自己读错；说明页加完的话几项都该一致）。"""
+    both = {a: int(v) for a, v in (panel or {}).items() if v and (brief or {}).get(a)}
+    if not brief or len(both) < 2:
+        return None
+    ratios = [v / brief[a] for a, v in both.items()]
+    if min(ratios) < STAR_RATIO[0] or max(ratios) > STAR_RATIO[1] or max(ratios) > min(ratios) * (1 + 2 * MULT_TOL):
+        return None
+    return _raised(brief, both, sum(ratios) / len(ratios))
+
+
+def confirm_brief(state: GameState, obs: Observation) -> GameState:
+    """考试画面连着两帧读数都说明说明页少加了同一段：改正说明页倍率（12-31 本战 R2：说明页读成 770 / 1245 / 1148，真值
+    1405 / 2273 / 2095，正确读数整场被当读错拦掉）。只有一帧时先记着（可能是读错），这一拍说明页和读数都不用。
+    本场有过读数和说明页一致，就证明说明页是加完的，之后对不上的都是读错。插件的补充观测和画面是同一张图，不算另一帧。"""
+    es = state.exam_session
+    brief, f = es.brief_permil, obs.fields or {}
+    attr, mp = f.get("attr"), f.get("multiplier_permil")
+    if obs.page.name != "HIF_EXAM" or obs.source == "plugin" or not brief:
+        return state
+    if attr not in brief or not isinstance(mp, int):
+        return state
+    old = es.brief_doubt or {}
+    if old.get("ok"):
+        return state
+    exam = dict(state.exam or {})
+    table = dict(exam.get("attr_permil") or {})
+
+    def put(new_table: dict, **session) -> GameState:
+        return dataclasses.replace(
+            state,
+            exam={**exam, "attr_permil": new_table} if state.exam is not None else None,
+            exam_session=dataclasses.replace(es, **session),
+        )
+
+    if abs(mp - brief[attr]) <= brief[attr] * MULT_TOL:
+        return put({**brief, **table}, brief_doubt={"ok": True})
+    ratio = _star_short(attr, mp, brief)
+    if ratio is None:
+        return state
+    before = old.get("permil", 0) / brief[old["attr"]] if old.get("attr") in brief else 0
+    if old.get("seq") == obs.seq or abs(before / ratio - 1) > MULT_TOL:
+        unsure = {a: v for a, v in table.items() if v != brief.get(a)}  # 从说明页填进来的先拿掉
+        return put(unsure, brief_doubt={"attr": attr, "permil": mp, "seq": obs.seq})
+    new = _raised(brief, {old["attr"]: old["permil"], attr: mp}, ratio)
+    fixed = put(
+        {**new, **{a: v for a, v in table.items() if v != brief.get(a)}}, brief_permil=new, brief_doubt={"ok": True}
+    )
+    note = f"seq {obs.seq}: 说明页倍率没加完（{brief}），考试画面连着读到 {attr} {mp}，改成 {new}"
+    return dataclasses.replace(fixed, conflicts=[*state.conflicts, note])
 
 
 def _brief_check(seq: int, attr: str | None, mp: int | None, brief: dict | None, ok: list | None) -> list[Check]:

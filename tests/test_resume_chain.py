@@ -79,6 +79,15 @@ def test_resume_keeps_given_idol_and_new_is_untouched(tmp_path):
     assert "trace" not in job.params and job.trace.name == job.id
 
 
+def test_resume_carries_the_players_own_sets(tmp_path):
+    """显式选号开的局续打：带上编成号，才认得出用的不是方案的编成；调用方已给的不覆盖。"""
+    _job(tmp_path, "20261126-074414-4f81", "hajime", {"idol": FKTN, "support_set": 20, "memory_set": 20}, "stopped")
+    args = (jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime")
+    out = jobs.resume_chain(*args, {"command": "resume"})
+    assert (out["support_set"], out["memory_set"]) == (20, 20)
+    assert "memory_set" not in jobs.resume_chain(*args, {"command": "resume", "memory_set": 3})
+
+
 def test_idol_section_unknown_idol_is_not_hiro():
     from hiro.brain.deciders import _idol_section
 

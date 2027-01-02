@@ -342,6 +342,12 @@ func (s *state) runPanel(c *ui.Context, h plugin.Host) {
 	}
 }
 
+// 种子反推现在常推出错误的种子（多半是因为拿不到洗牌前的内部牌序）：修好之前在开局页用红字提醒，修好后删掉。
+const (
+	seedWarnTitle = "当前不推荐使用种子反推"
+	seedWarnBody  = "种子反推引擎目前会推出错误的种子，按错误的种子出牌会大幅拉低分数。修复之前，不推荐使用。"
+)
+
 // examRows 是「考试出牌」：每场直接写实际用的算法名。独立考试引擎接管的场次灰掉，练习课照样能选。
 func (s *state) examRows(c *ui.Context, h plugin.Host, m string, groups []string) {
 	ss, cfg := &s.search, common.Exam()
@@ -363,6 +369,11 @@ func (s *state) examRows(c *ui.Context, h plugin.Host, m string, groups []string
 			kit.Callout(c, "engine-takes", kit.CalloutBlue, "已由独立考试引擎接管", "考试按"+how+"，以下选择不生效"+except+"。", false,
 				kit.Act{Label: "引擎设置", Do: func() { h.OpenPanel("settings", "engine") }})
 		})
+		if cfg.Seedlock {
+			ui.Column(c).Padding(0, kit.S3, kit.S3, kit.S3).Children(func() {
+				kit.Callout(c, "seed-wrong", kit.CalloutRed, seedWarnTitle, seedWarnBody, false)
+			})
+		}
 	} else {
 		ui.Column(c).Padding(kit.S2, kit.S4, 0, kit.S4).Children(func() { kit.RichNote(c, cfg.Hint(m)) })
 	}

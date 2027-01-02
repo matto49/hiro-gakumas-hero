@@ -172,13 +172,14 @@ def should_wait(texts, env: Mapping[str, str] | None = None, now: float | None =
 
 def wait(*, texts: Callable[[], list], sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
          notifier: Callable[[str, str], None] | None = None, env: Mapping[str, str] | None = None, image: Callable[[], object] | None = None,
-         snap: Callable[[str], None] | None = None, cap: float | None = None) -> str:  # fmt: skip
+         snap: Callable[[str], None] | None = None, cap: float | None = None, gate: Callable[[], object] | None = None) -> str:  # fmt: skip
     """选照片页在屏幕上、should_wait 为真时调。返回 "user"（你选完了）/ "unknown"（不在选照片页了，但认不出是什么页，
     调用方先别点按钮）/ "file"（删了等人文件）/ "timeout"（没人管，用默认）。
     后两种返回后 AUTO_AFTER_S 秒内 should_wait 为假，调用方自动点；前两种之后又看到选照片页就再等，不替你点。
     image() 是 texts() 刚读的那一帧（判断有没有人在动）；snap(原因) 存一帧（标题不在了又认不出时，留着查）。
-    cap：最多等多久，缺省 cap_s（重新等人时传剩下的时间，只管认不出的画面；又看到选照片页就换回 cap_s）。"""
-    from hiro.loop.pause_flag import hold
+    cap：最多等多久，缺省 cap_s（重新等人时传剩下的时间，只管认不出的画面；又看到选照片页就换回 cap_s）。
+    gate：暂停关口（pause_flag.WaitGate）。等人时用户点了暂停 / 接管：停到点「继续」，两个时限都重新计。"""
+    from hiro.loop.pause_flag import WaitGate, hold
     from hiro.runtime import unread_story
 
     env = env if env is not None else os.environ
@@ -210,22 +211,28 @@ def wait(*, texts: Callable[[], list], sleep: Callable[[float], None] = time.sle
         gone_since: float | None = None
         confirm = saved = False
         last_img, last_kind = image() if image else None, "photo"
+        waiting = WaitGate("选回忆照片", gate)
         while clock() - active < limit and clock() - start < cap:
             sleep(POLL_S)
-            if not path.exists():
+            deleted = not path.exists()
+            stopped, cur = waiting.look((lambda: None) if deleted else texts)
+            if stopped:
+                start = active = clock()
+                cap, after, left, stayed, gone_since, last_img = full, 0, 0, 0, None, None
+                continue
+            if deleted:
                 result = "file"
                 logger.warning("选回忆照片：等人文件删了，用默认的照片继续")
                 break
-            try:
-                cur = texts()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("选回忆照片：等人时截图失败：%r", e)
+            if cur is None:
                 continue
             asking, saving, page = is_photo_confirm(cur), is_saving(cur), on_photo_page(cur)
             img = image() if image else None
             if getattr(img, "shape", (1, 0))[1] > getattr(img, "shape", (1, 0))[0]:
                 page = True  # 横屏：LIVE 已经播完，只能是照片的大图，还在选
             kind = "confirm" if asking else "saving" if saving else "photo" if page else "other"
+            if last_img is None:
+                last_img = img  # 刚从暂停恢复：没有可比的上一帧，这一帧当起点
             if kind != last_kind or _moved(last_img, img):
                 active, last_img, last_kind = clock(), img, kind
             if saving and confirm:
